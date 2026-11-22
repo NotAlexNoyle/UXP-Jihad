@@ -1565,6 +1565,18 @@ nsPluginFrame::HandleEvent(nsPresContext* aPresContext,
   }
 #endif
 
+  // JIHAD (T-576): a press on a plugin is the plugin's, and does not begin a selection of the page.
+  // nsFrame::HandleEvent takes a mouse-down as the start of a selection drag (HandlePress) unless the
+  // plugin's listener prevented the default, and on webOS it never does: the Palm pen events go to the
+  // player without waiting for its answer. Every move of a drag on a movie was then the page's own
+  // selection drag as well (HandleDrag, its autoscroll timer), each one asking the compositor for a
+  // frame with nothing changed. The embedder's plugin lane reads such a request as a change of the
+  // page's and shut at every drag: a third of a drag game's frames went the compositor's way
+  // (Raft Wars, 9 shown frames a second against 12.6 with the page's selection turned off).
+  if (anEvent->mMessage == eMouseDown) {
+    return rv;
+  }
+
   rv = nsFrame::HandleEvent(aPresContext, anEvent, anEventStatus);
 
   // We need to be careful from this point because the call to
