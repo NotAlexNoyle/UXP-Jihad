@@ -1727,6 +1727,19 @@ EventStateManager::GenerateDragGesture(nsPresContext* aPresContext,
       }
     }
 
+    // JIHAD (T-576): a drag that began on a plugin is the plugin's, not a drag of the page's.
+    // Until patch 0128 the selection drag a press on a plugin began stopped this gesture just
+    // above; with that gone, every drag on a movie past the threshold serialised the embed and
+    // sent the page a dragstart (the review of 2026-11-21, F-007). Only a frame that holds a
+    // plugin: an <object> showing an image is dragged as before.
+    if (mGestureDownContent) {
+      nsPluginFrame* pluginFrame = do_QueryFrame(mGestureDownContent->GetPrimaryFrame());
+      if (pluginFrame) {
+        StopTrackingDragGesture();
+        return;
+      }
+    }
+
     // If non-native code is capturing the mouse don't start a drag.
     if (nsIPresShell::IsMouseCapturePreventingDrag()) {
       StopTrackingDragGesture();
