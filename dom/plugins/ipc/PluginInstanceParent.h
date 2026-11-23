@@ -219,7 +219,7 @@ public:
     // events sent without a wait. Until the movie has answered one: handled (an AVM2 movie's answer).
     virtual bool
     RecvJihadPenHandled(const int16_t& aKind, const int16_t& aHandled) override;
-    int16_t mJihadPenHandled[3] = { 1, 1, 1 };
+    int16_t mJihadPenHandled[5] = { 1, 1, 1, 1, 1 };   // down, up, move, click, double click
 
     // The plugin lane: the one live instance's newest opaque frame (jihad_plugin_lane_copy)
     static int JihadLaneCopy(unsigned char* aDest, int aDestStride, int aX, int aY, int aW, int aH,
