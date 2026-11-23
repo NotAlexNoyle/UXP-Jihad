@@ -161,7 +161,7 @@ protected:
     void JihadPenTaskRun();
     RefPtr<CancelableRunnable> mJihadPenTask;
     // the answers to each pen kind (down, up, move) the parent was last told of (JihadPenHandled); it starts at 1
-    int16_t mJihadPenToldHandled[3] = { 1, 1, 1 };
+    int16_t mJihadPenToldHandled[5] = { 1, 1, 1, 1, 1 };   // down, up, move, click, double click
 
     virtual bool
     AnswerNPP_Destroy(NPError* result) override;
