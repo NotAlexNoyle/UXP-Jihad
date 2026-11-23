@@ -11,6 +11,10 @@
 #include "mozilla/D3DMessageUtils.h"
 #include "D3D11SurfaceHolder.h"
 #include "PluginInstanceParent.h"
+
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>   // Jihad: JihadLaneCopy
+#endif
 #include "BrowserStreamParent.h"
 #include "PluginAsyncSurrogate.h"
 #include "PluginBackgroundDestroyer.h"
@@ -1113,10 +1117,24 @@ PluginInstanceParent::JihadLaneCopy(unsigned char* aDest, int aDestStride, int a
         data = mapped.mData;
         stride = mapped.mStride;
     }
+    // Jihad (T-576, 2026-11-23): sixteen pixels a step where the CPU has NEON. The copy runs once a frame on the
+    // core the card's thread and the system's UI share, and one pixel at a time it took 5.5 ms for the megabyte of
+    // a 650 x 450 movie, a sixth of that core at 30 frames a second (docs/rounds/t576-count-2026-11-22, run6).
     for (int y = 0; y < aH; y++) {
         const uint32_t* s = reinterpret_cast<const uint32_t*>(data + (ptrdiff_t)(aY + y) * stride) + aX;
         uint32_t* d = reinterpret_cast<uint32_t*>(aDest + (ptrdiff_t)y * aDestStride);
-        for (int x = 0; x < aW; x++) {
+        int x = 0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+        const uint32x4_t opaque = vdupq_n_u32(0xff000000u);
+        for (; x + 16 <= aW; x += 16) {
+            __builtin_prefetch(s + x + 64);
+            vst1q_u32(d + x, vorrq_u32(vld1q_u32(s + x), opaque));
+            vst1q_u32(d + x + 4, vorrq_u32(vld1q_u32(s + x + 4), opaque));
+            vst1q_u32(d + x + 8, vorrq_u32(vld1q_u32(s + x + 8), opaque));
+            vst1q_u32(d + x + 12, vorrq_u32(vld1q_u32(s + x + 12), opaque));
+        }
+#endif
+        for (; x < aW; x++) {
             d[x] = s[x] | 0xff000000u;
         }
     }
