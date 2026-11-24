@@ -217,9 +217,12 @@ public:
 
     // Jihad (T-576): the movie's last answer to each pen kind (down, up, move), returned for the pen
     // events sent without a wait. Until the movie has answered one: handled (an AVM2 movie's answer).
+    // The click and the double click begin NOT handled: Flash answers neither (nsPluginInstanceOwner.cpp), and a
+    // handled click is a default prevented, so a movie inside a link did not follow it at its first tap (the
+    // review of 2026-11-24, F-004).
     virtual bool
     RecvJihadPenHandled(const int16_t& aKind, const int16_t& aHandled) override;
-    int16_t mJihadPenHandled[5] = { 1, 1, 1, 1, 1 };   // down, up, move, click, double click
+    int16_t mJihadPenHandled[5] = { 1, 1, 1, 0, 0 };   // down, up, move, click, double click
 
     // The plugin lane: the one live instance's newest opaque frame (jihad_plugin_lane_copy)
     static int JihadLaneCopy(unsigned char* aDest, int aDestStride, int aX, int aY, int aW, int aH,
