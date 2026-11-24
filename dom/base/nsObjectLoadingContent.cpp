@@ -803,6 +803,18 @@ nsObjectLoadingContent::InstantiatePluginInstance(bool aIsLoading)
     return NS_OK;
   }
 
+  // Jihad (cavekit-flash.md R10, "a crash loop stops itself within its bound"): while the Flash guard holds
+  // (the player stopped three times in a minute; Jihad-Browser's jihadContentBlocker.js sets this on the default
+  // branch, so it is never saved), no instance is started by ANY path. The content policy's refusal there covers
+  // an element that is loaded; an element already typed as a plugin with no instance yet (loaded while it had no
+  // frame, display:none) is started from HasNewFrame with no policy asked, and a page holding a row of such
+  // elements showed one after each crash (the review of 2026-11-24, F-003). The element stays as it is: typed,
+  // no instance; its next frame or load after the hold starts it.
+  if (Preferences::GetBool("jihad.flash.held", false)) {
+    fprintf(stderr, "[jihad-npapi] InstantiatePluginInstance: the Flash guard holds, no player is started\n");
+    return NS_OK;
+  }
+
   mInstantiating = true;
   AutoSetInstantiatingToFalse autoInstantiating(this);
 
