@@ -718,6 +718,14 @@ private:
     int mJihadShowsInFlight;
     bool mJihadShowOwed;
     bool mJihadDrawCounted;      // the draw posted counts in the pump's gJihadDrawsPosted
+    // Counts of this instance alone, printed with the process's every two seconds while more than one lives:
+    // one player serves every movie of a shell, and the process's totals do not say which movie is drawn
+    enum { kJihadOneSelf, kJihadOneHost, kJihadOneDrawn, kJihadOneHidden, kJihadOneOwed, kJihadOneRefused,
+           kJihadOneCounts };
+    uint32_t mJihadOne[kJihadOneCounts];
+public:
+    static void JihadReportEach();
+private:
 
     // Has this instance been destroyed, either by ActorDestroy or NPP_Destroy?
     bool mDestroyed;
