@@ -60,6 +60,8 @@ static void JihadStartGlibPump(PluginInstanceChild* aInstance);
 // live here rather than on the instance because the pump is a process-wide free function.
 // Cleared in ~PluginInstanceChild so the clock cannot outlive what it points at.
 static PluginInstanceChild* sJihadPalmInstance = nullptr;
+// Every instance that lives, for the counts of each (JihadReportEach)
+static nsTArray<PluginInstanceChild*>* sJihadChildren = nullptr;
 static uint64_t gJihadPalmDrawEvents = 0;
 // Defined in JihadNPNInterpose.cpp, which deliberately includes no NPAPI headers.
 extern "C" unsigned gJihadNPNInvalidateRectCalls;
@@ -362,6 +364,11 @@ PluginInstanceChild::PluginInstanceChild(const NPPluginFuncs* aPluginIface,
 #endif // #ifdef XP_WIN
     , mStackDepth(0)
 {
+    memset(mJihadOne, 0, sizeof(mJihadOne));
+    if (!sJihadChildren) {
+        sJihadChildren = new nsTArray<PluginInstanceChild*>();   // the process's, never freed
+    }
+    sJihadChildren->AppendElement(this);
     memset(&mWindow, 0, sizeof(mWindow));
     mWindow.type = NPWindowTypeWindow;
     mData.ndata = (void*) this;
@@ -393,6 +400,9 @@ PluginInstanceChild::~PluginInstanceChild()
     // GMainLoop), so it must not be left holding this pointer.
     if (sJihadPalmInstance == this) {
         sJihadPalmInstance = nullptr;
+    }
+    if (sJihadChildren) {
+        sJihadChildren->RemoveElement(this);
     }
 #if defined(OS_WIN)
     NS_ASSERTION(!mPluginWindowHWND, "Destroying PluginInstanceChild without NPP_Destroy?");
@@ -4331,6 +4341,28 @@ static bool JihadHostIsDrivingFrames()
     return driving;
 }
 
+// One line an instance, only while more than one lives (a movie alone is the process's totals above)
+void
+PluginInstanceChild::JihadReportEach()
+{
+    if (!sJihadChildren || sJihadChildren->Length() < 2) {
+        return;
+    }
+    for (uint32_t i = 0; i < sJihadChildren->Length(); i++) {
+        PluginInstanceChild* c = (*sJihadChildren)[i];
+        fprintf(stderr, "[jihad-npapi-child]   instance %u of %u%s: %dx%d clip %dx%d: invalidated by itself %u, "
+                "by the host %u; drawn %u, hidden %u, owed %u, refused %u; in flight %d\n",
+                i + 1, unsigned(sJihadChildren->Length()), c == sJihadPalmInstance ? " (the clock's)" : "",
+                int(c->mWindow.width), int(c->mWindow.height),
+                int(c->mWindow.clipRect.right) - int(c->mWindow.clipRect.left),
+                int(c->mWindow.clipRect.bottom) - int(c->mWindow.clipRect.top),
+                c->mJihadOne[kJihadOneSelf], c->mJihadOne[kJihadOneHost], c->mJihadOne[kJihadOneDrawn],
+                c->mJihadOne[kJihadOneHidden], c->mJihadOne[kJihadOneOwed], c->mJihadOne[kJihadOneRefused],
+                c->mJihadShowsInFlight);
+        memset(c->mJihadOne, 0, sizeof(c->mJihadOne));
+    }
+}
+
 bool
 PluginInstanceChild::RecvJihadShowDone()
 {
@@ -4788,6 +4820,7 @@ PluginInstanceChild::PaintRectToPlatformSurface(const nsIntRect& aRect,
                 ? mPluginIface->event(&mData, reinterpret_cast<void*>(&ev)) : -1;
             gJihadDrawUs += PR_IntervalToMicroseconds(PR_IntervalNow() - drawT0);
             gJihadPalmDrawEvents++;
+            mJihadOne[kJihadOneDrawn]++;
 
             static int sLogged = 0;
             // FRAME-RATE READOUT. A static SWF and a 30fps game are indistinguishable from
@@ -4847,6 +4880,7 @@ PluginInstanceChild::PaintRectToPlatformSurface(const nsIntRect& aRect,
                         }
                         fprintf(stderr, "[jihad-npapi-child]   show req:%s\n", buf);
                     }
+                    JihadReportEach();
                     fflush(stderr);
                     sDraws = 0;
                     sLastReport = nowMs;
@@ -5074,6 +5108,7 @@ PluginInstanceChild::ShowPluginFrame()
     // re-entrancy guard; we can't paint while nested inside another
     // paint.
     if (!mLayersRendering || mPendingPluginCall) {
+        mJihadOne[kJihadOneRefused]++;
         return false;
     }
 
@@ -5092,6 +5127,7 @@ PluginInstanceChild::ShowPluginFrame()
         // If we're not visible, don't bother painting a <0,0,0,0>
         // rect.  If we're eventually made visible, the visibility
         // change will invalidate our window.
+        mJihadOne[kJihadOneHidden]++;
         ClearCurrentSurface();
         return true;
     }
@@ -5102,6 +5138,7 @@ PluginInstanceChild::ShowPluginFrame()
     // accumulated, the newest pixels are drawn when the parent answers.
     if (mJihadShowsInFlight > 1 || (mJihadShowsInFlight == 1 && !mBackSurface)) {
         mJihadShowOwed = true;
+        mJihadOne[kJihadOneOwed]++;
         return true;
     }
 
@@ -5436,6 +5473,7 @@ PluginInstanceChild::InvalidateRect(NPRect* aInvalidRect)
         if (!sJihadInHostRepaint) {
             gJihadSelfInvalMs = uint32_t(PR_IntervalToMilliseconds(PR_IntervalNow()));
         }
+        mJihadOne[sJihadInHostRepaint ? kJihadOneHost : kJihadOneSelf]++;
         AsyncShowPluginFrame();
         return;
     }
