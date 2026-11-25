@@ -49,6 +49,8 @@
 #include "nsIStringStream.h"
 #include "nsIProgressEventSink.h"
 #include "nsIDocument.h"
+#include "nsIDocShell.h"
+#include "nsIDocShellTreeItem.h"
 #include "nsPluginLogging.h"
 #include "nsIScriptChannel.h"
 #include "nsIBlocklistService.h"
@@ -4275,6 +4277,69 @@ jihad_plugin_palm_spotlight(int aOn, int aLeft, int aTop, int aRight, int aBotto
   return delivered;
 #else
   (void)aOn; (void)aLeft; (void)aTop; (void)aRight; (void)aBottom;
+  return 0;
+#endif
+}
+
+// THE PAGE'S FOCUS, TOLD TO ITS MOVIES (Jihad, cavekit-flash.md R10: two cards with movies).
+//
+// Palm's gain-focus and lose-focus are the PAGE's (libWebKitLuna handlePageGainFocus): a movie has the focus while
+// its card has. Here they are also what a DOM focus and blur of the plugin's element become
+// (nsPluginInstanceOwner::ProcessEvent), and the focus manager knows one focused window in the process: a tap on a
+// movie in one card blurs the movie that was tapped last in another card of the same shell, which is told it lost
+// the focus, and Flash gives a movie without the focus no frames of its own. Nothing gave it back when that card
+// came in front again: its movie was drawn only as often as the daemon's fallback asked, four to five times a
+// second, until it was tapped (device 2026-11-24: by each instance's own counts, "invalidated by itself 0" from
+// the other movie's tap on; Jihad-Browser docs/rounds/review-2026-11-24).
+//
+// The daemon calls this when a card comes in front (aGain 1): every running instance in that page's docshell tree
+// is told it has the focus, as Palm's host tells a page's plugins. aGain 0 is the other event, for a caller that
+// wants it; none does yet (a card behind keeps playing as the stock browser's does, R9).
+extern "C" MOZ_EXPORT int
+jihad_plugin_palm_page_focus(nsIDocShell* aDocShell, int aGain)
+{
+#if defined(MOZ_ENABLE_NPAPI) && defined(XP_UNIX) && defined(MOZ_WIDGET_HEADLESS)
+  RefPtr<nsPluginHost> host = nsPluginHost::GetInst();
+  if (!host || !aDocShell) {
+    return 0;
+  }
+  nsCOMPtr<nsIDocShellTreeItem> want;
+  aDocShell->GetSameTypeRootTreeItem(getter_AddRefs(want));
+  if (!want) {
+    return 0;
+  }
+
+  NPEvent ev;
+  memset(&ev, 0, sizeof(ev));
+  ev.eventType = npPalmSystemEvent;
+  ev.data.systemEvent.type = aGain ? npPalmGainFocusEvent : npPalmLoseFocusEvent;
+
+  int delivered = 0;
+  // a copy, as in the spotlight above: HandleEvent re-enters the plugin
+  nsTArray<RefPtr<nsNPAPIPluginInstance>> instances(host->JihadRunningInstances());
+  for (uint32_t i = 0; i < instances.Length(); ++i) {
+    RefPtr<nsPluginInstanceOwner> owner = instances[i]->GetOwner();
+    if (!owner) {
+      continue;
+    }
+    nsCOMPtr<nsIDocument> doc;
+    owner->GetDocument(getter_AddRefs(doc));
+    nsCOMPtr<nsIDocShell> shell = doc ? doc->GetDocShell() : nullptr;
+    nsCOMPtr<nsIDocShellTreeItem> root;
+    if (shell) {
+      shell->GetSameTypeRootTreeItem(getter_AddRefs(root));
+    }
+    if (root != want) {
+      continue;
+    }
+    int16_t response = kNPEventNotHandled;
+    if (NS_SUCCEEDED(instances[i]->HandleEvent(&ev, &response, NS_PLUGIN_CALL_SAFE_TO_REENTER_GECKO))) {
+      delivered++;
+    }
+  }
+  return delivered;
+#else
+  (void)aDocShell; (void)aGain;
   return 0;
 #endif
 }
