@@ -2749,12 +2749,23 @@ nsEventStatus nsPluginInstanceOwner::ProcessEvent(const WidgetGUIEvent& anEvent)
         pluginEvent.data.keyEvent.rawkeyCode  = gJihadKeyRaw ? gJihadKeyRaw : static_cast<int32_t>(keyEvent.mKeyCode);
         pluginEvent.data.keyEvent.rawModifier = mods;
       }
-    } else if (anEvent.mMessage == eFocus || anEvent.mMessage == eBlur) {
+    } else if (anEvent.mMessage == eFocus) {
       // Focus arrives as a bare WidgetGUIEvent with a null widget (see DispatchFocusToPlugin),
       // so it must not touch the coordinate path above.
+      //
+      // AN ELEMENT'S BLUR TELLS THE PLUGIN NOTHING (Jihad, cavekit-flash.md R10, T-700). Palm's
+      // gain-focus and lose-focus are the PAGE's: in libWebKitLuna PluginView::setFocus(bool)
+      // (0x4e7eb4) is one branch to Widget::setFocus(bool) (0x552a5c), a bare return, and
+      // PluginView::handleEvent hands on key and mouse events only; the two system events are
+      // built by handlePageGainFocus (0x4e6df0) and handlePageLoseFocus (0x4e6dc4) alone. Until
+      // this arm stopped sending it, a DOM blur of the plugin's element (a tap on a text field
+      // of the same page) became npPalmLoseFocusEvent, Flash gives a movie without the focus no
+      // frames of its own, and the movie stood at the daemon's fallback, four to six frames a
+      // second, until it was tapped again. The element's focus still says gain-focus: Palm's
+      // host does not send that either, but a movie that has the focus takes it as nothing, and
+      // it is what every key script of the suite was proven with.
       pluginEvent.eventType = npPalmSystemEvent;
-      pluginEvent.data.systemEvent.type =
-        (anEvent.mMessage == eFocus) ? npPalmGainFocusEvent : npPalmLoseFocusEvent;
+      pluginEvent.data.systemEvent.type = npPalmGainFocusEvent;
     }
 
     if (pluginEvent.eventType) {
