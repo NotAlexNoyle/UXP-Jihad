@@ -64,6 +64,13 @@ using mozilla::PluginLibrary;
 using mozilla::ipc::MessageChannel;
 using mozilla::ipc::GeckoChildProcessHost;
 
+#ifndef XP_WIN
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#endif
+
 using namespace mozilla;
 using namespace mozilla::layers;
 using namespace mozilla::plugins;
@@ -924,6 +931,68 @@ PluginModuleChromeParent::AnnotateHang(mozilla::HangMonitor::HangAnnotations& aA
     }
 }
 
+#ifndef XP_WIN
+namespace {
+// Jihad Browser (T-703, cavekit-flash.md R6 and R10): a player that is computing is not a hung one. The reply
+// timeout (dom.ipc.plugins.timeoutSecs, 45 s) ended duck-life-4's player in the middle of the one jump its speed
+// test makes (gotoAndStop over 243 frames of race levels, inside the button's event): with the timeout lifted the
+// jump ended 70-80 s after the tap, the player's main thread at 70-80 % of a core all along (docs/rounds/
+// t703-2026-11-27, measure.log and the window pictures). Windows does this with its hang UI's CPU reading; here the
+// player's own CPU over one second (the main thread waits on the player anyway): 30 % of a core or more is a player
+// at work, waited on for another timeout, until dom.ipc.plugins.jihadBusyMaxSecs (180) since the first timeout of
+// the wait; less is a hung player, ended as before.
+long long
+JihadPluginCpuTicks(base::ProcessId aPid)
+{
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/stat", (int)aPid);
+    FILE* f = fopen(path, "r");
+    if (!f) {
+        return -1;
+    }
+    char buf[1024];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    // after "pid (comm) ": the state, then utime and stime are the 12th and 13th numbers
+    const char* p = strrchr(buf, ')');
+    unsigned long long ut = 0, st = 0;
+    if (!p || sscanf(p + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu", &ut, &st) != 2) {
+        return -1;
+    }
+    return (long long)(ut + st);
+}
+
+bool
+JihadPluginStillComputing(base::ProcessId aPid)
+{
+    // one wait: the same player's timeouts less than 90 s apart (each is a whole timeout after the last)
+    static base::ProcessId sPid = 0;
+    static int64_t sFirstMs = 0, sLastMs = 0;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const int64_t now = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    if (aPid != sPid || now - sLastMs > 90000) {
+        sPid = aPid;
+        sFirstMs = now;
+    }
+    sLastMs = now;
+    const int32_t maxS = Preferences::GetInt("dom.ipc.plugins.jihadBusyMaxSecs", 180);
+    const long long a = JihadPluginCpuTicks(aPid);
+    usleep(1000000);
+    const long long b = JihadPluginCpuTicks(aPid);
+    const long hz = sysconf(_SC_CLK_TCK);
+    const int pct = (a >= 0 && b >= a && hz > 0) ? (int)((b - a) * 100 / hz) : -1;
+    const int waitedS = (int)((now - sFirstMs) / 1000);
+    const bool busy = pct >= 30 && waitedS < maxS;
+    fprintf(stderr, "[jihad-npapi] the player (%d) gave no answer within the timeout, %d s past the first: %d %% of a "
+            "core over a second: %s\n", (int)aPid, waitedS, pct,
+            busy ? "computing, waited on" : pct >= 30 ? "computing past the ceiling, ended" : "idle, ended as hung");
+    return busy;
+}
+} // anonymous namespace
+#endif // !XP_WIN
+
 bool
 PluginModuleChromeParent::ShouldContinueFromReplyTimeout()
 {
@@ -940,6 +1009,10 @@ PluginModuleChromeParent::ShouldContinueFromReplyTimeout()
     // If LaunchHangUI returned false then we should proceed with the 
     // original plugin hang behaviour and kill the plugin container.
     FinishHangUI();
+#else
+    if (JihadPluginStillComputing(OtherPid())) {
+        return true;
+    }
 #endif // XP_WIN
     TerminateChildProcess(MessageLoop::current(),
                           mozilla::ipc::kInvalidProcessId,
