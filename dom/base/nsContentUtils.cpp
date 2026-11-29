@@ -8653,6 +8653,56 @@ nsContentUtils::SendKeyEvent(nsIWidget* aWidget,
       break;
   }
 
+  // Jihad: a synthesized key carries its name and its place, as a native one does (KeyboardEvent.key and .code). An
+  // embedding with no native key events sends every key through here, and a page testing e.key === "Enter" or
+  // e.code === "KeyW" read "Unidentified" and "". The character, when the caller knows it, names a printable key on
+  // keydown and keyup too (only a keypress carries it as mCharCode); a named key is named by its keyCode.
+  {
+    const uint32_t chr = (uint32_t)aCharCode;
+    if (chr >= 0x20 && chr != 0x7f && chr <= 0x10FFFF && !(chr >= 0xD800 && chr <= 0xDFFF)) {
+      event.mKeyNameIndex = KEY_NAME_INDEX_USE_STRING;
+      AppendUCS4ToUTF16(chr, event.mKeyValue);
+    } else {
+      switch (aKeyCode) {
+#define JIHAD_KEY(vk, name) case nsIDOMKeyEvent::DOM_VK_##vk: event.mKeyNameIndex = KEY_NAME_INDEX_##name; break;
+        JIHAD_KEY(RETURN, Enter) JIHAD_KEY(BACK_SPACE, Backspace) JIHAD_KEY(TAB, Tab) JIHAD_KEY(ESCAPE, Escape)
+        JIHAD_KEY(DELETE, Delete) JIHAD_KEY(INSERT, Insert) JIHAD_KEY(LEFT, ArrowLeft) JIHAD_KEY(UP, ArrowUp)
+        JIHAD_KEY(RIGHT, ArrowRight) JIHAD_KEY(DOWN, ArrowDown) JIHAD_KEY(HOME, Home) JIHAD_KEY(END, End)
+        JIHAD_KEY(PAGE_UP, PageUp) JIHAD_KEY(PAGE_DOWN, PageDown) JIHAD_KEY(SHIFT, Shift) JIHAD_KEY(CONTROL, Control)
+        JIHAD_KEY(ALT, Alt) JIHAD_KEY(META, Meta) JIHAD_KEY(CAPS_LOCK, CapsLock) JIHAD_KEY(F1, F1) JIHAD_KEY(F2, F2)
+        JIHAD_KEY(F3, F3) JIHAD_KEY(F4, F4) JIHAD_KEY(F5, F5) JIHAD_KEY(F6, F6) JIHAD_KEY(F7, F7) JIHAD_KEY(F8, F8)
+        JIHAD_KEY(F9, F9) JIHAD_KEY(F10, F10) JIHAD_KEY(F11, F11) JIHAD_KEY(F12, F12)
+#undef JIHAD_KEY
+        case nsIDOMKeyEvent::DOM_VK_SPACE:
+          event.mKeyNameIndex = KEY_NAME_INDEX_USE_STRING;
+          event.mKeyValue.Assign(char16_t(' '));
+          break;
+        default:
+          break;
+      }
+    }
+    static_assert(CODE_NAME_INDEX_KeyZ - CODE_NAME_INDEX_KeyA == 25, "KeyA..KeyZ in order");
+    static_assert(CODE_NAME_INDEX_Digit9 - CODE_NAME_INDEX_Digit0 == 9, "Digit0..Digit9 in order");
+    if (aKeyCode >= nsIDOMKeyEvent::DOM_VK_A && aKeyCode <= nsIDOMKeyEvent::DOM_VK_Z) {
+      event.mCodeNameIndex = static_cast<CodeNameIndex>(CODE_NAME_INDEX_KeyA + (aKeyCode - nsIDOMKeyEvent::DOM_VK_A));
+    } else if (aKeyCode >= nsIDOMKeyEvent::DOM_VK_0 && aKeyCode <= nsIDOMKeyEvent::DOM_VK_9) {
+      event.mCodeNameIndex = static_cast<CodeNameIndex>(CODE_NAME_INDEX_Digit0 + (aKeyCode - nsIDOMKeyEvent::DOM_VK_0));
+    } else {
+      switch (aKeyCode) {
+#define JIHAD_CODE(vk, name) case nsIDOMKeyEvent::DOM_VK_##vk: event.mCodeNameIndex = CODE_NAME_INDEX_##name; break;
+        JIHAD_CODE(RETURN, Enter) JIHAD_CODE(BACK_SPACE, Backspace) JIHAD_CODE(TAB, Tab) JIHAD_CODE(ESCAPE, Escape)
+        JIHAD_CODE(DELETE, Delete) JIHAD_CODE(INSERT, Insert) JIHAD_CODE(LEFT, ArrowLeft) JIHAD_CODE(UP, ArrowUp)
+        JIHAD_CODE(RIGHT, ArrowRight) JIHAD_CODE(DOWN, ArrowDown) JIHAD_CODE(HOME, Home) JIHAD_CODE(END, End)
+        JIHAD_CODE(PAGE_UP, PageUp) JIHAD_CODE(PAGE_DOWN, PageDown) JIHAD_CODE(SHIFT, ShiftLeft)
+        JIHAD_CODE(CONTROL, ControlLeft) JIHAD_CODE(ALT, AltLeft) JIHAD_CODE(META, OSLeft) JIHAD_CODE(SPACE, Space)
+        JIHAD_CODE(CAPS_LOCK, CapsLock)
+#undef JIHAD_CODE
+        default:
+          break;
+      }
+    }
+  }
+
   event.mRefPoint = LayoutDeviceIntPoint(0, 0);
   event.mTime = PR_IntervalNow();
   if (!(aAdditionalFlags & nsIDOMWindowUtils::KEY_FLAG_NOT_SYNTHESIZED_FOR_TESTS)) {
