@@ -13,6 +13,9 @@ SOURCES += [
     # returns. It has to be in THIS directory: a dlopened plugin resolves its PLT against the
     # global scope, which the program image heads, and ipc/app is where the program is linked
     # (ipc/contentproc only produces an archive this link does not use).
+    # JihadFlashRslTime.c: the player's certificate store does not hold an expired certificate against Adobe's signed
+    # runtime libraries (its root expired in 2015); every other check stands. In the program image for the same reason.
+    '../contentproc/JihadFlashRslTime.c',
     '../contentproc/JihadPmLogSem.c',
     'MozillaRuntimeMain.cpp',
 ]
