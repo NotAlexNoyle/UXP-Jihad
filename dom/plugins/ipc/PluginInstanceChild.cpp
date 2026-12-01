@@ -62,6 +62,28 @@ static void JihadStartGlibPump(PluginInstanceChild* aInstance);
 static PluginInstanceChild* sJihadPalmInstance = nullptr;
 // Every instance that lives, for the counts of each (JihadReportEach)
 static nsTArray<PluginInstanceChild*>* sJihadChildren = nullptr;
+
+// THE SOUND STREAM OPENED AHEAD, ONLY WHILE A MOVIE LIVES (Jihad, cavekit-flash.md R9 and R14, T-584, 2026-12-01).
+// The daemon's ALSA shim (render/goanna/JihadAlsaShim.c, loaded as libasound.so by the player) opens the player's
+// sound stream ahead of its first sound (the open costs 160 ms), and again after each close. That open makes a stream
+// in the sound server, so after a navigation away or a closed card this process still held one (flash-sound-close
+// failed in the three shells: "open running, wanted closed"). The shim is told how many movies this process holds:
+// none, and it closes the stream opened ahead and opens no other. A shim not loaded yet (the first movie: it is loaded
+// with the player) or an older one without the entry point is simply not told.
+static int sJihadMovies = 0;
+static void
+JihadTellAlsaMovies()
+{
+    void* h = dlopen("libasound.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!h) {
+        return;
+    }
+    void (*f)(int) = reinterpret_cast<void (*)(int)>(dlsym(h, "jihad_alsa_movies"));
+    if (f) {
+        f(sJihadMovies);
+    }
+    dlclose(h);   // the reference RTLD_NOLOAD took
+}
 static uint64_t gJihadPalmDrawEvents = 0;
 // Defined in JihadNPNInterpose.cpp, which deliberately includes no NPAPI headers.
 extern "C" unsigned gJihadNPNInvalidateRectCalls;
@@ -369,6 +391,9 @@ PluginInstanceChild::PluginInstanceChild(const NPPluginFuncs* aPluginIface,
         sJihadChildren = new nsTArray<PluginInstanceChild*>();   // the process's, never freed
     }
     sJihadChildren->AppendElement(this);
+    ++sJihadMovies;
+    mJihadMovieCounted = true;
+    JihadTellAlsaMovies();
     memset(&mWindow, 0, sizeof(mWindow));
     mWindow.type = NPWindowTypeWindow;
     mData.ndata = (void*) this;
@@ -403,6 +428,11 @@ PluginInstanceChild::~PluginInstanceChild()
     }
     if (sJihadChildren) {
         sJihadChildren->RemoveElement(this);
+    }
+    if (mJihadMovieCounted) {
+        mJihadMovieCounted = false;
+        --sJihadMovies;
+        JihadTellAlsaMovies();
     }
 #if defined(OS_WIN)
     NS_ASSERTION(!mPluginWindowHWND, "Destroying PluginInstanceChild without NPP_Destroy?");
@@ -5795,6 +5825,12 @@ PluginInstanceChild::Destroy()
     // allowed to make async calls on this instance.
     static_cast<PluginModuleChild *>(Manager())->NPP_Destroy(this);
     mData.ndata = 0;
+    // the movie is gone: the sound shim is told now, not when this actor is freed (T-584)
+    if (mJihadMovieCounted) {
+        mJihadMovieCounted = false;
+        --sJihadMovies;
+        JihadTellAlsaMovies();
+    }
 
     if (mCurrentInvalidateTask) {
         mCurrentInvalidateTask->Cancel();
