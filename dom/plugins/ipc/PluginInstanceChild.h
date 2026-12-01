@@ -716,6 +716,7 @@ private:
 
     // JihadShow: frames sent the parent has not answered, and a draw that waits for its answer
     int mJihadShowsInFlight;
+    bool mJihadMovieCounted = false;   // Jihad T-584: counted among the process's movies (JihadTellAlsaMovies)
     bool mJihadShowOwed;
     bool mJihadDrawCounted;      // the draw posted counts in the pump's gJihadDrawsPosted
     // Counts of this instance alone, printed with the process's every two seconds while more than one lives:
