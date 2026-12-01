@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#include <sys/time.h>   // Jihad T-584: gettimeofday (JihadFrameGap)
 #include "mozilla/DebugOnly.h"
 #include <stdint.h> // for intptr_t
 
@@ -1167,10 +1168,35 @@ PluginInstanceParent::RecvJihadPenHandled(const int16_t& aKind, const int16_t& a
     return true;
 }
 
+// A measurement's switch (Jihad T-584, 2026-12-01): JIHAD_FRAME_GAP_MS=N logs, with the wall clock, any gap of N ms or
+// more between two of a movie's frames at this stage, so a late picture can be laid against the stage that held it
+// (the player's show, the daemon's receipt, the lane's publish; docs/rounds/t584-2026-11-27/late-read.py pairs them).
+static void
+JihadFrameGap(const char* aStage, int64_t* aLastMs)
+{
+    static int sGapMs = -1;
+    if (sGapMs < 0) {
+        const char* e = getenv("JIHAD_FRAME_GAP_MS");
+        sGapMs = (e && *e) ? atoi(e) : 0;
+    }
+    if (sGapMs <= 0) {
+        return;
+    }
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    const int64_t now = (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+    if (*aLastMs && now - *aLastMs >= sGapMs) {
+        fprintf(stderr, "[jihad-frame] %s gap %lld ms at %lld\n", aStage, (long long)(now - *aLastMs), (long long)now);
+    }
+    *aLastMs = now;
+}
+
 bool
 PluginInstanceParent::RecvJihadShow(const NPRect& updatedRect,
                                     const SurfaceDescriptor& newSurface)
 {
+    static int64_t sLastRecv = 0;
+    JihadFrameGap("the daemon's receipt", &sLastRecv);
     SurfaceDescriptor prevSurface;
     mJihadInAsyncShow = true;
     const bool shown = RecvShow(updatedRect, newSurface, &prevSurface);

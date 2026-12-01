@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#include <sys/time.h>   // Jihad T-584: gettimeofday (JihadFrameGap)
 #include "PluginBackgroundDestroyer.h"
 #include "PluginInstanceChild.h"
 #include "PluginModuleChild.h"
@@ -70,6 +71,29 @@ static nsTArray<PluginInstanceChild*>* sJihadChildren = nullptr;
 // failed in the three shells: "open running, wanted closed"). The shim is told how many movies this process holds:
 // none, and it closes the stream opened ahead and opens no other. A shim not loaded yet (the first movie: it is loaded
 // with the player) or an older one without the entry point is simply not told.
+// A measurement's switch (Jihad T-584, 2026-12-01): JIHAD_FRAME_GAP_MS=N logs, with the wall clock, any gap of N ms or
+// more between two of a movie's frames at this stage, so a late picture can be laid against the stage that held it
+// (the player's show, the daemon's receipt, the lane's publish; docs/rounds/t584-2026-11-27/late-read.py pairs them).
+static void
+JihadFrameGap(const char* aStage, int64_t* aLastMs)
+{
+    static int sGapMs = -1;
+    if (sGapMs < 0) {
+        const char* e = getenv("JIHAD_FRAME_GAP_MS");
+        sGapMs = (e && *e) ? atoi(e) : 0;
+    }
+    if (sGapMs <= 0) {
+        return;
+    }
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    const int64_t now = (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+    if (*aLastMs && now - *aLastMs >= sGapMs) {
+        fprintf(stderr, "[jihad-frame] %s gap %lld ms at %lld\n", aStage, (long long)(now - *aLastMs), (long long)now);
+    }
+    *aLastMs = now;
+}
+
 static int sJihadMovies = 0;
 static void
 JihadTellAlsaMovies()
@@ -5370,6 +5394,8 @@ PluginInstanceChild::ShowPluginFrame()
             return false;
         }
         mJihadShowsInFlight++;
+        static int64_t sLastShow = 0;
+        JihadFrameGap("the player's show", &sLastShow);
     }
     gJihadShowUs += PR_IntervalToMicroseconds(PR_IntervalNow() - showT0);
 
@@ -5823,14 +5849,16 @@ PluginInstanceChild::Destroy()
     // NPP_Destroy() should be a synchronization point for plugin threads
     // calling NPN_AsyncCall: after this function returns, they are no longer
     // allowed to make async calls on this instance.
-    static_cast<PluginModuleChild *>(Manager())->NPP_Destroy(this);
-    mData.ndata = 0;
-    // the movie is gone: the sound shim is told now, not when this actor is freed (T-584)
+    // the movie goes: the sound shim is told before the player's NPP_Destroy, so a stream the player closes in it
+    // is not opened ahead again for a movie that is going (T-584; the review of 2026-12-01, finding 3), and not when
+    // this actor is freed
     if (mJihadMovieCounted) {
         mJihadMovieCounted = false;
         --sJihadMovies;
         JihadTellAlsaMovies();
     }
+    static_cast<PluginModuleChild *>(Manager())->NPP_Destroy(this);
+    mData.ndata = 0;
 
     if (mCurrentInvalidateTask) {
         mCurrentInvalidateTask->Cancel();
