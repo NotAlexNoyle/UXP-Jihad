@@ -2374,6 +2374,15 @@ PluginInstanceParent::NPP_HandleEvent(void* event)
     // The pen's click and double click too (2026-11-23): the click that follows a tap's up was the one pen event
     // still sent with a wait, and the daemon's main thread stood some 50 ms at two taps of three for the player to
     // come to it between two frames (Jihad-Browser docs/rounds/t576-count-2026-11-22, run16).
+    // And the element's gain-focus (T-584, 2026-12-02; Codex's advice): a page's first tap focuses the movie's element
+    // before its press, and that event was the press's one call that waited for the player (20-54 ms of a first tap's
+    // input); in the same queue it keeps its place before the press. The movie takes it as nothing when it has the focus
+    // (the child sends one at its start); its answer was 1, and nothing reads it but the focus event's default.
+    const bool jihadGainFocus = npevent->eventType == npPalmSystemEvent &&
+                                npevent->data.systemEvent.type == npPalmGainFocusEvent;
+    if (sPenAsync && jihadGainFocus) {
+        return SendJihadPenEvent(npremoteevent) ? 1 : 0;
+    }
     if (sPenAsync && (npevent->eventType == npPalmPenDownEvent || npevent->eventType == npPalmPenUpEvent ||
                       npevent->eventType == npPalmPenMoveEvent || npevent->eventType == npPalmPenClickEvent ||
                       npevent->eventType == npPalmPenDoubleClickEvent)) {
