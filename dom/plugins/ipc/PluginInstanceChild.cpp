@@ -4472,6 +4472,9 @@ PluginInstanceChild::JihadDrainPen()
         int16_t handled = 0;
         AnswerNPP_HandleEvent(next, &handled);
         const int et = next.event.eventType;
+        if (et == npPalmSystemEvent) {
+            continue;   // T-584: the element's gain-focus, in order with the pen; nobody reads its answer
+        }
         int kind = et == npPalmPenDownEvent ? 0 : et == npPalmPenUpEvent ? 1 : et == npPalmPenMoveEvent ? 2
                  : et == npPalmPenClickEvent ? 3 : 4;
         int16_t h = handled ? 1 : 0;
