@@ -861,6 +861,13 @@ MessageChannel::ShouldDeferMessage(const Message& aMsg)
     return mSide == ParentSide && aMsg.transaction_id() != CurrentNestedInsideSyncTransaction();
 }
 
+// Jihad (T-584, 2026-12-01): one message type looked at on the link thread as it arrives, before it waits in the
+// worker thread's queue (dom/plugins/ipc/PluginInstanceParent.cpp: the plugin lane's frames, published by the daemon's
+// express thread while its main thread is busy). The hook only reads the message, takes no lock but its own (never
+// held while taking another), and the message goes on as before.
+void (*gJihadLinkHook)(const IPC::Message&) = nullptr;
+uint32_t gJihadLinkHookType = 0;
+
 void
 MessageChannel::OnMessageReceivedFromLink(Message&& aMsg)
 {
@@ -869,6 +876,9 @@ MessageChannel::OnMessageReceivedFromLink(Message&& aMsg)
 
     if (MaybeInterceptSpecialIOMessage(aMsg))
         return;
+
+    if (gJihadLinkHook && gJihadLinkHookType && aMsg.type() == gJihadLinkHookType)
+        gJihadLinkHook(aMsg);
 
     // Regardless of the Interrupt stack, if we're awaiting a sync reply,
     // we know that it needs to be immediately handled to unblock us.
