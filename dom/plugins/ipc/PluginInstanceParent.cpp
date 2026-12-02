@@ -16,6 +16,9 @@
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>   // Jihad: JihadLaneCopy
 #endif
+#include <deque>        // Jihad T-584: the lane off the main thread
+#include <map>
+#include "mozilla/StaticMutex.h"
 #include "BrowserStreamParent.h"
 #include "PluginAsyncSurrogate.h"
 #include "PluginBackgroundDestroyer.h"
@@ -169,6 +172,8 @@ PluginInstanceParent::PluginInstanceParent(PluginModuleParent* parent,
     gJihadLiveInstances->AppendElement(this);
 }
 
+static void JihadOffInstanceGone(const void* aInstance);   // T-584 (the lane off the main thread, below)
+
 PluginInstanceParent::~PluginInstanceParent()
 {
     // Jihad: leave the live list FIRST. Anything below can run script or spin the loop, and a
@@ -177,6 +182,7 @@ PluginInstanceParent::~PluginInstanceParent()
     if (gJihadLiveInstances) {
         gJihadLiveInstances->RemoveElement(this);
     }
+    JihadOffInstanceGone(this);   // T-584: its surfaces and noted frames (by itself: the actor's id is 1 by now)
 
     if (mNPP)
         mNPP->pdata = nullptr;
@@ -1003,12 +1009,187 @@ static uint32_t gJihadRecvShowUs = 0;
 // whose rows the lane would not have at its close.
 static int gJihadLaneMode = 0;
 
+// THE LANE OFF THE MAIN THREAD (T-584, 2026-12-01). A movie's frame waits in this thread's queue while the thread does
+// other work: at a page's first tap 33-141 ms (the DOM's first press, a GC slice, the JIT), every later tap 0-21
+// (Jihad-Browser docs/rounds/t584-2026-11-27, probe42). So the link thread, as each JihadShow arrives, notes it (its
+// instance, its surface's id: MessageChannel's gJihadLinkHook), and the daemon's express thread, while this thread is
+// away in the engine, copies the lane instance's newest noted frame from that surface (the surface table: filled here as
+// the direct lane meets each surface, its SharedMemory held so the mapping outlives a ShmemDestroyed) and publishes it.
+// The child keeps off a surface until its answer, which still comes from here, in message order: when this thread then
+// handles that message (paired with its note: the channel delivers in order, so it is the first note of its instance,
+// and its surface is checked) the frame is answered at once, and a frame older than one on the card is answered and
+// never shown (the review of 2026-12-01: F-1, F-2; async messages carry no seqno, so none is used). Every JihadShow is
+// noted, whatever its instance, so the notes and the handling stay in step; a note of an instance that went (its
+// messages never handled) is passed over. Off unless the daemon arms it (jihad_plugin_offmain_arm).
+// gJihadOffLock is never held while taking another lock or sending.
+namespace mozilla { namespace ipc {
+extern void (*gJihadLinkHook)(const IPC::Message&);
+extern uint32_t gJihadLinkHookType;
+} }
+namespace {
+struct JihadOffSurface { RefPtr<mozilla::ipc::SharedMemory> mem; unsigned char* data = nullptr; int stride = 0, w = 0, h = 0; };
+struct JihadOffTold { int32_t route; int32_t shmemId; uint32_t pos; };
+StaticMutex gJihadOffLock;
+std::map<int32_t, JihadOffSurface>* gJihadOffSurfaces = nullptr;   // under the lock (leaked, as the live list)
+std::deque<JihadOffTold>* gJihadOffTold = nullptr;                  // under the lock: noted, not yet handled here
+int32_t gJihadOffRoute = 0;          // under the lock: the lane's instance (its actor id); 0, none
+const void* gJihadOffOwner = nullptr;   // under the lock: that instance (its destruction clears all: F-3)
+uint32_t gJihadOffPos = 0;           // under the lock: the noted messages' count
+uint32_t gJihadOffPublished = 0;     // under the lock: the newest noted frame on the card, by either thread
+void (*gJihadOffKick)() = nullptr;   // under the lock: the daemon's express thread woken
+uint32_t gJihadOffStats[4] = { 0, 0, 0, 0 };   // noted, copied off this thread, answered as already shown, unpaired
+// the lane instance's newest note, if any (under the lock)
+const JihadOffTold* JihadOffNewest()
+{
+    if (!gJihadOffTold || !gJihadOffRoute) return nullptr;
+    for (auto it = gJihadOffTold->rbegin(); it != gJihadOffTold->rend(); ++it) {
+        if (it->route == gJihadOffRoute) return &*it;
+    }
+    return nullptr;
+}
+}
+
+static void
+JihadCopyRows(unsigned char* aDest, int aDestStride, const unsigned char* aData, int aStride, int aX, int aY, int aW, int aH);
+
+static void
+JihadOffClear()
+{
+    StaticMutexAutoLock l(gJihadOffLock);
+    if (gJihadOffSurfaces) gJihadOffSurfaces->clear();
+    if (gJihadOffTold) gJihadOffTold->clear();
+    gJihadOffRoute = 0;
+    gJihadOffOwner = nullptr;
+    gJihadOffPublished = 0;
+}
+
+// a held frame at aPos (0: unnoted) older than the newest on the card
+static bool
+JihadOffOlder(uint32_t aPos)
+{
+    if (!aPos) return false;
+    StaticMutexAutoLock l(gJihadOffLock);
+    return aPos <= gJihadOffPublished;
+}
+
+static void
+JihadOffInstanceGone(const void* aInstance)
+{
+    bool mine;
+    {
+        StaticMutexAutoLock l(gJihadOffLock);
+        mine = gJihadOffOwner == aInstance;
+    }
+    if (mine) {
+        JihadOffClear();
+    }
+}
+
+// The link thread: the message read, never changed (NPRect, the union's tag, the Shmem's id, with their sentinels:
+// the generated reader's order, PPluginInstanceParent.cpp Msg_JihadShow__ID)
+static void
+JihadOffLinkHook(const IPC::Message& aMsg)
+{
+    int32_t id = 0;
+    {
+        PickleIterator iter(aMsg);
+        NPRect rect;
+        int type = 0;
+        mozilla::ipc::Shmem shm;
+        if (!IPC::ReadParam(&aMsg, &iter, &rect) || !aMsg.ReadSentinel(&iter, 458444593) ||
+            !IPC::ReadParam(&aMsg, &iter, &type) || !aMsg.ReadSentinel(&iter, 2702804378) ||
+            type != mozilla::plugins::SurfaceDescriptor::TShmem || !IPC::ReadParam(&aMsg, &iter, &shm)) {
+            return;
+        }
+        id = shm.Id(mozilla::ipc::Shmem::IHadBetterBeIPDLCodeCallingThis_OtherwiseIAmADoodyhead());
+    }
+    void (*kick)() = nullptr;
+    {
+        StaticMutexAutoLock l(gJihadOffLock);
+        if (!gJihadOffTold) {
+            return;
+        }
+        if (gJihadOffTold->size() >= 32) {
+            gJihadOffTold->pop_front();   // never in practice: the child holds two frames in flight an instance
+        }
+        gJihadOffTold->push_back({ aMsg.routing_id(), id, ++gJihadOffPos });
+        gJihadOffStats[0]++;
+        if (gJihadOffRoute && aMsg.routing_id() == gJihadOffRoute && gJihadOffSurfaces && gJihadOffSurfaces->count(id)) {
+            kick = gJihadOffKick;
+        }
+    }
+    if (kick) {
+        kick();
+    }
+}
+
+// The daemon's: aKick its express thread's wake (null: off)
+extern "C" MOZ_EXPORT void
+jihad_plugin_offmain_arm(void (*aKick)())
+{
+    {
+        StaticMutexAutoLock l(gJihadOffLock);
+        if (!gJihadOffSurfaces) gJihadOffSurfaces = new std::map<int32_t, JihadOffSurface>();
+        if (!gJihadOffTold) gJihadOffTold = new std::deque<JihadOffTold>();
+        gJihadOffKick = aKick;
+    }
+    mozilla::ipc::gJihadLinkHook = aKick ? JihadOffLinkHook : nullptr;
+    mozilla::ipc::gJihadLinkHookType = aKick ? PPluginInstance::Msg_JihadShow__ID : 0;
+    if (!aKick) {
+        JihadOffClear();
+    }
+}
+
+// The express thread's: the newest noted frame's rect into aDest (as JihadLaneCopy; the X byte comes out as alpha 255).
+// aDest null: is there one not yet on the card, how big. 1: copied (or there is one); 2: nothing newer; 0: no.
+extern "C" MOZ_EXPORT int
+jihad_plugin_offmain_copy(unsigned char* aDest, int aDestStride, int aX, int aY, int aW, int aH, int* aFullW, int* aFullH)
+{
+    StaticMutexAutoLock l(gJihadOffLock);
+    const JihadOffTold* newest = JihadOffNewest();
+    if (!newest || !gJihadOffSurfaces) {
+        return 2;
+    }
+    const JihadOffTold t = *newest;
+    if (t.pos <= gJihadOffPublished) {
+        return 2;
+    }
+    auto it = gJihadOffSurfaces->find(t.shmemId);
+    if (it == gJihadOffSurfaces->end()) {
+        return 0;
+    }
+    const JihadOffSurface& s = it->second;
+    if (aFullW) *aFullW = s.w;
+    if (aFullH) *aFullH = s.h;
+    if (!aDest) {
+        return 1;
+    }
+    if (aX < 0 || aY < 0 || aW <= 0 || aH <= 0 || aX + aW > s.w || aY + aH > s.h) {
+        return 0;
+    }
+    JihadCopyRows(aDest, aDestStride, s.data, s.stride, aX, aY, aW, aH);
+    gJihadOffPublished = t.pos;
+    gJihadOffStats[1]++;
+    return 1;
+}
+
+// noted, copied off the main thread, answered as already shown, unpaired
+extern "C" MOZ_EXPORT void
+jihad_plugin_offmain_stats(uint32_t* aOut)
+{
+    StaticMutexAutoLock l(gJihadOffLock);
+    for (int i = 0; i < 4; i++) aOut[i] = gJihadOffStats[i];
+}
+
 extern "C" MOZ_EXPORT void
 jihad_plugin_lane_set(int aMode, const unsigned char* aRows, int aStride)
 {
     gJihadLaneMode = aMode;
     if (!aMode) {
-        PluginInstanceParent::JihadLaneClosed(aRows, aStride);
+        PluginInstanceParent::JihadLaneClosed(aRows, aStride);   // first: it needs what is on the card (F-1)
+    }
+    if (aMode != 2) {
+        JihadOffClear();
     }
 }
 
@@ -1064,7 +1245,16 @@ PluginInstanceParent::JihadLaneClosed(const unsigned char* aRows, int aStride)
             continue;
         }
         IntSize size = inst->mJihadLastFrame ? inst->mJihadLastFrame->GetSize() : inst->mJihadFrameSize;
-        if (inst->mJihadPending) {
+        if (inst->mJihadPending && JihadOffOlder(inst->mJihadPendingPos)) {
+            // T-584: older than the card's newest (put there off the main thread): answered, never shown; the card's
+            // rows go into the layer instead (the review of 2026-12-01, F-1)
+            size = inst->mJihadPending->GetSize();
+            inst->mJihadPending = nullptr;
+            inst->SendJihadShowDone();
+            if (aRows && size.width > 0) {
+                inst->JihadSetImage(aRows, aStride, size);
+            }
+        } else if (inst->mJihadPending) {
             size = inst->mJihadPending->GetSize();
             inst->JihadTakePending();
         } else if (aRows && !inst->mJihadLastFrame && size.width > 0) {
@@ -1102,6 +1292,14 @@ PluginInstanceParent::JihadLaneCopy(unsigned char* aDest, int aDestStride, int a
     if (!pending && !frame) {
         return 2;
     }
+    if (pending && JihadOffOlder(inst->mJihadPendingPos)) {
+        // T-584: a newer frame went to the card off this thread: this one is answered and never shown
+        {
+            inst->mJihadPending = nullptr;
+            inst->SendJihadShowDone();
+            return 2;
+        }
+    }
     if (aX < 0 || aY < 0 || aW <= 0 || aH <= 0 || aX + aW > size.width || aY + aH > size.height) {
         return 0;
     }
@@ -1118,9 +1316,31 @@ PluginInstanceParent::JihadLaneCopy(unsigned char* aDest, int aDestStride, int a
         data = mapped.mData;
         stride = mapped.mStride;
     }
-    // Jihad (T-576, 2026-11-23): sixteen pixels a step where the CPU has NEON. The copy runs once a frame on the
-    // core the card's thread and the system's UI share, and one pixel at a time it took 5.5 ms for the megabyte of
-    // a 650 x 450 movie, a sixth of that core at 30 frames a second (docs/rounds/t576-count-2026-11-22, run6).
+    JihadCopyRows(aDest, aDestStride, data, stride, aX, aY, aW, aH);
+    if (pending) {
+        if (inst->mJihadPendingPos) {   // T-584: the lane's newest, so an older noted frame never follows it
+            StaticMutexAutoLock l(gJihadOffLock);
+            if (inst->mJihadPendingPos > gJihadOffPublished) gJihadOffPublished = inst->mJihadPendingPos;
+        }
+        inst->mJihadPending = nullptr;
+        inst->SendJihadShowDone();
+    } else {
+        frame->Unmap();
+        if (gJihadLaneMode == 2) {
+            // Taken, and the lane's frames come from the child now: nothing older may go out after them
+            inst->mJihadFrameSize = size;
+            inst->mJihadLastFrame = nullptr;
+        }
+    }
+    return 1;
+}
+
+// Jihad (T-576, 2026-11-23): sixteen pixels a step where the CPU has NEON. The copy runs once a frame on the core the
+// card's thread and the system's UI share, and one pixel at a time it took 5.5 ms for the megabyte of a 650 x 450 movie,
+// a sixth of that core at 30 frames a second (docs/rounds/t576-count-2026-11-22, run6). The X byte comes out as 255.
+static void
+JihadCopyRows(unsigned char* aDest, int aDestStride, const unsigned char* data, int stride, int aX, int aY, int aW, int aH)
+{
     for (int y = 0; y < aH; y++) {
         const uint32_t* s = reinterpret_cast<const uint32_t*>(data + (ptrdiff_t)(aY + y) * stride) + aX;
         uint32_t* d = reinterpret_cast<uint32_t*>(aDest + (ptrdiff_t)y * aDestStride);
@@ -1139,18 +1359,6 @@ PluginInstanceParent::JihadLaneCopy(unsigned char* aDest, int aDestStride, int a
             d[x] = s[x] | 0xff000000u;
         }
     }
-    if (pending) {
-        inst->mJihadPending = nullptr;
-        inst->SendJihadShowDone();
-    } else {
-        frame->Unmap();
-        if (gJihadLaneMode == 2) {
-            // Taken, and the lane's frames come from the child now: nothing older may go out after them
-            inst->mJihadFrameSize = size;
-            inst->mJihadLastFrame = nullptr;
-        }
-    }
-    return 1;
 }
 
 extern "C" MOZ_EXPORT int
@@ -1197,6 +1405,45 @@ PluginInstanceParent::RecvJihadShow(const NPRect& updatedRect,
 {
     static int64_t sLastRecv = 0;
     JihadFrameGap("the daemon's receipt", &sLastRecv);
+    // T-584: this message's note (the link thread's: the channel delivers in order, so the first note of this instance;
+    // notes of instances that went, never handled, fall off the front), and whether the express thread has put it, or a
+    // newer one, on the card: then it is answered now and not shown again (an older one never after a newer)
+    uint32_t pos = 0;
+    bool onCard = false;
+    {
+        const int32_t shmemId = newSurface.type() == SurfaceDescriptor::TShmem
+            ? newSurface.get_Shmem().Id(Shmem::IHadBetterBeIPDLCodeCallingThis_OtherwiseIAmADoodyhead()) : -1;
+        StaticMutexAutoLock l(gJihadOffLock);
+        if (gJihadOffTold) {
+            size_t i = 0;
+            while (i < gJihadOffTold->size() && (*gJihadOffTold)[i].route != Id()) i++;
+            if (i < gJihadOffTold->size()) {
+                const JihadOffTold t = (*gJihadOffTold)[i];
+                if (t.shmemId == shmemId) {
+                    gJihadOffTold->erase(gJihadOffTold->begin() + i);
+                    pos = t.pos;
+                    onCard = Id() == gJihadOffRoute && pos <= gJihadOffPublished;
+                    if (onCard) gJihadOffStats[2]++;
+                } else {
+                    // this message was never noted (the hook armed after it came): that note is a later message's, and
+                    // stays; this one goes the main thread's way, untold
+                    gJihadOffStats[3]++;
+                }
+            }
+            while (gJihadOffTold->size() > 16) gJihadOffTold->pop_front();
+        }
+    }
+    if (onCard) {
+        if (mJihadPending) {
+            // the frame held from an earlier message: older than this one, answered first (answers in message order: the
+            // child counts them so) and dropped (the review of 2026-12-01, F-1)
+            mJihadPending = nullptr;
+            SendJihadShowDone();
+        }
+        ++gJihadPluginFrameSeq;   // a frame the movie made, all the same (the daemon's rate, its core hold)
+        return SendJihadShowDone();
+    }
+    mJihadPendingPos = pos;
     SurfaceDescriptor prevSurface;
     mJihadInAsyncShow = true;
     const bool shown = RecvShow(updatedRect, newSurface, &prevSurface);
@@ -1258,6 +1505,29 @@ PluginInstanceParent::RecvShow(const NPRect& updatedRect,
         RefPtr<gfxASurface> direct = gfxSharedImageSurface::Open(newSurface.get_Shmem());
         RefPtr<gfxImageSurface> img = direct ? direct->GetAsImageSurface() : nullptr;
         if (img) {
+            {
+                // T-584: this instance is the lane's, and its surface known to the express thread
+                StaticMutexAutoLock l(gJihadOffLock);
+                if (gJihadOffKick && gJihadOffSurfaces) {
+                    if (gJihadOffRoute != Id() || gJihadOffOwner != this) {
+                        gJihadOffSurfaces->clear();
+                        gJihadOffPublished = 0;
+                        gJihadOffRoute = Id();
+                        gJihadOffOwner = this;
+                    }
+                    const int32_t id = newSurface.get_Shmem().Id(Shmem::IHadBetterBeIPDLCodeCallingThis_OtherwiseIAmADoodyhead());
+                    if (!gJihadOffSurfaces->count(id)) {
+                        if (gJihadOffSurfaces->size() >= 6) gJihadOffSurfaces->clear();
+                        JihadOffSurface s;
+                        s.mem = newSurface.get_Shmem().Segment(Shmem::IHadBetterBeIPDLCodeCallingThis_OtherwiseIAmADoodyhead());
+                        s.data = img->Data();
+                        s.stride = img->Stride();
+                        s.w = img->GetSize().width;
+                        s.h = img->GetSize().height;
+                        if (s.mem) (*gJihadOffSurfaces)[id] = s;
+                    }
+                }
+            }
             if (mJihadPending) {
                 SendJihadShowDone();
             }

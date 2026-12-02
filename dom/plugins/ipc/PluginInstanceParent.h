@@ -54,6 +54,7 @@ class PluginInstanceParent : public PPluginInstanceParent
     RefPtr<gfxImageSurface> mJihadPending;
     mozilla::gfx::IntSize mJihadFrameSize;
     bool mJihadHoldAnswer = false;
+    uint32_t mJihadPendingPos = 0;   // T-584: that frame's place among the ones the link thread told (0: untold)
     void JihadSetImage(const unsigned char* aData, int aStride, const mozilla::gfx::IntSize& aSize);
     void JihadTakePending();
     friend class PluginModuleParent;
