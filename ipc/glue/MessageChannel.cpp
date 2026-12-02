@@ -1076,6 +1076,24 @@ struct JihadIpcWait {
 };
 }
 
+extern "C" {
+// Jihad (T-584, 2026-12-01): the same counts for the daemon, this process's own (its long-pump line,
+// render/goanna/BrowserPageGoanna.cpp): the globals above are hidden from the dynamic table in this build, a function
+// is not. aOut[0] the calls, [1] their us, [2..4] the longest types, [5..7] their us, [8..10] their counts; cleared
+// after when aClear.
+MOZ_EXPORT void jihad_ipc_waits(uint32_t* aOut, int aClear)
+{
+    if (aOut) {
+        aOut[0] = gJihadIpcWaits; aOut[1] = gJihadIpcWaitUs;
+        for (int i = 0; i < 3; i++) { aOut[2 + i] = gJihadIpcTopType[i]; aOut[5 + i] = gJihadIpcTopUs[i]; aOut[8 + i] = gJihadIpcTopN[i]; }
+    }
+    if (aClear) {
+        gJihadIpcWaits = gJihadIpcWaitUs = 0;
+        for (int i = 0; i < 3; i++) { gJihadIpcTopType[i] = gJihadIpcTopUs[i] = gJihadIpcTopN[i] = 0; }
+    }
+}
+}
+
 bool
 MessageChannel::Send(Message* aMsg, Message* aReply)
 {
