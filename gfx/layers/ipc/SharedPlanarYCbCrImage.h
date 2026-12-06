@@ -42,6 +42,14 @@ public:
 
   virtual bool IsValid() override;
 
+  // Jihad (T-695): the base class's answer (null) stood for this class too, so
+  // nothing could tell a shared image from a plain one. The hardware decoder's
+  // module asks before it writes a picture straight into an image's buffer:
+  // here AdoptData() takes its offsets from GetBuffer(), which is null, and
+  // the compositor read the planes at wild addresses (the first device run,
+  // docs/rounds/t695-2026-12-05/hw1).
+  virtual SharedPlanarYCbCrImage* AsSharedPlanarYCbCrImage() override { return this; }
+
   virtual size_t SizeOfIncludingThis(MallocSizeOf aMallocSizeOf) const override
   {
     return aMallocSizeOf(this) + SizeOfExcludingThis(aMallocSizeOf);
