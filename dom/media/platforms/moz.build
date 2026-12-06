@@ -32,6 +32,13 @@ DIRS += [
     'omx'
 ]
 
+# Jihad (T-695): the HP TouchPad's hardware H.264 decoder. The module loads the
+# device's OpenMAX IL core at run time and is off unless media.jihad-omx.enabled
+# is set, so it is built for every Linux target.
+if CONFIG['OS_TARGET'] == 'Linux':
+    DIRS += ['jihadomx']
+    DEFINES['MOZ_JIHAD_OMX'] = True
+
 if CONFIG['MOZ_GMP']:
     DIRS += ['agnostic/gmp']
 

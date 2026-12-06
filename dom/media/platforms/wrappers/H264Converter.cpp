@@ -30,6 +30,7 @@ H264Converter::H264Converter(PlatformDecoderModule* aPDM,
 #endif
   , mNeedAVCC(aPDM->DecoderNeedsConversion(aParams.mConfig)
       == PlatformDecoderModule::ConversionRequired::kNeedAVCC)
+  , mDecoderOptions(aParams.mOptions)
   , mLastError(NS_OK)
 {
   CreateDecoder(aParams.mDiagnostics);
@@ -96,6 +97,17 @@ H264Converter::Input(MediaRawData* aSample)
     }
   }
   if (NS_FAILED(rv)) {
+    // Jihad (T-695): a module whose decoder is hardware that may be busy or
+    // gone (platforms/jihadomx) says so when it is asked for a decoder in
+    // mid-stream and has none. The reader then makes a new decoder through
+    // PDMFactory, which ends at the next module, where the plain failure
+    // would end the playback with an error.
+    if (rv == NS_ERROR_DOM_MEDIA_NEED_NEW_DECODER) {
+      mCallback->Error(
+        MediaResult(NS_ERROR_DOM_MEDIA_NEED_NEW_DECODER,
+                    RESULT_DETAIL("The H264 decoder asks for another one")));
+      return;
+    }
     mCallback->Error(
       MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
                   RESULT_DETAIL("Unable to create H264 decoder")));
@@ -197,23 +209,30 @@ H264Converter::CreateDecoder(DecoderDoctorDiagnostics* aDiagnostics)
     return NS_ERROR_FAILURE;
   }
 
+  // Jihad (T-695): the reader's options go on to the module (they stopped
+  // here before), and the module can say why it gave no decoder.
+  MediaResult error = NS_OK;
   mDecoder = mPDM->CreateVideoDecoder({
     mCurrentConfig,
     mTaskQueue,
     mCallback,
     aDiagnostics,
     mImageContainer,
-#ifdef MOZ_GMP
     mKnowsCompositor,
-    mGMPCrashHelper
-#else
-    mKnowsCompositor
+#ifdef MOZ_GMP
+    mGMPCrashHelper,
 #endif
+    &error,
+    mDecoderOptions
   });
 
   if (!mDecoder) {
-    mLastError = NS_ERROR_FAILURE;
-    return NS_ERROR_FAILURE;
+    // Jihad (T-695): "a new decoder is needed" is kept apart from the plain
+    // failure. Input() reports it as such. PDMFactory treats both alike when
+    // the decoder is first made: it goes on to the next module.
+    mLastError = error == NS_ERROR_DOM_MEDIA_NEED_NEW_DECODER
+                   ? NS_ERROR_DOM_MEDIA_NEED_NEW_DECODER : NS_ERROR_FAILURE;
+    return mLastError;
   }
 
   mNeedKeyframe = true;

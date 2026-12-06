@@ -1549,6 +1549,22 @@ MediaFormatReader::Update(TrackType aTrack)
       return;
     }
 
+    // Jihad (T-695): a decoder that asked for a new one after it had given
+    // pictures (the hardware H.264 decoder failing in mid-stream) is followed
+    // by a seek back to the last picture returned, that picture dropped, as
+    // the drain after a wait for data does above. The new decoder then goes
+    // on from where the old one stopped. Without this the stream was skipped
+    // to the next key picture (up to a GOP never shown), and a stream with
+    // no later key picture ended in a fatal error. Other errors, and a
+    // decoder that failed before its first picture, go the ways they went.
+    if (needsNewDecoder && decoder.mLastDecodedSampleTime) {
+      LOG("Need new decoder: seeking to the last sample returned: %lld",
+          decoder.mLastDecodedSampleTime.ref().mStart.ToMicroseconds());
+      InternalSeek(aTrack,
+                   InternalSeekTarget(decoder.mLastDecodedSampleTime.ref(), true));
+      return;
+    }
+
     media::TimeUnit nextKeyframe;
     if (aTrack == TrackType::kVideoTrack && !decoder.HasInternalSeekPending() &&
         NS_SUCCEEDED(decoder.mTrackDemuxer->GetNextRandomAccessPoint(&nextKeyframe)) &&

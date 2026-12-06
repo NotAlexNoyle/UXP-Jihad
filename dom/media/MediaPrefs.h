@@ -115,6 +115,15 @@ private:
 #ifdef MOZ_AV1
   DECL_MEDIA_PREF("media.av1.enabled",                        AV1Enabled, bool, true);
 #endif
+  // Jihad (T-695): H.264 on the HP TouchPad's hardware decoder (platforms/jihadomx).
+  // enabled: the module is put before FFmpeg's. swap-chroma: the decoder's chroma pairs are
+  // taken as Cr then Cb (they are Cb then Cr on the device). flush: 1 sends OMX_CommandFlush
+  // at a flush, 0 closes the component and opens a new one. split-headers: the parameter
+  // sets before the first key picture go in a buffer of their own.
+  DECL_MEDIA_PREF("media.jihad-omx.enabled",                  PDMJihadOmxEnabled, bool, false);
+  DECL_MEDIA_PREF("media.jihad-omx.swap-chroma",              PDMJihadOmxSwapChroma, bool, false);
+  DECL_MEDIA_PREF("media.jihad-omx.flush",                    PDMJihadOmxFlushMode, uint32_t, 1);
+  DECL_MEDIA_PREF("media.jihad-omx.split-headers",            PDMJihadOmxSplitHeaders, bool, true);
 #ifdef XP_WIN
   DECL_MEDIA_PREF("media.wmf.enabled",                        PDMWMFEnabled, bool, true);
   DECL_MEDIA_PREF("media.wmf.skip-blacklist",                 PDMWMFSkipBlacklist, bool, false);

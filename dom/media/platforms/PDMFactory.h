@@ -57,6 +57,9 @@ private:
 
   nsTArray<RefPtr<PlatformDecoderModule>> mCurrentPDMs;
   RefPtr<PlatformDecoderModule> mBlankPDM;
+  // Jihad (T-695): the hardware H.264 module when media.jihad-omx.enabled put
+  // it in mCurrentPDMs, else null.
+  RefPtr<PlatformDecoderModule> mJihadOmxPDM;
 
   bool mWMFFailedToLoad = false;
   bool mFFmpegFailedToLoad = false;
