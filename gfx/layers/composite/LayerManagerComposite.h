@@ -149,6 +149,9 @@ public:
   // round 119: the tree diff now, without a render (the stored tree refreshed as a composite
   // would), in frame pixels; the caller has begun a transaction and applied the async transforms
   nsIntRegion JihadDiffOnly();
+  // Jihad (T-697): the stored tree cloned again, as a composite clones it after its render: a CPU band frame's video
+  // leaves record their image hosts' composited frames after JihadDiffOnly cloned it (CompositorBridgeParent.cpp)
+  void JihadRecloneBaseline();
   // T-505: the visible regions and effective transforms as a composite would make them, without the diff (the
   // stored tree untouched); the caller has begun a transaction and applied the async transforms
   void JihadPrepareOnly();

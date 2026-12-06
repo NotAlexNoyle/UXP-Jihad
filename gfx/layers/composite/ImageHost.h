@@ -116,6 +116,15 @@ public:
 
   bool IsOpaque();
 
+  // Jihad (T-697): the CPU band compositor's video leaf (CompositorBridgeParent.cpp, JIHAD_GPU_CPU_VIDEO).
+  // JihadCpuImage: the image Composite() would draw at the compositor's composition time, its texture host and
+  // picture rect; false when it would draw none (no compositor, an overlay, no image).
+  // JihadCpuComposited: Composite()'s bookkeeping for that image without its upload or draw (the composite-until
+  // time of the next image; when the CPU drew the image, the composite notification if the frame changed and the
+  // bias); true when the composited frame changed.
+  bool JihadCpuImage(RefPtr<TextureHost>* aHost, gfx::IntRect* aPictureRect);
+  bool JihadCpuComposited(LayerComposite* aLayer, bool aDrawn);
+
 protected:
   struct TimedImage {
     CompositableTextureHostRef mTextureHost;

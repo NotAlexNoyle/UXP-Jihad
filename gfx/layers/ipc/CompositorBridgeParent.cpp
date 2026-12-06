@@ -15,6 +15,12 @@
 # include <arm_neon.h>                          // Jihad T-505, the scaler: the bilinear sample in NEON
 #endif
 #include "mozilla/layers/ImageDataSerializer.h"   // Jihad T-505 item 4: a tile buffer's stride
+#include "mozilla/layers/ImageHost.h"             // Jihad (T-697): the video leaf's picture (JihadCpuCollectVideo)
+#include "ImageLayers.h"                          // Jihad (T-697): its sampling filter
+#include "libyuv/convert_argb.h"                  // Jihad (T-697): I422ToARGBMatrix, the YUV constants
+#include "libyuv/cpu_id.h"                        // Jihad (T-697): TestCpuFlag
+#include "libyuv/planar_functions.h"              // Jihad (T-697): InterpolatePlane
+#include "libyuv/scale_row.h"                     // Jihad (T-697): ScaleFilterCols (libyuv's own plane scaler's rows)
 #include <utility>                      // for pair
 #include "LayerTransactionParent.h"     // for LayerTransactionParent
 #include "RenderTrace.h"                // for RenderTraceLayers
@@ -1748,18 +1754,50 @@ JihadCpuScaleWanted()
   return sOn;
 }
 
+// T-697, the video leaf (2026-12-06; cavekit-youtube-acceleration R2): a playing <video> is an image layer, which sent
+// every band frame with one to the GPU band pass and its glReadPixels (33-37 ms a frame at 480 rows, hw7). With
+// JIHAD_GPU_CPU_VIDEO=1 an image layer showing a planar YCbCr picture is composed here too: the picture converted and
+// scaled into the band by libyuv (JihadCpuDrawVideo), the composite's bookkeeping for it done as ImageHost::Composite
+// does it. Off by default until measured on the device (JIHAD_GPU_CPU_VIDEO=0 or unset: no change at all).
+static bool
+JihadCpuVideoWanted()
+{
+  static const bool sOn = JihadCpuBandsWanted() && getenv("JIHAD_GPU_CPU_VIDEO") && atoi(getenv("JIHAD_GPU_CPU_VIDEO")) != 0;
+  return sOn;
+}
+// T-697 (F2): the instant a job's video pictures are chosen at, by its diff (JihadDiffNow) and by its CPU band frame
+// alike, so that what the diff found changed is what the frame draws; null when the job took no diff
+static TimeStamp sJihadVideoTime;
+
 struct JihadCpuLeaf {
   Layer* layer;
   gfx::IntRect clip;   // the layer's scissor on the frame (ContainerPrepare's CalculateScissorRect chain)
   int tx, ty;          // its effective transform: a translation of whole frame pixels
   bool scaled;         // the scaler: a uniform downscale instead, the translation as it is
   float scale, ftx, fty;
+  // T-697: a video leaf: its image host, the picture a composite would draw now (its texture host held while the
+  // frame reads its buffer, its picture rect in the buffer), drawn when it meets the bands (else only its next
+  // picture's composite asked for) at its buffer transform: picture pixel (0,0) at (vx0, vy0), vsx by vsy pixels each
+  ImageHost* video = nullptr;
+  RefPtr<TextureHost> vhost;
+  gfx::IntRect vpic;
+  bool vdraw = false;
+  mutable bool vdrawn = false;   // rows of it written this frame (JihadCpuDrawVideo): only then marked composited
+  float vx0 = 0, vy0 = 0, vsx = 1, vsy = 1;
 };
 
 struct JihadCpuCount {   // the band frames' census (a line every 20 band frames), and this frame's own counts
   uint32_t frames = 0, cpu = 0, could = 0, scaled = 0, fractional = 0, other = 0, masked = 0, blend = 0, group = 0,
            is3d = 0, transl = 0, lowres = 0, tile = 0, none = 0, scaledok = 0;   // scaledok: leaves drawn by the scaler
   int leaves = 0, tiled = 0, colour = 0, tiles = 0, rects = 0;
+  // T-697 (JIHAD_GPU_CPU_VIDEO): the band frames whose tree shows a video (an image layer whose picture now is planar
+  // YCbCr) and those of them composed here; the image layers that sent a frame to the GPU: the picture not one the
+  // leaf converts (no picture, an overlay, not 8-bit 4:2:0 in a buffer, a colour space or range it does not convert,
+  // a point filter), or the buffer transform not a translation and a scale of 1/8 to 8 each way (a rotation, a skew,
+  // a flip, a picture upside down); this frame's video leaves, those drawn, and whether a composited frame changed
+  uint32_t vframes = 0, vcpu = 0, vformat = 0, vgeom = 0;
+  int video = 0, vdrawn = 0;
+  bool vchanged = false;
 };
 static JihadCpuCount sJihadCpu;
 
@@ -1767,6 +1805,14 @@ static void
 JihadCpuLog()
 {
   if ((sJihadCpu.frames % 20) != 0) return;
+  if (JihadCpuVideoWanted()) {   // T-697: the video leaves' census after the line's own
+    JIHAD_GPU_LOG("[jihad-gpu] cpu bands: %u band frames, %u composed on the CPU (%u could be); not: scaled %u, fractional %u, not tiled or colour %u, masked %u, blend %u, group %u, 3d %u, translucent %u, low-res or resolution %u, tile format %u; no layer %u; %u leaves by the scaler; video: %u band frames with one, %u with it drawn on the CPU; not: picture %u, geometry %u\n",
+                  sJihadCpu.frames, sJihadCpu.cpu, sJihadCpu.could, sJihadCpu.scaled, sJihadCpu.fractional, sJihadCpu.other,
+                  sJihadCpu.masked, sJihadCpu.blend, sJihadCpu.group, sJihadCpu.is3d, sJihadCpu.transl, sJihadCpu.lowres,
+                  sJihadCpu.tile, sJihadCpu.none, sJihadCpu.scaledok, sJihadCpu.vframes, sJihadCpu.vcpu, sJihadCpu.vformat,
+                  sJihadCpu.vgeom);
+    return;
+  }
   JIHAD_GPU_LOG("[jihad-gpu] cpu bands: %u band frames, %u composed on the CPU (%u could be); not: scaled %u, fractional %u, not tiled or colour %u, masked %u, blend %u, group %u, 3d %u, translucent %u, low-res or resolution %u, tile format %u; no layer %u; %u leaves by the scaler\n",
                 sJihadCpu.frames, sJihadCpu.cpu, sJihadCpu.could, sJihadCpu.scaled, sJihadCpu.fractional, sJihadCpu.other,
                 sJihadCpu.masked, sJihadCpu.blend, sJihadCpu.group, sJihadCpu.is3d, sJihadCpu.transl, sJihadCpu.lowres,
@@ -1784,6 +1830,124 @@ JihadCpuMeets(const gfx::IntRect& aOb, const int aBands[2][2], int aW, int aH)
   return false;
 }
 
+// T-697: an image layer's host when it is attached (ImageLayerComposite's own test: else it draws nothing)
+static ImageHost*
+JihadCpuVideoHost(Layer* aLayer)
+{
+  if (aLayer->GetType() != Layer::TYPE_IMAGE || !aLayer->AsLayerComposite()) return nullptr;
+  CompositableHost* h = aLayer->AsLayerComposite()->GetCompositableHost();
+  return (h && h->GetType() == CompositableType::IMAGE) ? static_cast<ImageHost*>(h) : nullptr;
+}
+
+// T-697: a texture host holding a planar YCbCr buffer (a video's picture)
+static bool
+JihadCpuIsYCbCr(TextureHost* aHost)
+{
+  BufferTextureHost* bh = aHost ? aHost->AsBufferTextureHost() : nullptr;
+  return bh && bh->GetBufferDescriptor().type() == BufferDescriptor::TYCbCrDescriptor;
+}
+
+// T-697: the picture is one the video leaf converts: a planar YCbCr 4:2:0 buffer (8 bits a sample: the descriptor
+// has no other depth), the picture rect within the luma plane, BT.601 or BT.709 at the limited or the full range
+// (the GPU's matrices, gfxUtils::YuvToRgbMatrix4x4ColumnMajor), a linear filter (the layer's POINT is GL_NEAREST on
+// the GPU), the picture not upside down (a flag the leaf does not apply). The planes' extent is checked against the
+// buffer's size, which guards a shared-memory buffer (ShmemTextureHost) only: this single-process embedding's video
+// textures are MemoryTextureHosts, whose GetBufferSize is SIZE_MAX (it trusts its pointer), so the check never fails
+// for them (the review of 2026-12-06, F4); kept for a host that knows its size
+static bool
+JihadCpuVideoPicture(Layer* aLayer, TextureHost* aHost, const gfx::IntRect& aPic, bool* aGeom)
+{
+  *aGeom = false;
+  BufferTextureHost* bh = aHost ? aHost->AsBufferTextureHost() : nullptr;
+  if (!bh || bh->GetBufferDescriptor().type() != BufferDescriptor::TYCbCrDescriptor || !bh->GetBuffer()) return false;
+  const YCbCrDescriptor& d = bh->GetBufferDescriptor().get_YCbCrDescriptor();
+  const int yW = d.ySize().width, yH = d.ySize().height;
+  if (yW <= 0 || yH <= 0 || yW > 8192 || yH > 8192 ||
+      d.cbCrSize().width != (yW + 1) / 2 || d.cbCrSize().height != (yH + 1) / 2) return false;
+  if (d.yUVColorSpace() != YUVColorSpace::BT601 && d.yUVColorSpace() != YUVColorSpace::BT709) return false;
+  if (d.colorRange() != ColorRange::LIMITED && d.colorRange() != ColorRange::FULL) return false;
+  const uint64_t ySz = (uint64_t)yW * yH, cSz = (uint64_t)d.cbCrSize().width * d.cbCrSize().height;
+  const uint64_t need = std::max(std::max(d.yOffset() + ySz, d.cbOffset() + cSz), d.crOffset() + cSz);
+  if ((uint64_t)bh->GetBufferSize() < need) return false;
+  if (aPic.IsEmpty() || !gfx::IntRect(0, 0, yW, yH).Contains(aPic)) return false;
+  if (static_cast<ImageLayer*>(aLayer)->GetSamplingFilter() == gfx::SamplingFilter::POINT) return false;
+  if (aHost->GetFlags() & TextureFlags::ORIGIN_BOTTOM_LEFT) { *aGeom = true; return false; }
+  return true;
+}
+
+// T-697: the tree shows a video (the census: an image layer whose picture now is a planar YCbCr buffer)
+static bool
+JihadCpuHasVideo(Layer* aRoot)
+{
+  bool found = false;
+  ForEachNode<ForwardIterator>(aRoot, [&](Layer* l) {
+    ImageHost* ih = found ? nullptr : JihadCpuVideoHost(l);
+    RefPtr<TextureHost> host;
+    gfx::IntRect pic;
+    if (ih && ih->JihadCpuImage(&host, &pic) && JihadCpuIsYCbCr(host)) {
+      found = true;
+    }
+  });
+  return found;
+}
+
+// T-697: an image layer under JIHAD_GPU_CPU_VIDEO=1. One whose quad (the picture rect at its buffer transform, within
+// its scissor) meets the bands is drawn (JihadCpuDrawVideo) when its picture is one the leaf converts
+// (JihadCpuVideoPicture) and that transform is a translation and a positive scale of 1/8 to 8 each way (no rotation,
+// skew or flip; any translation, whole pixels or not: the samples are the GPU's), at full opacity, no mask, "over";
+// else the frame goes to the GPU band pass. One off the bands, or drawn invisible, puts no pixel in this frame
+// whatever its picture's format (the review of 2026-12-06, F3): a composite composites it all the same (review F10),
+// so it is a leaf for its next picture's composite-until (ImageHost::JihadCpuComposited), its picture not marked
+// composited (F1); an invisible one whose picture is not planar YCbCr is skipped, as every invisible layer is.
+static bool
+JihadCpuCollectVideo(Layer* aLayer, const RenderTargetIntRect& aClip, const int aBands[2][2], int aW, int aH,
+                     nsTArray<JihadCpuLeaf>& aLeaves, JihadCpuCount& aN)
+{
+  aN.video++;
+  if (!aLayer->IsVisible() || aClip.IsEmpty()) return true;   // culled as ContainerPrepare culls it: no composite
+  JihadCpuLeaf leaf;
+  leaf.layer = aLayer;
+  leaf.clip = gfx::IntRect(aClip.x, aClip.y, aClip.width, aClip.height);
+  leaf.tx = leaf.ty = 0; leaf.scaled = false; leaf.scale = 1.0f; leaf.ftx = leaf.fty = 0.0f;
+  leaf.video = JihadCpuVideoHost(aLayer);
+  const bool pic = leaf.video && leaf.video->JihadCpuImage(&leaf.vhost, &leaf.vpic);
+  // where it would draw: its picture's quad, else (no picture yet, an overlay) its visible bounds
+  const gfx::Matrix4x4& bt = aLayer->GetEffectiveTransformForBuffer();
+  gfx::IntRect ob;
+  if (pic) {
+    ob = gfx::RoundedOut(bt.TransformBounds(gfx::Rect(0, 0, leaf.vpic.width, leaf.vpic.height)));
+  } else {
+    const gfx::IntRect vb = aLayer->GetLocalVisibleRegion().GetBounds().ToUnknownRect();
+    ob = gfx::RoundedOut(aLayer->GetEffectiveTransform().TransformBounds(gfx::Rect(vb.x, vb.y, vb.width, vb.height)));
+  }
+  ob = ob.Intersect(leaf.clip);
+  const bool invisible = aLayer->GetEffectiveOpacity() <= 0.0f;
+  if (invisible || !JihadCpuMeets(ob, aBands, aW, aH)) {
+    if (invisible && !(pic && JihadCpuIsYCbCr(leaf.vhost))) return true;
+    if (leaf.video) aLeaves.AppendElement(leaf);
+    return true;
+  }
+  bool geom = false;
+  if (!pic || !JihadCpuVideoPicture(aLayer, leaf.vhost, leaf.vpic, &geom)) {
+    if (geom) aN.vgeom++; else aN.vformat++;
+    return false;
+  }
+  gfx::Matrix m;
+  if (!bt.Is2D(&m)) { aN.is3d++; return false; }
+  if (fabsf(m._12) > 2e-5f || fabsf(m._21) > 2e-5f || !(m._11 >= 0.125f && m._11 <= 8.0f) ||
+      !(m._22 >= 0.125f && m._22 <= 8.0f) || !(fabsf(m._31) < 1e6f) || !(fabsf(m._32) < 1e6f)) {
+    aN.vgeom++; return false;
+  }
+  if (aLayer->GetMaskLayer() || aLayer->GetAncestorMaskLayerCount() > 0) { aN.masked++; return false; }
+  if (aLayer->GetMixBlendMode() != gfx::CompositionOp::OP_OVER) { aN.blend++; return false; }
+  if (aLayer->GetEffectiveOpacity() < 0.999f) { aN.transl++; return false; }
+  leaf.vdraw = true;
+  leaf.vx0 = m._31; leaf.vy0 = m._32; leaf.vsx = m._11; leaf.vsy = m._22;
+  aLeaves.AppendElement(leaf);
+  aN.leaves++;
+  return true;
+}
+
 // the leaves under the band rows in paint order (the siblings' order: no 3D context), each with its scissor, when
 // every one of them can be composed on the CPU; false, the reason counted, when one cannot
 static bool
@@ -1791,7 +1955,10 @@ JihadCpuCollect(Layer* aLayer, const RenderTargetIntRect& aParentClip, bool aRoo
                 int aW, int aH, nsTArray<JihadCpuLeaf>& aLeaves, JihadCpuCount& aN)
 {
   if (!aRoot && aLayer->IsBackfaceHidden()) return true;
-  if (aLayer->GetEffectiveOpacity() <= 0.0f) return true;   // drawn invisible (a part hidden for a frame without its parts)
+  // drawn invisible (a part hidden for a frame without its parts); T-697: an image layer under JIHAD_GPU_CPU_VIDEO
+  // goes to JihadCpuCollectVideo, which skips it the same way unless its next picture's composite is to be asked for
+  const bool videoLeaf = aLayer->GetType() == Layer::TYPE_IMAGE && JihadCpuVideoWanted();
+  if (aLayer->GetEffectiveOpacity() <= 0.0f && !videoLeaf) return true;
   // the root's scissor is the frame within its own clip (LayerManagerComposite::Render's), a child's its
   // CalculateScissorRect from its container's
   RenderTargetIntRect clip = aRoot ? aParentClip : aLayer->CalculateScissorRect(aParentClip);
@@ -1819,6 +1986,8 @@ JihadCpuCollect(Layer* aLayer, const RenderTargetIntRect& aParentClip, bool aRoo
     return true;
   }
   const Layer::LayerType t = aLayer->GetType();
+  // T-697: an image layer under JIHAD_GPU_CPU_VIDEO=1 is a video leaf when it can be (JihadCpuCollectVideo)
+  if (videoLeaf) return JihadCpuCollectVideo(aLayer, clip, aBands, aW, aH, aLeaves, aN);
   // an image or a canvas layer anywhere in the tree: a composite's traversal keeps their timed frames and
   // notifications going even off the bands (review F10); such a tree stays on the GPU
   if (t == Layer::TYPE_IMAGE || t == Layer::TYPE_CANVAS) { aN.other++; return false; }
@@ -2104,6 +2273,123 @@ JihadCpuOver(uint8_t* d, const uint8_t* s, int n)
   }
 }
 
+// T-697: libyuv's bilinear column filter (the rows of its own plane scaler, ScalePlaneBilinearDown): aWidth samples,
+// the first at aX in 16.16 fixed point from aSrc's first byte, aDx apart; each reads the two bytes about its point
+static void
+JihadCpuFilterCols(uint8_t* aDst, const uint8_t* aSrc, int aWidth, int aX, int aDx)
+{
+#if defined(HAS_SCALEFILTERCOLS_NEON)
+  if (libyuv::TestCpuFlag(libyuv::kCpuHasNEON)) { libyuv::ScaleFilterCols_Any_NEON(aDst, aSrc, aWidth, aX, aDx); return; }
+#endif
+  libyuv::ScaleFilterCols_C(aDst, aSrc, aWidth, aX, aDx);
+}
+
+// T-697: a video leaf drawn into a band. The pixels are the GPU pass's samples of the picture (ImageHost::Composite's
+// quad and its YCbCr shader, CompositorOGL): the band pixels whose centres the quad covers (within the scissor), each
+// at the texel point (pic.x + (x + 0.5 - vx0) / vsx, the same for y) of the luma plane and that normalised point in
+// the chroma planes, each plane sampled bilinearly (GL_LINEAR, its edge repeated: here the picture's edge, as the
+// buffer past it can hold the decoder's padding), the samples through the colour space's matrix at its range.
+// Per band row: the two source rows of each plane blended down at the row's weight over the columns its samples
+// reach (libyuv InterpolatePlane, NEON), resampled across at each sample's point (JihadCpuFilterCols: libyuv's 16.16
+// steps, NEON), converted (libyuv I422ToARGBMatrix, NEON: B, G, R, A bytes, opaque — the slot's format) into a cached
+// row written to the frame once (write-through memory, JihadCpuDraw's note). One chroma sample serves a pixel pair, at
+// the pair's centre (I422ToARGB's layout: a third less work than one a pixel; the GPU samples chroma at each pixel,
+// half a pixel apart). libyuv's constants (kYuvI601, kYuvJPEG, kYuvH709, kYuvF709) are gfxUtils' four matrices in
+// fixed point (the full ranges' chroma scale 255/254 aside): a level or two from the shader's floats. Only the band's
+// rows and the scissor's columns are converted; nothing is kept between frames (a frame composes its video's rows
+// when the diff found them changed: a new picture, or a layer over it).
+static void
+JihadCpuDrawVideo(uint8_t* aDest, int aStride, const JihadCpuLeaf& aLf, const gfx::IntRect& aBand, JihadCpuCount& aN)
+{
+  const TimeStamp t0 = TimeStamp::Now();
+  BufferTextureHost* bh = aLf.vhost->AsBufferTextureHost();
+  uint8_t* buf = bh->GetBuffer();
+  if (!buf) return;
+  const YCbCrDescriptor& desc = bh->GetBufferDescriptor().get_YCbCrDescriptor();
+  const uint8_t* planeY = ImageDataSerializer::GetYChannel(buf, desc);
+  const uint8_t* planeCb = ImageDataSerializer::GetCbChannel(buf, desc);
+  const uint8_t* planeCr = ImageDataSerializer::GetCrChannel(buf, desc);
+  const int yW = desc.ySize().width, yH = desc.ySize().height, cW = desc.cbCrSize().width, cH = desc.cbCrSize().height;
+  const gfx::IntRect& pic = aLf.vpic;
+  const gfx::IntRect dr = JihadCoveredPixels(gfx::Rect(aLf.vx0, aLf.vy0, pic.width * aLf.vsx, pic.height * aLf.vsy))
+                            .Intersect(aLf.clip).Intersect(aBand);
+  if (dr.IsEmpty()) return;
+  const bool bt709 = desc.yUVColorSpace() == YUVColorSpace::BT709, full = desc.colorRange() == ColorRange::FULL;
+  const libyuv::YuvConstants* consts = bt709 ? (full ? &libyuv::kYuvF709Constants : &libyuv::kYuvH709Constants)
+                                             : (full ? &libyuv::kYuvJPEGConstants : &libyuv::kYuvI601Constants);
+  const double isx = 1.0 / aLf.vsx, isy = 1.0 / aLf.vsy;
+  const double fx = (double)cW / yW, fy = (double)cH / yH;   // the chroma planes' size in the luma plane's
+  // a frame point's texel point in a plane (texel centres at whole numbers)
+  auto pointX = [&](double aFrameX, double aF) { return (pic.x + (aFrameX - aLf.vx0) * isx) * aF - 0.5; };
+  auto pointY = [&](double aFrameY, double aF) { return (pic.y + (aFrameY - aLf.vy0) * isy) * aF - 0.5; };
+  // the picture's texels in each plane: the samples' clamp
+  const int yLo = pic.x, yHi = pic.XMost() - 1, yTop = pic.y, yBot = pic.YMost() - 1;
+  const int cLo = std::max(0, (int)floor(pic.x * fx)), cHi = std::min(cW - 1, (int)ceil(pic.XMost() * fx) - 1);
+  const int cTop = std::max(0, (int)floor(pic.y * fy)), cBot = std::min(cH - 1, (int)ceil(pic.YMost() * fy) - 1);
+  // a plane's columns for the row's samples: those blended (c0, n of them, clamped to the picture) in a row with one
+  // column before them and enough after for the last sample's neighbour, all the edge's value outside the picture;
+  // the first sample's point and the step from that row's first byte, in 16.16
+  struct Cols { int c0, n, x, dx, len; };
+  auto colsFor = [](double aFirst, double aLast, double aStep, int aSamples, int aLo, int aHi) {
+    Cols c;
+    c.c0 = std::min(aHi, std::max(aLo, (int)floor(aFirst)));
+    const int c1 = std::min(aHi, std::max(c.c0, (int)floor(aLast) + 1));
+    c.n = c1 - c.c0 + 1;
+    c.x = std::max(0, (int)lround((aFirst - (c.c0 - 1)) * 65536.0));
+    c.dx = (int)lround(aStep * 65536.0);
+    const int64_t lastByte = (((int64_t)c.x + (int64_t)(aSamples - 1) * c.dx) >> 16) + 1;
+    c.len = (int)std::max<int64_t>(c.n + 2, lastByte + 2);
+    return c;
+  };
+  const int nC = (dr.width + 1) / 2;   // a chroma sample a pixel pair, at the pair's centre
+  const Cols cy = colsFor(pointX(dr.x + 0.5, 1.0), pointX(dr.XMost() - 0.5, 1.0), isx, dr.width, yLo, yHi);
+  const Cols cc = colsFor(pointX(dr.x + 1.0, fx), pointX(dr.x + 2.0 * (nC - 1) + 1.0, fx), 2.0 * isx * fx, nC, cLo, cHi);
+  nsTArray<uint8_t> rowY, rowU, rowV, outY, outU, outV, argb;
+  rowY.SetLength(cy.len); rowU.SetLength(cc.len); rowV.SetLength(cc.len);
+  outY.SetLength(dr.width); outU.SetLength(nC); outV.SetLength(nC); argb.SetLength((size_t)dr.width * 4);
+  // the two rows about a texel point and the second's weight in 256ths (InterpolatePlane's), clamped to the picture
+  auto rowsFor = [](double aV, int aTop, int aBot, int* aR0, int* aR1) {
+    int iy = (int)floor(aV);
+    int w = (int)lround((aV - iy) * 256.0);
+    if (w >= 256) { iy++; w = 0; }
+    *aR0 = std::min(aBot, std::max(aTop, iy)); *aR1 = std::min(aBot, std::max(aTop, iy + 1));
+    return w;
+  };
+  // a plane's row blended down into a padded row: the edge values repeated into the pads
+  auto blend = [](uint8_t* aRow, const Cols& aC, const uint8_t* aPlane, int aPlaneStride, int aR0, int aR1, int aW) {
+    libyuv::InterpolatePlane(aPlane + (size_t)aR0 * aPlaneStride + aC.c0, aPlaneStride,
+                             aPlane + (size_t)aR1 * aPlaneStride + aC.c0, aPlaneStride, aRow + 1, aC.n, aC.n, 1, aW);
+    aRow[0] = aRow[1];
+    memset(aRow + 1 + aC.n, aRow[aC.n], aC.len - 1 - aC.n);
+  };
+  for (int y = dr.y; y < dr.YMost(); y++) {
+    int r0, r1;
+    int w = rowsFor(pointY(y + 0.5, 1.0), yTop, yBot, &r0, &r1);
+    blend(rowY.Elements(), cy, planeY, yW, r0, r1, w);
+    w = rowsFor(pointY(y + 0.5, fy), cTop, cBot, &r0, &r1);
+    blend(rowU.Elements(), cc, planeCb, cW, r0, r1, w);
+    blend(rowV.Elements(), cc, planeCr, cW, r0, r1, w);
+    JihadCpuFilterCols(outY.Elements(), rowY.Elements(), dr.width, cy.x, cy.dx);
+    JihadCpuFilterCols(outU.Elements(), rowU.Elements(), nC, cc.x, cc.dx);
+    JihadCpuFilterCols(outV.Elements(), rowV.Elements(), nC, cc.x, cc.dx);
+    libyuv::I422ToARGBMatrix(outY.Elements(), dr.width, outU.Elements(), nC, outV.Elements(), nC,
+                             argb.Elements(), dr.width * 4, consts, dr.width, 1);
+    memcpy(aDest + (size_t)y * aStride + (size_t)dr.x * 4, argb.Elements(), (size_t)dr.width * 4);
+  }
+  aLf.vdrawn = true;
+  aN.vdrawn++;
+  aN.rects++;
+  // the first leaves described, then one in 300 (the steady cost in a long play)
+  static uint32_t sDiag = 0;
+  if (sDiag < 8 || (sDiag % 300) == 0) {
+    JIHAD_GPU_LOG("[jihad-gpu] cpu video leaf %u: picture %dx%d at %d,%d of a %dx%d buffer, quad %.2f,%.2f %.2fx%.2f (scale %.4f x %.4f), drawn %d..%d x %d..%d (%d px) in band rows %d..%d, %s %s range, %.2f ms\n",
+                  sDiag, pic.width, pic.height, pic.x, pic.y, yW, yH, aLf.vx0, aLf.vy0, pic.width * aLf.vsx, pic.height * aLf.vsy,
+                  aLf.vsx, aLf.vsy, dr.x, dr.XMost(), dr.y, dr.YMost(), dr.width * dr.height, aBand.y, aBand.YMost(),
+                  bt709 ? "BT.709" : "BT.601", full ? "full" : "limited", (TimeStamp::Now() - t0).ToMilliseconds());
+  }
+  sDiag++;
+}
+
 // the bands drawn into the slot: cleared opaque white as BeginFrame clears the window target (the blank frame the
 // daemon knows, CompositorOGL.cpp), each leaf "over" in paint order (a tile's rows copied, blended when its format
 // carries alpha; a colour layer's bounds filled), the alpha byte then 0xFF as the read forces it (the adapter
@@ -2122,6 +2408,10 @@ JihadCpuDraw(JihadFrameRequest* aReq, const nsTArray<JihadCpuLeaf>& aLeaves, con
     for (size_t k = 0; k < aLeaves.Length(); k++) {
       const JihadCpuLeaf& lf = aLeaves[k];
       Layer* l = lf.layer;
+      if (lf.video) {   // T-697: a video leaf (one off the bands is drawn nowhere)
+        if (lf.vdraw) JihadCpuDrawVideo(dest, stride, lf, band, aN);
+        continue;
+      }
       if (l->GetType() == Layer::TYPE_COLOR) {
         ColorLayer* cl = l->AsColorLayer();
         gfx::IntRect r = cl->GetBounds();
@@ -2236,6 +2526,9 @@ JihadCpuBands(JihadFrameRequest* aReq, Layer* aRoot, const int aBands[2][2], int
 {
   sJihadCpu.frames++;
   sJihadCpu.leaves = sJihadCpu.tiled = sJihadCpu.colour = sJihadCpu.tiles = sJihadCpu.rects = 0;
+  sJihadCpu.video = sJihadCpu.vdrawn = 0; sJihadCpu.vchanged = false;   // T-697
+  const bool hasVideo = JihadCpuVideoWanted() && JihadCpuHasVideo(aRoot);
+  if (hasVideo) sJihadCpu.vframes++;
   nsTArray<JihadCpuLeaf> leaves;
   const bool can = JihadCpuCollect(aRoot, RenderTargetIntRect(0, 0, aWidth, aHeight), true, aBands, aWidth, aHeight, leaves, sJihadCpu);
   if (!can) { JihadCpuLog(); return false; }
@@ -2250,7 +2543,13 @@ JihadCpuBands(JihadFrameRequest* aReq, Layer* aRoot, const int aBands[2][2], int
   if (ok) JihadCpuDraw(aReq, leaves, aBands, aWidth, aHeight, sJihadCpu);
   if (ok && aReq->cancelled) ok = false;
   *aMsDraw = (TimeStamp::Now() - d0).ToMilliseconds();
+  // T-697: the video leaves' composite bookkeeping, ImageHost::Composite's: every leaf's next picture's composite
+  // asked for; a picture marked composited only when this frame drew it and was not given up (F1)
+  for (const JihadCpuLeaf& lf : leaves) {
+    if (lf.video && lf.video->JihadCpuComposited(lf.layer->AsLayerComposite(), ok && lf.vdrawn)) sJihadCpu.vchanged = true;
+  }
   sJihadCpu.cpu++;
+  if (hasVideo && ok && sJihadCpu.vdrawn > 0) sJihadCpu.vcpu++;   // F6: a frame that drew its video here
   JihadCpuLog();
   *aOk = ok;
   return true;
@@ -2943,6 +3242,7 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
   // diff's region invalidated by hand. JIHAD_GPU_NO_DIFF_FIRST=1 turns it off.
   bool diffFirst = false, diffTaken = false, dfHaveShift = false;
   int dfShift = 0, dfInvLo = 0, dfInvHi = 0, dfFixLo = 0, dfFixHi = 0, dfInvX0 = 0, dfInvX1 = 0;
+  sJihadVideoTime = TimeStamp();   // T-697 (F2): this job's own, set by its diff if it takes one
   {
     static const bool sNoDiffFirst = getenv("JIHAD_GPU_NO_DIFF_FIRST") != nullptr;
     if (!aReq->verify && treeChanged && !viewChanged && !sNoDiffFirst && ogl->JihadBandMaxRows() > 0 && aReq->dest &&
@@ -3152,10 +3452,22 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
         const TimeStamp time = mIsTesting ? mTestTime : mCompositorScheduler->GetLastComposeTime();
         const bool nextFrame = mCompositionManager->TransformShadowTree(time, mVsyncRate);
         if (sJihadContentOnly) JihadHideForJob();
+        // T-697: the composition time a composite sets before its transforms (LayerManagerComposite::EndTransaction):
+        // the video leaves' pictures are the ones it would draw at this instant, their buffer transforms at those
+        // pictures' sizes; the job's diff's instant when it took one (F2: the pictures the diff found changed are
+        // the ones drawn); cleared below as CompositeToTarget's end clears it (the GPU pass sets its own)
+        if (JihadCpuVideoWanted()) mCompositor->SetCompositionTime(sJihadVideoTime.IsNull() ? time : sJihadVideoTime);
         mLayerManager->JihadDiffOnly();
         mLayerManager->JihadEndTransactionNoComposite();
         bool cpuOk = false;
         cpuDone = JihadCpuBands(aReq, root, bands, aWidth, aHeight, ogl, &cpuOk, &msShift, &msCpuDraw);
+        if (JihadCpuVideoWanted()) {
+          // T-697: a composite clones the diff's baseline after its render, the image hosts' composited frames in it;
+          // JihadDiffOnly cloned it before the video leaves composited theirs (left so, the next diff finds the video
+          // changed again and that frame converts the same picture once more)
+          if (cpuDone && sJihadCpu.vchanged) mLayerManager->JihadRecloneBaseline();
+          mCompositor->SetCompositionTime(TimeStamp());
+        }
         msCpuPrep = (TimeStamp::Now() - p0).ToMilliseconds() - msShift - msCpuDraw;
         if (cpuDone) {
           ok = cpuOk;
@@ -3343,7 +3655,11 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
       aReq->ok = ok;
       static uint32_t sBandFrames = 0;
       if (sBandFrames < 12 || (sBandFrames % 10) == 0) {
-        if (cpuDone) {
+        if (cpuDone && JihadCpuVideoWanted()) {   // T-697 (F6): this frame's video layers met and video rows drawn too
+          JIHAD_GPU_LOG("[jihad-gpu] compositor thread: cpu band frame %u: rows %d..%d and %d..%d, %d leaves (%d tiled, %d colour), %d tiles, %d rects, %d kept, %d video layers, %d video draws, entry %.1f ms, prep %.1f ms, shift %.1f ms, draw %.1f ms, all %.1f ms, ok=%d\n",
+                  sBandFrames, aReq->lo, aReq->hi, aReq->lo2, aReq->hi2, sJihadCpu.leaves, sJihadCpu.tiled, sJihadCpu.colour, sJihadCpu.tiles, sJihadCpu.rects,
+                  aReq->nKeep, sJihadCpu.video, sJihadCpu.vdrawn, msEntry, msCpuPrep, msShift, msCpuDraw, (TimeStamp::Now() - tEntry).ToMilliseconds(), (int)ok);
+        } else if (cpuDone) {
           JIHAD_GPU_LOG("[jihad-gpu] compositor thread: cpu band frame %u: rows %d..%d and %d..%d, %d leaves (%d tiled, %d colour), %d tiles, %d rects, %d kept, entry %.1f ms, prep %.1f ms, shift %.1f ms, draw %.1f ms, all %.1f ms, ok=%d\n",
                   sBandFrames, aReq->lo, aReq->hi, aReq->lo2, aReq->hi2, sJihadCpu.leaves, sJihadCpu.tiled, sJihadCpu.colour, sJihadCpu.tiles, sJihadCpu.rects,
                   aReq->nKeep, msEntry, msCpuPrep, msShift, msCpuDraw, (TimeStamp::Now() - tEntry).ToMilliseconds(), (int)ok);
@@ -3582,7 +3898,25 @@ CompositorBridgeParent::JihadDiffNow()
   TimeStamp time = mIsTesting ? mTestTime : mCompositorScheduler->GetLastComposeTime();
   mCompositionManager->TransformShadowTree(time, mVsyncRate);
   if (sJihadContentOnly) JihadHideForJob();   // T-505: as the frame will be composed
+  // T-697 (F2, the review of 2026-12-06): with JIHAD_GPU_CPU_VIDEO the diff runs at a composition time, as a
+  // composite's runs (EndTransaction sets it before UpdateAndRender's diff). At none (CompositeToTarget's end clears
+  // it) ImageHost::GetFrameID answers the last composited picture while it is still queued: a picture that became
+  // current by time alone was no change, the band held no video rows, and the frame went the whole GPU path and its
+  // readback. The instant is now (`time` above is the last composite's), kept for this job's CPU band frame
+  // (sJihadVideoTime); the compositor's clock is then put back exactly as it was (the time, and a composite-until
+  // time the set may have cleared: nothing in the diff raises it)
+  TimeStamp prevTime, prevUntil;
+  if (JihadCpuVideoWanted()) {
+    sJihadVideoTime = mIsTesting ? mTestTime : TimeStamp::Now();
+    prevTime = mCompositor->GetCompositionTime();
+    prevUntil = mCompositor->GetCompositeUntilTime();
+    mCompositor->SetCompositionTime(sJihadVideoTime);
+  }
   nsIntRegion changed = mLayerManager->JihadDiffOnly();
+  if (JihadCpuVideoWanted()) {
+    mCompositor->SetCompositionTime(prevTime);
+    if (!prevUntil.IsNull()) mCompositor->CompositeUntil(prevUntil);
+  }
   mLayerManager->JihadEndTransactionNoComposite();
   return changed;
 }
