@@ -463,6 +463,16 @@ LayerManagerComposite::JihadDiffOnly()
   return changed;
 }
 
+// Jihad (T-697): an image layer's entry in the clone holds its host's last composited frame, and the next diff finds
+// the layer changed when the frame it would draw is another; UpdateAndRender clones after Render for that reason
+void
+LayerManagerComposite::JihadRecloneBaseline()
+{
+  if (mRoot && !mJihadHoldBaseline) {
+    mClonedLayerTreeProperties = LayerProperties::CloneFrom(GetRoot());
+  }
+}
+
 // Jihad T-502 round 139 (JIHAD_GPU_PHASES=1): where a composite's CPU time goes, in ms:
 // 0 post-process, 1 transforms + diff, 2 begin frame, 3 prepare, 4 render layers, 5 end frame,
 // 6 shadow properties, 7 async transforms (CompositorBridgeParent), 8 draw calls' time, 9 draw

@@ -455,6 +455,65 @@ ImageHost::Composite(LayerComposite* aLayer,
       mBias);
 }
 
+// Jihad (T-697): what Composite() chooses, for a frame the CPU composes (CompositorBridgeParent.cpp's video leaf)
+bool
+ImageHost::JihadCpuImage(RefPtr<TextureHost>* aHost, gfx::IntRect* aPictureRect)
+{
+  if (!GetCompositor() || mImageHostOverlay) {
+    return false;
+  }
+  const int imageIndex = ChooseImageIndex();
+  if (imageIndex < 0) {
+    return false;
+  }
+  *aHost = mImages[imageIndex].mTextureHost.get();
+  *aPictureRect = mImages[imageIndex].mPictureRect;
+  return true;
+}
+
+// Jihad (T-697): Composite()'s steps around its draw, in its order, for that frame: the next frame's composite asked
+// for, the content side told which frame was composed (its painted and dropped frame counts), the bias last. A
+// picture the frame did not draw (the layer off its bands, drawn invisible, the frame given up) gets the first step
+// alone: marked composited, it would be counted painted and hidden from the next diff while the card shows an older
+// one (the review of 2026-12-06, F1); left pending, the diff finds it and the frame that draws it marks it
+bool
+ImageHost::JihadCpuComposited(LayerComposite* aLayer, bool aDrawn)
+{
+  if (!GetCompositor() || mImageHostOverlay) {
+    return false;
+  }
+  const int imageIndex = ChooseImageIndex();
+  if (imageIndex < 0) {
+    return false;
+  }
+  if (uint32_t(imageIndex) + 1 < mImages.Length()) {
+    GetCompositor()->CompositeUntil(mImages[imageIndex + 1].mTimeStamp + TimeDuration::FromMilliseconds(BIAS_TIME_MS));
+  }
+  if (!aDrawn) {
+    return false;
+  }
+  TimedImage* img = &mImages[imageIndex];
+  bool changed = false;
+  if (mLastFrameID != img->mFrameID || mLastProducerID != img->mProducerID) {
+    if (mImageContainer) {
+      aLayer->GetLayerManager()->
+          AppendImageCompositeNotification(ImageCompositeNotification(
+              mImageContainer, nullptr,
+              img->mTimeStamp, GetCompositor()->GetCompositionTime(),
+              img->mFrameID, img->mProducerID));
+    }
+    mLastFrameID = img->mFrameID;
+    mLastProducerID = img->mProducerID;
+    changed = true;
+  }
+  mBias = UpdateBias(
+      GetCompositor()->GetCompositionTime(), mImages[imageIndex].mTimeStamp,
+      uint32_t(imageIndex + 1) < mImages.Length() ?
+          mImages[imageIndex + 1].mTimeStamp : TimeStamp(),
+      mBias);
+  return changed;
+}
+
 void
 ImageHost::SetCompositor(Compositor* aCompositor)
 {
