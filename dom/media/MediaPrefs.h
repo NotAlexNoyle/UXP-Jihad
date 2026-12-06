@@ -142,6 +142,17 @@ private:
   DECL_MEDIA_PREF("media.jihad-omx.test.open-hang-ms",        PDMJihadOmxTestOpenHangMs, AtomicUint32, 0);
   DECL_MEDIA_PREF("media.jihad-omx.test.no-picture-after",    PDMJihadOmxTestNoPictureAfter, AtomicUint32, 0);
   DECL_MEDIA_PREF("media.jihad-omx.test.error-after",         PDMJihadOmxTestErrorAfter, AtomicUint32, 0);
+  // Jihad (T-697): how far behind the clock a hardware-decoded video's
+  // pictures may fall before the state machine skips to the next key picture
+  // (upstream: 60 ms for every decoder). The TouchPad's decoder runs some three
+  // times faster than real time, so a lag of a few hundred ms is caught up in a
+  // fraction of a second, where a skip throws away up to a whole group of
+  // pictures (at 480 rows one skip in the first seconds was some 80 of a 30 s
+  // play's 147 dropped frames: docs/rounds/t695-2026-12-05, hw7). The lag is
+  // against the sound's clock; the video sink shows pictures media.jihad.video-
+  // lead-ms ahead of it, so a picture is late for the sink some 125 ms before it
+  // is behind here. 0: upstream's 60 ms.
+  DECL_MEDIA_PREF("media.jihad-omx.skip-behind-ms",           PDMJihadOmxSkipBehindMs, AtomicUint32, 400);
   // Jihad (T-695): how far ahead of the sound's clock the video sink shows its
   // pictures, in ms. A frame leaves this process some 100 ms before it is on
   // the TouchPad's screen (the compositor, the card, the system's own
