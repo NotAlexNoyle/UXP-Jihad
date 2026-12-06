@@ -1404,14 +1404,20 @@ CompositorOGL::DrawGeometry(const Geometry& aGeometry,
   // Jihad T-504: on the GPU path an axis-aligned scale (the card's zoom, tiles painted at another
   // resolution) gets no edge antialiasing: its edges stay axis-aligned, and DEAA's own shader
   // variants were compiled on their first use, ~150 ms each on the Adreno 220, in the first frame
-  // of a zoom (two of them: the first frame at a new zoom took 300-385 ms). Rotated and skewed
-  // layers keep it.
-  static const bool sJihadGpu = getenv("JIHAD_GPU_COMPOSITOR") && !getenv("JIHAD_GPU_DEAA");
-  if (bEnableAA && sJihadGpu) {
-    gfx::Matrix m2;
-    if (aTransform.Is2D(&m2) && m2.PreservesAxisAlignedRectangles()) {
-      bEnableAA = false;
-    }
+  // of a zoom (two of them: the first frame at a new zoom took 300-385 ms).
+  // Jihad (T-718): nor does a rotated or skewed layer. DEAA weighs each fragment by its distance
+  // from the quad's edges, taken at gl_FragCoord against edges worked out in GL's window space (y
+  // up from the target's bottom row); in the Adreno 220's framebuffer objects, every target of the
+  // GPU path, gl_FragCoord.y counts from the top, so the edges a fragment is tested against are the
+  // quad's mirror about the target's middle row and only the rows the quad shares with its mirror
+  // were drawn: a canvas or video turned 3 degrees came out a thin wedge (the mirrored bottom edge
+  // over the real one, mirrored about row 612 of the 1224-row target, 128 of the 256-row band) or
+  // nothing where the two do not meet (docs/rounds/t695-2026-12-05/hw12). Without DEAA the quad is
+  // drawn whole, its slanted edges aliased; layers under a translation or a scale never had it here.
+  // JIHAD_GPU_DEAA=1 restores Gecko's rule.
+  static const bool sJihadGpu = getenv("JIHAD_GPU_COMPOSITOR") && !(getenv("JIHAD_GPU_DEAA") && atoi(getenv("JIHAD_GPU_DEAA")) > 0);   // =0 keeps it off
+  if (sJihadGpu) {
+    bEnableAA = false;
   }
 
   bool colorMatrix = aEffectChain.mSecondaryEffects[EffectTypes::COLOR_MATRIX];
