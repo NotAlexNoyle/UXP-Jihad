@@ -45,7 +45,8 @@ struct Core
 const Core* LoadCore();
 
 // The single holder. TakeToken returns false when a decoder of this process
-// has it. Any thread.
+// has it. A decoder has it only while its component is open (or is being
+// opened or closed). Any thread.
 bool TakeToken();
 void ReleaseToken();
 bool TokenHeld();

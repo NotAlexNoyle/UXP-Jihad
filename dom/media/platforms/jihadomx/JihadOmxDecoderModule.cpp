@@ -110,7 +110,22 @@ public:
     if (!video || StreamNotTaken(*video)) {
       return false;
     }
-    return !jihadomx::Declining() && !jihadomx::TokenHeld();
+    // From here the stream is one the hardware would take, so each refusal
+    // gets its line: a device script reads there why a video is software's
+    // (T-696: the second of two videos, a video made after a failure).
+    if (jihadomx::Declining()) {
+      jihadomx::Log("not taken: the module is declining after a failure, "
+                    "software plays this video");
+      return false;
+    }
+    // The holder is another video, or a worker of this same video that is
+    // still closing or was left behind: the line does not say which.
+    if (jihadomx::TokenHeld()) {
+      jihadomx::Log("not taken: the hardware decoder is held, software plays "
+                    "this video");
+      return false;
+    }
+    return true;
   }
 
   // The component takes Annex-B. Any answer but kNeedAVCC makes
@@ -208,9 +223,8 @@ JihadOmxDecoderModule::CreateVideoDecoder(const CreateDecoderParams& aParams)
   // when the component is closed, also when the open fails.
   RefPtr<MediaDataDecoder> decoder = JihadOmxVideoDecoder::Create(aParams);
   if (!decoder) {
-    Log("not taken: the hardware decoder could not be opened, software "
-        "plays this video");
-    // 2 s, then 10 s, then 60 s for failures in a row.
+    // The worker has written the "fallback:" line, with the reason and the
+    // time the try cost. 2 s, then 10 s, then 60 s for failures in a row.
     jihadomx::DeclineAfterOpenFailure();
     return NotTaken(aParams);
   }

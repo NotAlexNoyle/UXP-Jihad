@@ -376,6 +376,16 @@ Session::OnFillDone(OMX_HANDLETYPE aComponent, OMX_PTR aAppData,
 }
 
 void
+Session::TestRaiseError()
+{
+  if (!mHandle) {
+    return;
+  }
+  OnEvent(mHandle, reinterpret_cast<OMX_PTR>(mCallbackId), OMX_EventError,
+          OMX_U32(OMX_ErrorHardware), 0, nullptr);
+}
+
+void
 Session::ReadGeometry(const OMX_PARAM_PORTDEFINITIONTYPE& aOut)
 {
   mGeometry.mFrameWidth = aOut.format.video.nFrameWidth;
@@ -415,9 +425,27 @@ Session::Open(uint32_t aWidth, uint32_t aHeight, int aBudgetMs)
   OMX_ERRORTYPE r;
   {
     Busy busy(this, "OMX_GetHandle");
-    r = mCore->mGetHandle(&handle, const_cast<char*>(kComponent),
-                          reinterpret_cast<OMX_PTR>(mCallbackId),
-                          &sCallbacks);
+    if (mTestOpenHangMs) {
+      // Test only (see SetTestHooks): a call that does not return for a
+      // while. No more than a minute, whatever the pref says.
+      const uint32_t hangMs = mTestOpenHangMs < 60000 ? mTestOpenHangMs : 60000;
+      Log("test: the open stays inside OMX_GetHandle for %u ms "
+          "(media.jihad-omx.test.open-hang-ms)", hangMs);
+      struct timespec ts;
+      ts.tv_sec = time_t(hangMs / 1000);
+      ts.tv_nsec = long(hangMs % 1000) * 1000000L;
+      while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+      }
+    }
+    if (mTestOpenFail) {
+      Log("test: OMX_GetHandle is made to fail "
+          "(media.jihad-omx.test.open-fail)");
+      r = OMX_ErrorInsufficientResources;
+    } else {
+      r = mCore->mGetHandle(&handle, const_cast<char*>(kComponent),
+                            reinterpret_cast<OMX_PTR>(mCallbackId),
+                            &sCallbacks);
+    }
   }
   if (r != OMX_ErrorNone || !handle) {
     Log("open: OMX_GetHandle %s failed: 0x%x, %lld ms", kComponent, unsigned(r),

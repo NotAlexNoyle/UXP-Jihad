@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "ImageContainer.h"
 #include "MediaData.h"
@@ -18,6 +19,7 @@
 #include "mozilla/layers/KnowsCompositor.h"
 #include "mp4_demuxer/H264.h"
 #include "nsTArray.h"
+#include "prinrval.h"
 #include "prthread.h"
 
 #include "JihadOmxCore.h"
@@ -39,16 +41,28 @@ static const int kGaveUpAnswerMs = 100;
 // reader's wait so that a failed open is usually answered, not timed out.
 static const int kOpenBudgetMs = 1300;
 // The worker inside one call of the component for this long has stopped: the
-// reader gives the decoder up at its next input.
-static const int kBusyGiveUpMs = 3000;
+// reader gives the decoder up at its next input, and the watcher does when
+// the reader waits for an answer and sends none. With the watcher's 250 ms
+// that leaves software over a second of the three it has to show a picture
+// after a hang. The longest good calls seen on the device are OMX_FreeHandle,
+// 0.62 s, and OMX_GetHandle, 0.37 s (2026-12-06); every other call returns
+// in a few milliseconds. This is a limit for ONE call. The open's own limit
+// (kOpenBudgetMs) is for its waits on the component's state changes, all
+// together: an open after a flush ends at whichever comes first.
+static const int kBusyGiveUpMs = 1500;
+// How often the watcher looks at the worker (Worker::WatchTick).
+static const int kWatchEveryMs = 250;
 // How long a drain waits for the end of the stream to come out.
 static const int kDrainMs = 3000;
 // How long after the component's end-of-stream event the drain still waits
 // for a last buffer that carries the flag.
 static const int kEosEventGraceMs = 250;
 // A sample waiting this long for an input buffer means the component has
-// stopped taking input.
-static const int kStallMs = 3000;
+// stopped taking input. The component hands a buffer back within a picture's
+// decoding time (some 20 ms at 720 rows), and the clock is looked at only
+// after the worker has taken what came back, so the worker's own waits (a
+// reopen, a reconfiguration: 18 ms on the device) do not count.
+static const int kStallMs = 1500;
 // The component takes samples and gives no picture: this many samples in
 // since the last picture (or since the open or flush), and this long.
 static const uint32_t kNoPictureSamples = 30;
@@ -135,6 +149,19 @@ LeadingParameterSets(const uint8_t* aData, size_t aSize)
 // InputExhausted, no error, no end of a drain) while a flush is asked for,
 // after the reader gave it up, or after Shutdown: the reader asserts that no
 // error reaches it during an internal seek, which begins with a flush.
+//
+// The watcher (T-696). The worker cannot notice that it is stuck inside a
+// call of the component, and the reader notices only when it sends an input.
+// A reader that has sent its input and waits for the answer sends nothing
+// more, so a second thread looks at the worker four times a second
+// (WatchTick) and answers in its place when it has been inside one call for
+// too long.
+//
+// The token (T-696). The worker holds the module's token only while its
+// component is open. A flush that closes the component gives the token back,
+// and the open for the next input takes it again. When another video has
+// taken it meanwhile this decoder steps aside (Yield): the reader makes a
+// new one, which is software's.
 class Worker final
 {
 public:
@@ -169,12 +196,29 @@ private:
   bool ResetComponent(const char* aWhy);
   void LogPort(const char* aWhen);
   bool DeliverPicture(OMX_BUFFERHEADERTYPE* aBuffer);
+  bool OpenSession();
+  bool TestPrefsReadable();
+  void GiveTokenBack();
   void Fail(const char* aFormat, ...) MOZ_FORMAT_PRINTF(2, 3);
+  void Yield(const char* aWhy);
+  void Retire();
   void AnswerDead();
 
+  // The watcher's thread.
+  static void WatchMain(void* aArg);
+  bool WatchTick();
+
+  // For the one line that tells of a fallback in mid-stream. Any thread.
+  void NoteProgress();
+  void NoteFailure(const char* aWhy);
+  void LogFallbackOnce();
+
   // The worker's calls of the reader's callback. Each is dropped when
-  // WorkerMayCall() says no, and takes mCallbackLock.
+  // WorkerMayCall() says no, and takes mCallbackLock. WorkerMayAnswer() is
+  // the same question for the two calls that answer an input, and counts
+  // the answer when it may be given.
   bool WorkerMayCall();
+  bool WorkerMayAnswer(bool aEveryInput);
   void CallOutput(MediaData* aData);
   void CallInputExhausted();
   void CallDrainComplete();
@@ -212,6 +256,17 @@ private:
   // The reader's side stopped waiting for this worker: it answers every
   // input with an error from then on.
   bool mGaveUp = false;
+  // Inputs the reader has sent and the worker has not answered yet (with
+  // InputExhausted or an error). The watcher gives the worker up only while
+  // the reader waits for such an answer or for the end of a drain.
+  uint32_t mUnanswered = 0;
+  // When the hardware last gave a picture, or was opened or flushed when
+  // none has come since. Why and when the decoder stopped being used. All
+  // three for the fallback line, which is written once.
+  int64_t mLastProgressAtMs = 0;
+  int64_t mFailSeenAtMs = 0;
+  char mFallbackWhy[256];
+  bool mFallbackLogged = false;
 
   // The worker thread's own.
   RefPtr<MediaRawData> mCurrent;
@@ -260,6 +315,9 @@ private:
   // The container gave a shared texture image once: from then on no image
   // is made here to find that out again.
   bool mSharedImages = false;
+  // Test only (the media.jihad-omx.test.* prefs): each done once a decoder.
+  bool mTestErrorRaised = false;
+  bool mTestDropLogged = false;
 };
 
 Worker::Worker(const VideoInfo& aInfo, MediaDataDecoderCallback* aCallback,
@@ -278,6 +336,7 @@ Worker::Worker(const VideoInfo& aInfo, MediaDataDecoderCallback* aCallback,
   , mCallback(aCallback)
 {
   pthread_mutex_init(&mCallbackLock, nullptr);
+  mFallbackWhy[0] = 0;
   TiledNv12Layout(mWidth, mHeight, &mLayout);
 }
 
@@ -292,6 +351,7 @@ Worker::~Worker()
 bool
 Worker::Start()
 {
+  const int64_t t0 = NowMs();
   // The thread holds a reference of its own until it ends. It is not joined:
   // its end is told through mExited.
   AddRef();
@@ -302,6 +362,9 @@ Worker::Start()
     Log("open: no thread for the worker");
     Release();
     ReleaseToken();
+    Log("fallback: the hardware decoder could not be opened (no thread for "
+        "its worker): software plays this video, %lld ms after the hardware "
+        "was asked for", (long long)(NowMs() - t0));
     return false;
   }
   const int64_t deadline = NowMs() + kOpenAnswerMs;
@@ -330,7 +393,24 @@ Worker::Start()
           (long long)(NowMs() - busySince));
     }
   }
-  return state == 1;
+  if (state != 1) {
+    // The one line a device script waits for: why software plays, and what
+    // the try at the hardware cost this video.
+    Log("fallback: the hardware decoder could not be opened (%s): software "
+        "plays this video, %lld ms after the hardware was asked for",
+        state == 0 ? "the open was not answered in time" : "the open failed",
+        (long long)(NowMs() - t0));
+    return false;
+  }
+  // The watcher, with a reference of its own like the worker's thread.
+  AddRef();
+  if (!PR_CreateThread(PR_USER_THREAD, WatchMain, this, PR_PRIORITY_NORMAL,
+                       PR_GLOBAL_THREAD, PR_UNJOINABLE_THREAD, 0)) {
+    Release();
+    Log("open: no thread for the watcher. A worker that stops inside the "
+        "component is noticed only at the reader's next input.");
+  }
+  return true;
 }
 
 // The reader stops waiting for this worker, for good. Called with no lock.
@@ -340,6 +420,10 @@ Worker::ReaderGivesUp(const char* aWhy)
   mSession.Lock();
   const bool already = mGaveUp;
   mGaveUp = true;
+  if (!already && !mFailSeenAtMs) {
+    mFailSeenAtMs = NowMs();
+    snprintf(mFallbackWhy, sizeof(mFallbackWhy), "%s", aWhy);
+  }
   const int64_t busySince = mSession.BusySinceMsLocked();
   const char* busyWhat = mSession.BusyWhatLocked();
   mSession.Unlock();
@@ -368,6 +452,7 @@ Worker::Input(MediaRawData* aSample)
                      NowMs() - busySince > kBusyGiveUpMs;
   if (!gaveUp && !stuck) {
     mInputs.AppendElement(aSample);
+    mUnanswered++;
     mSession.NotifyLocked();
   }
   mSession.Unlock();
@@ -403,6 +488,7 @@ Worker::Flush()
   // What the reader queued before the flush is dropped here. The worker
   // drops what it holds itself when it sees the request.
   mInputs.Clear();
+  mUnanswered = 0;
   mDrainRequested = false;
   if (mGaveUp || mExited) {
     mSession.Unlock();
@@ -472,6 +558,20 @@ Worker::WorkerMayCall()
   return allowed;
 }
 
+bool
+Worker::WorkerMayAnswer(bool aEveryInput)
+{
+  mSession.Lock();
+  const bool allowed = !mFlushRequested && !mQuit && !mGaveUp;
+  if (allowed) {
+    // InputExhausted answers one input. An error answers them all: the
+    // reader shuts the decoder down when it gets one.
+    mUnanswered = aEveryInput || !mUnanswered ? 0 : mUnanswered - 1;
+  }
+  mSession.Unlock();
+  return allowed;
+}
+
 void
 Worker::CallOutput(MediaData* aData)
 {
@@ -488,7 +588,7 @@ Worker::CallOutput(MediaData* aData)
 void
 Worker::CallInputExhausted()
 {
-  if (!WorkerMayCall()) {
+  if (!WorkerMayAnswer(false)) {
     return;
   }
   pthread_mutex_lock(&mCallbackLock);
@@ -516,7 +616,7 @@ Worker::CallError()
 {
   // A flush that is asked for drops the error here. The decoder stays
   // failed, and the first input after the flush is answered with it.
-  if (!WorkerMayCall()) {
+  if (!WorkerMayAnswer(true)) {
     return;
   }
   ReaderCallError();
@@ -528,13 +628,155 @@ Worker::ReaderCallError()
   // The reader shuts this decoder down, makes a new one and goes on from
   // the last picture it showed. The module declines for a while and keeps
   // this video in its list, so the new one is software's.
+  bool told = false;
   pthread_mutex_lock(&mCallbackLock);
   if (mCallback) {
     mCallback->Error(
       MediaResult(NS_ERROR_DOM_MEDIA_NEED_NEW_DECODER,
                   RESULT_DETAIL("jihad omx: the hardware decoder failed")));
+    told = true;
   }
   pthread_mutex_unlock(&mCallbackLock);
+  if (told) {
+    LogFallbackOnce();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The fallback line.
+
+void
+Worker::NoteProgress()
+{
+  mSession.Lock();
+  mLastProgressAtMs = NowMs();
+  mSession.Unlock();
+}
+
+// Why this decoder stops being used, and when that was seen. The first
+// reason is kept.
+void
+Worker::NoteFailure(const char* aWhy)
+{
+  mSession.Lock();
+  if (!mFailSeenAtMs) {
+    mFailSeenAtMs = NowMs();
+    snprintf(mFallbackWhy, sizeof(mFallbackWhy), "%s", aWhy);
+  }
+  mSession.Unlock();
+}
+
+// One line when the reader is first told to make a new decoder: why, and
+// how long the video stood still on the hardware's account. A device script
+// waits for it. What the line cannot say is when software's first picture
+// came: that is the new decoder's, and the page's own clock shows it.
+void
+Worker::LogFallbackOnce()
+{
+  char why[sizeof(mFallbackWhy)];
+  mSession.Lock();
+  const bool first = !mFallbackLogged;
+  mFallbackLogged = true;
+  memcpy(why, mFallbackWhy, sizeof(why));
+  const int64_t seenAt = mFailSeenAtMs;
+  const int64_t progressAt = mLastProgressAtMs;
+  mSession.Unlock();
+  if (!first) {
+    return;
+  }
+  const int64_t now = NowMs();
+  Log("fallback: the hardware decoder was given up in mid-stream (%s); the "
+      "reader was told %lld ms after that, %lld ms after the hardware's last "
+      "picture (or its open or flush); software goes on from the last "
+      "picture returned", why, (long long)(now - seenAt),
+      (long long)(now - progressAt));
+}
+
+// ---------------------------------------------------------------------------
+// The watcher's thread.
+
+/* static */ void
+Worker::WatchMain(void* aArg)
+{
+  // Takes over the reference Start() added.
+  RefPtr<Worker> self = dont_AddRef(static_cast<Worker*>(aArg));
+  PR_SetCurrentThreadName("JihadOmxWatch");
+  while (self->WatchTick()) {
+    PR_Sleep(PR_MillisecondsToInterval(kWatchEveryMs));
+  }
+}
+
+// One look at the worker. False when there is nothing left to watch.
+//
+// The worker is given up when it has been inside one call of the component
+// for kBusyGiveUpMs AND the reader waits for it: an input not answered, or a
+// drain not ended. Then the reader is answered from here, as AnswerDead
+// would: an error for the input, else the end for the drain. Without the second
+// condition an error could reach a reader that is not waiting for one, in
+// the middle of an internal seek, where it asserts.
+//
+// Both locks are held across the look and the answer. The reader's Input,
+// Drain and Flush take the session's lock first thing, so each of them comes
+// wholly before this (and is seen here) or wholly after (and sees mGaveUp).
+// In particular no answer is given from here once a Flush has begun: Flush
+// empties what the reader waits for before it does anything else. This is
+// the one place where the reader's callback is called under the session's
+// lock. The callback only posts a task to the reader's queue.
+bool
+Worker::WatchTick()
+{
+  bool fire = false;
+  bool told = false;
+  int64_t busyMs = 0;
+  const char* busyWhat = "";
+  pthread_mutex_lock(&mCallbackLock);
+  mSession.Lock();
+  const bool over = mQuit || mExited || mGaveUp;
+  const int64_t busySince = mSession.BusySinceMsLocked();
+  const int64_t now = NowMs();
+  if (!over && busySince && now - busySince > kBusyGiveUpMs &&
+      (mUnanswered || mDrainRequested)) {
+    fire = true;
+    mGaveUp = true;
+    busyMs = now - busySince;
+    busyWhat = mSession.BusyWhatLocked();
+    const bool input = mUnanswered > 0;
+    const bool drain = mDrainRequested;
+    mUnanswered = 0;
+    mDrainRequested = false;
+    mInputs.Clear();
+    if (!mFailSeenAtMs) {
+      mFailSeenAtMs = now;
+      snprintf(mFallbackWhy, sizeof(mFallbackWhy),
+               "the worker stopped inside %s", busyWhat);
+    }
+    if (mCallback) {
+      // When both are owed the error goes alone (see AnswerDead).
+      if (input) {
+        mCallback->Error(
+          MediaResult(NS_ERROR_DOM_MEDIA_NEED_NEW_DECODER,
+                      RESULT_DETAIL("jihad omx: the hardware decoder "
+                                    "stopped answering")));
+        told = true;
+      } else if (drain) {
+        mCallback->DrainComplete();
+      }
+    }
+  }
+  mSession.Unlock();
+  pthread_mutex_unlock(&mCallbackLock);
+  if (fire) {
+    Log("GIVEN UP: the worker has been inside %s for %lld ms while the "
+        "reader waits for its answer. The reader is answered in its place, "
+        "every input from here is answered with an error and software takes "
+        "over.", busyWhat, (long long)busyMs);
+    DeclineFor(kFailDeclineMs, "a decoder was given up");
+    RememberFailedContainer(mImageContainer.get());
+    if (told) {
+      LogFallbackOnce();
+    }
+  }
+  return !over && !fire;
 }
 
 void
@@ -562,7 +804,7 @@ Worker::ThreadMain(void* aArg)
 void
 Worker::Run()
 {
-  const bool opened = mSession.Open(mWidth, mHeight, kOpenBudgetMs);
+  const bool opened = OpenSession();
   if (opened) {
     LogPort("open");
   }
@@ -578,10 +820,7 @@ Worker::Run()
   const int64_t t0 = NowMs();
   mSession.Close();
   mCurrent = nullptr;
-  if (mHoldsToken) {
-    mHoldsToken = false;
-    ReleaseToken();
-  }
+  GiveTokenBack();
   Log("shutdown: closed and the hardware given back, %lld ms; %u samples in, "
       "%u pictures out", (long long)(NowMs() - t0), mSamplesIn, mPicturesOut);
   mSession.Lock();
@@ -664,6 +903,20 @@ Worker::Step()
     return;
   }
 
+  // Test only (media.jihad-omx.test.error-after): once this decoder has
+  // given that many pictures the component's error event is raised, through
+  // the session's callback as the component would. Rule 1 below finds it.
+  const bool testPrefs = TestPrefsReadable();
+  const uint32_t errorAfter =
+    testPrefs ? uint32_t(MediaPrefs::PDMJihadOmxTestErrorAfter()) : 0;
+  if (errorAfter && mPicturesOut >= errorAfter && !mTestErrorRaised &&
+      mSession.IsOpen()) {
+    mTestErrorRaised = true;
+    Log("test: the component's error event is raised after %u pictures "
+        "(media.jihad-omx.test.error-after)", mPicturesOut);
+    mSession.TestRaiseError();
+  }
+
   // 1. An error the component reported.
   mSession.Lock();
   const uint32_t errors = mSession.ErrorsLocked();
@@ -676,9 +929,23 @@ Worker::Step()
 
   // 2. The pictures the component filled, oldest first. Each buffer goes
   // back to the component as soon as its picture is copied out.
+  // Test only (media.jihad-omx.test.no-picture-after): once this decoder
+  // has given that many pictures the next ones are thrown away, as if the
+  // component had stopped filling buffers. The buffer goes back to the
+  // component as always, so it keeps taking samples, and the rule for
+  // samples that give no picture (7) is what ends it.
+  const uint32_t noPictureAfter =
+    testPrefs ? uint32_t(MediaPrefs::PDMJihadOmxTestNoPictureAfter()) : 0;
   while (OMX_BUFFERHEADERTYPE* buffer = mSession.TakeDoneOutput()) {
     const bool eos = !!(buffer->nFlags & OMX_BUFFERFLAG_EOS);
-    if (buffer->nFilledLen > 0) {
+    if (buffer->nFilledLen > 0 && noPictureAfter &&
+        mPicturesOut >= noPictureAfter) {
+      if (!mTestDropLogged) {
+        mTestDropLogged = true;
+        Log("test: pictures are thrown away from here, after %u "
+            "(media.jihad-omx.test.no-picture-after)", mPicturesOut);
+      }
+    } else if (buffer->nFilledLen > 0) {
       // The last buffer of a stream can carry a picture and the end-of-stream
       // flag together (the Flash player's trace: len 196608, flags 0x11).
       if (!DeliverPicture(buffer)) {
@@ -771,8 +1038,19 @@ bool
 Worker::PrepareForInput()
 {
   if (mNeedOpen) {
+    // The flush that closed the component gave the token back (DoFlush). A
+    // video made since then may hold the hardware now: this one then steps
+    // aside, and the decoder the reader makes in its place is software's.
+    if (!mHoldsToken) {
+      if (!TakeToken()) {
+        Yield("another video took the hardware decoder while a flush had "
+              "this one's component closed");
+        return false;
+      }
+      mHoldsToken = true;
+    }
     const int64_t t0 = NowMs();
-    if (!mSession.Open(mWidth, mHeight, kOpenBudgetMs)) {
+    if (!OpenSession()) {
       Fail("the component could not be opened again after a flush");
       return false;
     }
@@ -990,11 +1268,19 @@ Worker::DoFlush()
       }
       mSession.Close();
       mNeedOpen = true;
+      // The token goes back with the component (review F-014): while this
+      // video waits for its next input, which after a seek into what is not
+      // loaded yet can be long, a video made meanwhile may have the hardware.
+      // PrepareForInput takes the token again.
+      GiveTokenBack();
       what = tryFlush
-               ? "the OMX flush FAILED: closed, opened again at the next input"
-               : "closed, opened again at the next input";
+               ? "the OMX flush FAILED: closed and the hardware given back, "
+                 "opened again at the next input"
+               : "closed and the hardware given back, opened again at the "
+                 "next input";
     }
   }
+  NoteProgress();
 
   mSession.Lock();
   mFlushRequested = false;
@@ -1012,7 +1298,7 @@ Worker::ResetComponent(const char* aWhy)
 {
   const int64_t t0 = NowMs();
   mSession.Close();
-  const bool ok = mSession.Open(mWidth, mHeight, kOpenBudgetMs);
+  const bool ok = OpenSession();
   if (ok) {
     LogPort("reset");
   }
@@ -1024,6 +1310,45 @@ Worker::ResetComponent(const char* aWhy)
   Log("reset (%s): closed and opened again, %s, %lld ms", aWhy,
       ok ? "ok" : "FAILED", (long long)(NowMs() - t0));
   return ok;
+}
+
+// Every open of the component goes through here. The test prefs are read
+// at each open, so a script can set one while a video plays and have it
+// meet the next open (after a flush that closed the component, or after the
+// end of the stream).
+bool
+Worker::OpenSession()
+{
+  const bool testPrefs = TestPrefsReadable();
+  mSession.SetTestHooks(
+    testPrefs && uint32_t(MediaPrefs::PDMJihadOmxTestOpenFail()) != 0,
+    testPrefs ? uint32_t(MediaPrefs::PDMJihadOmxTestOpenHangMs()) : 0);
+  const bool opened = mSession.Open(mWidth, mHeight, kOpenBudgetMs);
+  if (opened) {
+    NoteProgress();
+  }
+  return opened;
+}
+
+// The test prefs are read only while the reader still has this decoder. A
+// worker left behind inside a call of the component can come back after the
+// reader, and at the process's end after the prefs themselves, are gone.
+bool
+Worker::TestPrefsReadable()
+{
+  mSession.Lock();
+  const bool readable = !mQuit;
+  mSession.Unlock();
+  return readable;
+}
+
+void
+Worker::GiveTokenBack()
+{
+  if (mHoldsToken) {
+    mHoldsToken = false;
+    ReleaseToken();
+  }
 }
 
 // One line that sets what the port says beside what this module reads. The
@@ -1211,6 +1536,7 @@ Worker::DeliverPicture(OMX_BUFFERHEADERTYPE* aBuffer)
   mPicturesOut++;
   mSamplesSincePicture = 0;
   mNoPictureSinceMs = 0;
+  NoteProgress();
   // The reader wants pictures in presentation order, and the device's
   // decoder gives them so, each with the time of its sample (900 of 900 with
   // B pictures, main and high profile): they go on as they come.
@@ -1231,6 +1557,7 @@ Worker::Fail(const char* aFormat, ...)
   va_end(args);
   Log("FAILED: %s (%u samples in, %u pictures out)", reason, mSamplesIn,
       mPicturesOut);
+  NoteFailure(reason);
   DeclineFor(kFailDeclineMs, "a decoder failed in mid-stream");
   // This video is software's from now on, at every decoder made for it.
   RememberFailedContainer(mImageContainer.get());
@@ -1238,13 +1565,31 @@ Worker::Fail(const char* aFormat, ...)
   const int64_t t0 = NowMs();
   mSession.MarkBroken();
   mSession.Close();
-  if (mHoldsToken) {
-    mHoldsToken = false;
-    ReleaseToken();
-  }
+  GiveTokenBack();
   Log("after the failure: the hardware given back, %lld ms",
       (long long)(NowMs() - t0));
+  Retire();
+}
 
+// This decoder steps aside with nothing having failed: it does not hold the
+// hardware and cannot have it back. The reader is told to make a new
+// decoder, as after a failure. The module does not decline and the video is
+// not put in the list of those the hardware failed on, so a later decoder
+// for it may be the hardware's again.
+void
+Worker::Yield(const char* aWhy)
+{
+  Log("stepped aside: %s (%u samples in, %u pictures out)", aWhy, mSamplesIn,
+      mPicturesOut);
+  NoteFailure(aWhy);
+  Retire();
+}
+
+// The end of this decoder's use, after Fail or Yield: nothing is fed to the
+// component any more, and the reader gets an error in answer to its input.
+void
+Worker::Retire()
+{
   mDead = true;
   mNeedOpen = false;
   mErrorOwed = mErrorOwed || !!mCurrent || mOwesExhausted;
@@ -1257,7 +1602,11 @@ Worker::Fail(const char* aFormat, ...)
 }
 
 // The reader's requests answered by a decoder that has failed: an error for
-// an input, a completion for a drain.
+// an input, a completion for a drain. When both are owed the error goes
+// alone: a drain's end beside it would make the reader report the end of the
+// stream first, and the pictures still inside the failed decoder would never
+// be shown. With the error alone the reader makes a new decoder and seeks
+// back to the last picture it returned, which also ends its drain.
 void
 Worker::AnswerDead()
 {
@@ -1271,8 +1620,7 @@ Worker::AnswerDead()
   if (inputs || mErrorOwed) {
     mErrorOwed = false;
     CallError();
-  }
-  if (drain) {
+  } else if (drain) {
     CallDrainComplete();
   }
 }

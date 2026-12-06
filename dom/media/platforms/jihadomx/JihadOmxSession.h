@@ -72,6 +72,24 @@ public:
   // down. For a component that has stopped answering or reported an error.
   void MarkBroken() { mBroken = true; }
 
+  // Test only (T-696, the media.jihad-omx.test.* prefs, read by the decoder's
+  // worker). They stand in for a decoder that is dead or hangs, which the
+  // device cannot be made to do at will, at the one place where the real
+  // thing would show: the call that asks the core for the component. All
+  // that follows is the module's own way through a failure.
+  // SetTestHooks, before an Open: with aOpenHangMs the open first stays that
+  // long inside that call (marked as inside it, like a call that does not
+  // return). With aOpenFail the call then answers
+  // OMX_ErrorInsufficientResources and the core is not asked.
+  void SetTestHooks(bool aOpenFail, uint32_t aOpenHangMs)
+  {
+    mTestOpenFail = aOpenFail;
+    mTestOpenHangMs = aOpenHangMs;
+  }
+  // The component's error event (OMX_ErrorHardware) as the component would
+  // send it: through the callback and its table. Does nothing when not open.
+  void TestRaiseError();
+
   // The answer to OMX_EventPortSettingsChanged on the output port. False on
   // any refusal or time limit.
   bool Reconfigure();
@@ -166,6 +184,8 @@ private:
   // 0: Loaded. 1: Idle asked for. 2: Executing.
   int mPhase = 0;
   bool mBroken = false;
+  bool mTestOpenFail = false;
+  uint32_t mTestOpenHangMs = 0;
   uint32_t mInBufferSize = 0;
   PortGeometry mGeometry;
 

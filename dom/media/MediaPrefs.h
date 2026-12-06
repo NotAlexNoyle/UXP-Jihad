@@ -124,6 +124,24 @@ private:
   DECL_MEDIA_PREF("media.jihad-omx.swap-chroma",              PDMJihadOmxSwapChroma, bool, false);
   DECL_MEDIA_PREF("media.jihad-omx.flush",                    PDMJihadOmxFlushMode, uint32_t, 1);
   DECL_MEDIA_PREF("media.jihad-omx.split-headers",            PDMJihadOmxSplitHeaders, bool, true);
+  // Jihad (T-696): give-back-ms: a video that holds the hardware decoder and is paused, or
+  // plays in a page that is not shown (a card behind another), gives the decoder back after
+  // this long (MediaDecoderStateMachine: the dormant state and the background suspend, whose
+  // own times are kept for every other video and are never made longer by this one). 4 s and
+  // the close's 0.6 s stay under the five seconds the decoder may be held, and a pause
+  // shorter than that does not pay for a new open.
+  DECL_MEDIA_PREF("media.jihad-omx.give-back-ms",             PDMJihadOmxGiveBackMs, AtomicUint32, 4000);
+  // Test only, all off by default, read each time they are used so that a script can set
+  // one while a video plays. All four are integers, kept in atomic variables because the
+  // decoder's worker thread reads them. open-fail (0 or 1): every open of the component
+  // fails where the core is asked for it. open-hang-ms: every open first stays that long inside that call.
+  // no-picture-after: once a decoder has given that many pictures the next ones are thrown
+  // away as if the component had stopped filling buffers. error-after: once a decoder has
+  // given that many pictures the component's error event is raised, once a decoder.
+  DECL_MEDIA_PREF("media.jihad-omx.test.open-fail",           PDMJihadOmxTestOpenFail, AtomicUint32, 0);
+  DECL_MEDIA_PREF("media.jihad-omx.test.open-hang-ms",        PDMJihadOmxTestOpenHangMs, AtomicUint32, 0);
+  DECL_MEDIA_PREF("media.jihad-omx.test.no-picture-after",    PDMJihadOmxTestNoPictureAfter, AtomicUint32, 0);
+  DECL_MEDIA_PREF("media.jihad-omx.test.error-after",         PDMJihadOmxTestErrorAfter, AtomicUint32, 0);
 #ifdef XP_WIN
   DECL_MEDIA_PREF("media.wmf.enabled",                        PDMWMFEnabled, bool, true);
   DECL_MEDIA_PREF("media.wmf.skip-blacklist",                 PDMWMFSkipBlacklist, bool, false);
