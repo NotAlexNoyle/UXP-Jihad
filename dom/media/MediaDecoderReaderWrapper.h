@@ -13,6 +13,7 @@
 
 #include "MediaDecoderReader.h"
 #include "MediaEventSource.h"
+#include "MediaPrefs.h"
 
 namespace mozilla {
 
@@ -113,6 +114,75 @@ public:
   }
 
   void SetVideoBlankDecode(bool aIsBlankDecode);
+
+  // Jihad (T-696, cavekit-youtube-acceleration.md R1). The device has one
+  // hardware H.264 decoder for the page's videos (platforms/jihadomx), and a
+  // video keeps it only while it plays in a page that is shown. Nothing new
+  // gives it back: the state machine already shuts a video's decoders down
+  // and makes new ones later in three places. A paused video goes dormant
+  // (media.dormant-on-pause-timeout-ms) and seeks to where it was when it
+  // plays again. A video that plays in a page not shown (a card behind
+  // another makes its document hidden) has its decoder replaced by a blank
+  // one (media.suspend-bkgnd-video.*) and gets a real one, with a seek of
+  // the video alone, when the page is shown again. A video decoded to its
+  // end releases its decoders at once. The first two wait 10 s by their
+  // prefs. The helpers below cut that wait to media.jihad-omx.give-back-ms
+  // (4 s) for a video whose decoder is the hardware one, and to nothing
+  // else: every other video keeps the times it had. They also write one
+  // line on stderr that says why the decoder is given back, for the device's
+  // scripts (the module's own "shutdown:" line follows it).
+  //
+  // They are here, and MediaDecoderStateMachine.cpp calls them from lines
+  // changed in place, because the engine is built with a profile taken
+  // before this change: a line added to that file would move every function
+  // below it and lose each one its profile.
+  bool JihadOmxHoldsHardware() const
+  {
+    return mReader->VideoIsHardwareAccelerated();
+  }
+  void JihadOmxGiveBackLog(const char* aWhy) const
+  {
+    if (JihadOmxHoldsHardware()) {
+      printf_stderr("[jihad-omx] give back: %s\n", aWhy);
+    }
+  }
+  // The dormant state's wait for a paused video, in milliseconds, given what
+  // its pref says (negative: never). With the hardware decoder the wait is
+  // the shorter of the two, also when the pref says never.
+  int32_t JihadOmxDormantMs(int32_t aPrefMs) const
+  {
+    if (!JihadOmxHoldsHardware()) {
+      return aPrefMs;
+    }
+    const uint32_t giveBack = MediaPrefs::PDMJihadOmxGiveBackMs();
+    const int32_t ms = giveBack > uint32_t(INT32_MAX) ? INT32_MAX
+                                                       : int32_t(giveBack);
+    return aPrefMs < 0 || ms < aPrefMs ? ms : aPrefMs;
+  }
+  // The same for the wait before a video in a page not shown is suspended.
+  // "Holds the hardware" is known only from a decoder's first picture on
+  // (the reader writes it down when it returns one), and this is asked once,
+  // when the page is hidden. A video made in a page already hidden, or
+  // hidden before its first picture, would so keep the long wait. So
+  // DecodingState::Enter, which is entered after a first picture (of the
+  // stream, of a seek, of the way back from dormant: every way a hardware
+  // decoder begins), asks again while the timer runs: VisibilityChanged()
+  // there keeps the earlier of the two times.
+  TimeDuration JihadOmxSuspendDelay(const TimeDuration& aPrefDelay) const
+  {
+    if (!JihadOmxHoldsHardware()) {
+      return aPrefDelay;
+    }
+    const TimeDuration giveBack = TimeDuration::FromMilliseconds(
+      uint32_t(MediaPrefs::PDMJihadOmxGiveBackMs()));
+    return giveBack < aPrefDelay ? giveBack : aPrefDelay;
+  }
+  // ReleaseResources() with its reason said first.
+  void ReleaseResourcesBecause(const char* aWhy)
+  {
+    JihadOmxGiveBackLog(aWhy);
+    ReleaseResources();
+  }
 
 private:
   ~MediaDecoderReaderWrapper();

@@ -412,6 +412,11 @@ void
 MediaDecoderReaderWrapper::SetVideoBlankDecode(bool aIsBlankDecode)
 {
   MOZ_ASSERT(mOwnerThread->IsCurrentThreadIn());
+  // Jihad (T-696): the reason, when the decoder given up for the blank one
+  // is the hardware's (see the header).
+  if (aIsBlankDecode) {
+    JihadOmxGiveBackLog("the video plays in a page that is not shown");
+  }
   nsCOMPtr<nsIRunnable> r =
     NewRunnableMethod<bool>(mReader, &MediaDecoderReader::SetVideoBlankDecode,
                             aIsBlankDecode);

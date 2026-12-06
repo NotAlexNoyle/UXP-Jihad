@@ -396,7 +396,7 @@ VideoSink::RenderVideoFrames(int32_t aMaxFrames,
     VSINK_LOG_V("playing video frame %lld (id=%x) (vq-queued=%i)",
                 frame->mTime, frame->mFrameID, VideoQueue().GetSize());
   }
-  mContainer->SetCurrentFrames(frames[0]->As<VideoData>()->mDisplay, images);
+  if (!images.IsEmpty() || !MediaPrefs::PDMJihadOmxEnabled()) mContainer->SetCurrentFrames(frames[0]->As<VideoData>()->mDisplay, images); // Jihad (T-696): no image at all (a suspended video's blank decoder, BlankDecoderModule.cpp) keeps what is shown; an empty list would clear it
 }
 
 void

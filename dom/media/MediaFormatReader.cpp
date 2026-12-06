@@ -1560,6 +1560,12 @@ MediaFormatReader::Update(TrackType aTrack)
     if (needsNewDecoder && decoder.mLastDecodedSampleTime) {
       LOG("Need new decoder: seeking to the last sample returned: %lld",
           decoder.mLastDecodedSampleTime.ref().mStart.ToMicroseconds());
+      // Jihad (T-696): the demuxer may have reached the stream's end already
+      // (the decoder failed on the last samples, or in the drain after
+      // them). The seek sends it back, so it is no longer at the end: with
+      // the flag left set nothing would be demuxed after the seek and the
+      // end of the stream would be reported with the last pictures unshown.
+      decoder.mDemuxEOS = false;
       InternalSeek(aTrack,
                    InternalSeekTarget(decoder.mLastDecodedSampleTime.ref(), true));
       return;

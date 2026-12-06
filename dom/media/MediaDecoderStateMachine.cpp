@@ -368,7 +368,7 @@ public:
     RefPtr<MediaDecoder::SeekPromise> x = mPendingSeek.mPromise.Ensure(__func__);
 
     mMaster->Reset();
-    mMaster->mReader->ReleaseResources();
+    mMaster->mReader->ReleaseResourcesBecause("the video is paused");
   }
 
   void Exit() override
@@ -651,7 +651,7 @@ private:
       return;
     }
 
-    auto timeout = MediaPrefs::DormantOnPauseTimeout();
+    auto timeout = Reader()->JihadOmxDormantMs(MediaPrefs::DormantOnPauseTimeout());
     if (timeout < 0) {
       // Disabled when timeout is negative.
       return;
@@ -962,7 +962,7 @@ public:
   void Enter()
   {
     // We've decoded all samples. We don't need decoders anymore.
-    Reader()->ReleaseResources();
+    Reader()->ReleaseResourcesBecause("all of the video is decoded");
 
     bool hasNextFrame = (!mMaster->HasAudio() || !mMaster->mAudioCompleted)
       && (!mMaster->HasVideo() || !mMaster->mVideoCompleted);
@@ -1270,7 +1270,7 @@ MediaDecoderStateMachine::
 DecodingState::Enter()
 {
   MOZ_ASSERT(mMaster->mSentFirstFrameLoadedEvent);
-
+  if (!mMaster->mIsVisible && mMaster->mVideoDecodeSuspendTimer.IsScheduled()) mMaster->VisibilityChanged(); // Jihad (T-696): see JihadOmxSuspendDelay
   if (!mMaster->mIsVisible &&
       !mMaster->mVideoDecodeSuspendTimer.IsScheduled() &&
       !mMaster->mVideoDecodeSuspended) {
@@ -2265,7 +2265,7 @@ void MediaDecoderStateMachine::VisibilityChanged()
 
   // Start timer to trigger suspended decoding state when going invisible.
   if (!mIsVisible) {
-    TimeStamp target = TimeStamp::Now() + SuspendBackgroundVideoDelay();
+    TimeStamp target = TimeStamp::Now() + mReader->JihadOmxSuspendDelay(SuspendBackgroundVideoDelay());
 
     RefPtr<MediaDecoderStateMachine> self = this;
     mVideoDecodeSuspendTimer.Ensure(target,

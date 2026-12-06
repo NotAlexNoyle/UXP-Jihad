@@ -6,6 +6,7 @@
 #include "ImageContainer.h"
 #include "MediaDecoderReader.h"
 #include "MediaInfo.h"
+#include "MediaPrefs.h"
 #include "mozilla/CheckedInt.h"
 #include "mozilla/mozalloc.h" // for operator new, and new (fallible)
 #include "mozilla/RefPtr.h"
@@ -230,8 +231,18 @@ public:
   already_AddRefed<MediaDataDecoder>
   CreateVideoDecoder(const CreateDecoderParams& aParams) override {
     const VideoInfo& config = aParams.VideoConfig();
+    // Jihad (T-696): mUseBlankDecoder is set only when this decoder stands
+    // in for a suspended video's (a page not shown). Its white pictures
+    // were put on the screen all the same, and were what a card showed when
+    // it came back, until the new decoder caught up. With hardware decoding
+    // on (the only case changed) such a decoder gets no image container, so
+    // its pictures carry no image, and VideoSink::RenderVideoFrames leaves
+    // on the screen what was there: the video's last real picture.
+    const bool keepLastPicture =
+      aParams.mUseBlankDecoder && MediaPrefs::PDMJihadOmxEnabled();
     BlankVideoDataCreator* creator = new BlankVideoDataCreator(
-      config.mDisplay.width, config.mDisplay.height, aParams.mImageContainer);
+      config.mDisplay.width, config.mDisplay.height,
+      keepLastPicture ? nullptr : aParams.mImageContainer);
     RefPtr<MediaDataDecoder> decoder =
       new BlankMediaDataDecoder<BlankVideoDataCreator>(creator, aParams);
     return decoder.forget();
