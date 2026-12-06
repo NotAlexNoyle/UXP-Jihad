@@ -66,6 +66,9 @@ private:
   RefPtr<GMPCrashHelper> mGMPCrashHelper;
 #endif
   bool mNeedAVCC;
+  // Jihad (T-695): the reader's options (HardwareDecoderNotAllowed), handed on
+  // to each decoder made here.
+  const CreateDecoderParams::OptionSet mDecoderOptions;
   nsresult mLastError;
   bool mNeedKeyframe = true;
 };

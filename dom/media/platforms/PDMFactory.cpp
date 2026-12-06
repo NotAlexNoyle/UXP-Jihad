@@ -46,6 +46,9 @@ namespace mozilla {
 
 extern already_AddRefed<PlatformDecoderModule> CreateAgnosticDecoderModule();
 extern already_AddRefed<PlatformDecoderModule> CreateBlankDecoderModule();
+#ifdef MOZ_JIHAD_OMX
+extern already_AddRefed<PlatformDecoderModule> CreateJihadOmxDecoderModule();
+#endif
 
 class PDMFactoryImpl final {
 public:
@@ -223,6 +226,13 @@ PDMFactory::CreateDecoder(const CreateDecoderParams& aParams)
     if (!current->SupportsMimeType(config.mMimeType, diagnostics)) {
       continue;
     }
+    // Jihad (T-695): the hardware H.264 module is asked about the stream
+    // itself, not only its MIME type. It takes a stream only when its headers
+    // are known, its size is one the hardware takes and the hardware is free
+    // (JihadOmxDecoderModule::Supports). Otherwise the next module is asked.
+    if (current == mJihadOmxPDM && !current->Supports(config, diagnostics)) {
+      continue;
+    }
     RefPtr<MediaDataDecoder> m = CreateDecoderWithPDM(current, aParams);
     if (m) {
       return m.forget();
@@ -342,6 +352,17 @@ PDMFactory::CreatePDMs()
     return;
   }
 
+#ifdef MOZ_JIHAD_OMX
+  // Jihad (T-695): H.264 on the HP TouchPad's hardware decoder, before the
+  // software modules. Its CreateVideoDecoder answers null whenever the
+  // hardware cannot be had, and CreateDecoder then goes on to FFmpeg.
+  if (MediaPrefs::PDMJihadOmxEnabled()) {
+    m = CreateJihadOmxDecoderModule();
+    if (StartupPDM(m)) {
+      mJihadOmxPDM = m;
+    }
+  }
+#endif
 #ifdef XP_WIN
   if (MediaPrefs::PDMWMFEnabled()) {
     m = new WMFDecoderModule();
