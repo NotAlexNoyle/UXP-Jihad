@@ -6900,8 +6900,29 @@ nsGlobalWindow::SetFullscreenInternal(FullscreenReason aReason,
 
   // make sure we don't try to set full screen on a non-chrome window,
   // which might happen in embedding world
-  if (mDocShell->ItemType() != nsIDocShellTreeItem::typeChrome)
+  if (mDocShell->ItemType() != nsIDocShellTreeItem::typeChrome) {
+    // Jihad (T-695): the TouchPad's browser is that embedding world: its
+    // page is a content docshell with no chrome window above it, so every
+    // element's request (a <video>'s full-screen button) ended here and the
+    // page was never told. A page's DOM full screen is done inside the
+    // embedding's own window, as full-screen-api.restrict-to-window does:
+    // the document's change is finished at once (the element fills the
+    // view; fullscreenchange fires) and the window's own flag is left alone,
+    // so the page's exit, Escape and nsIDOMWindowUtils::ExitFullscreen all
+    // leave by the document as well. The daemon tells the card, which hides
+    // its bars. jihad.fullscreen.in-window false: refused, as upstream.
+    if (aReason != FullscreenReason::ForFullscreenMode &&
+        Preferences::GetBool("jihad.fullscreen.in-window", true)) {
+      // nothing to leave: nothing is done (a window.open asks every time,
+      // and the exit would drop a page's pointer lock for nothing)
+      if (!aFullScreen && !(mDoc && mDoc->GetUnretargetedFullScreenElement())) {
+        return NS_OK;
+      }
+      FinishDOMFullscreenChange(mDoc, aFullScreen);
+      return NS_OK;
+    }
     return NS_ERROR_FAILURE;
+  }
 
   // If we are already in full screen mode, just return.
   if (mFullScreen == aFullScreen)
