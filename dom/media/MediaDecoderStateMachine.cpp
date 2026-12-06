@@ -1808,10 +1808,11 @@ MediaDecoderStateMachine::NeedToSkipToNextKeyframe()
                              (GetDecodedAudioDuration() <
                               mLowAudioThresholdUsecs * mPlaybackRate);
   bool isLowOnDecodedVideo = (GetClock() - mDecodedVideoEndTime) * mPlaybackRate >
-                             LOW_VIDEO_THRESHOLD_USECS;
+                             (MediaPrefs::PDMJihadOmxEnabled() && mReader->VideoIsHardwareAccelerated() && MediaPrefs::PDMJihadOmxSkipBehindMs() ? int64_t(MediaPrefs::PDMJihadOmxSkipBehindMs()) * 1000 : int64_t(LOW_VIDEO_THRESHOLD_USECS));   // Jihad (T-697): the hardware decoder's own threshold (MediaPrefs.h)
   bool lowBuffered = HasLowBufferedData();
 
   if ((isLowOnDecodedAudio || isLowOnDecodedVideo) && !lowBuffered) {
+    if (MediaPrefs::PDMJihadOmxEnabled()) fprintf(stderr, "[jihad-omx] the state machine skips to the next key picture: the video %lld ms behind the clock (low audio %d, hardware %d)\n", (long long)((GetClock() - mDecodedVideoEndTime) / 1000), (int)isLowOnDecodedAudio, (int)mReader->VideoIsHardwareAccelerated());   // Jihad (T-697): how far behind, to set the threshold by
     DECODER_LOG("Skipping video decode to the next keyframe lowAudio=%d lowVideo=%d lowUndecoded=%d async=%d",
                 isLowOnDecodedAudio, isLowOnDecodedVideo, lowBuffered, mReader->IsAsync());
     return true;
