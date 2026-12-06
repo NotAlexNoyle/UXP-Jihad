@@ -142,6 +142,13 @@ private:
   DECL_MEDIA_PREF("media.jihad-omx.test.open-hang-ms",        PDMJihadOmxTestOpenHangMs, AtomicUint32, 0);
   DECL_MEDIA_PREF("media.jihad-omx.test.no-picture-after",    PDMJihadOmxTestNoPictureAfter, AtomicUint32, 0);
   DECL_MEDIA_PREF("media.jihad-omx.test.error-after",         PDMJihadOmxTestErrorAfter, AtomicUint32, 0);
+  // Jihad (T-695): how far ahead of the sound's clock the video sink shows its
+  // pictures, in ms. A frame leaves this process some 100 ms before it is on
+  // the TouchPad's screen (the compositor, the card, the system's own
+  // compositor): a <video>'s sound was heard 110 ms BEFORE its picture at the
+  // median, hardware and software alike (docs/rounds/t695-2026-12-05, hw3).
+  // 0: as upstream. Set by the platform's prefs.
+  DECL_MEDIA_PREF("media.jihad.video-lead-ms",                JihadVideoLeadMs, AtomicUint32, 0);
 #ifdef XP_WIN
   DECL_MEDIA_PREF("media.wmf.enabled",                        PDMWMFEnabled, bool, true);
   DECL_MEDIA_PREF("media.wmf.skip-blacklist",                 PDMWMFSkipBlacklist, bool, false);

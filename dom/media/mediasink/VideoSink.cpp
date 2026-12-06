@@ -407,7 +407,11 @@ VideoSink::UpdateRenderedVideoFrames()
 
   // Get the current playback position.
   TimeStamp nowTime;
-  const int64_t clockTime = mAudioSink->GetPosition(&nowTime);
+  // Jihad (T-695): the pictures run media.jihad.video-lead-ms ahead of the
+  // sound's clock (MediaPrefs.h says why); the timestamps given to the
+  // compositor below are counted from the same shifted clock.
+  const int64_t clockTime = mAudioSink->GetPosition(&nowTime) +
+    int64_t(MediaPrefs::JihadVideoLeadMs()) * 1000;
   NS_ASSERTION(clockTime >= 0, "Should have positive clock time.");
 
   // Skip frames up to the playback position.
