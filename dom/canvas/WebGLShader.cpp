@@ -191,6 +191,51 @@ WebGLShader::ShaderSource(const nsAString& source)
     mCleanSource = sourceCString;
 }
 
+// Jihad (T-719): gl_FragCoord.y as the target's own, on a driver that gives it mirrored about its EGL surface's height
+// (GLContext::JihadFragCoordFlipHeight: the Adreno 220 gives (height - y) in every framebuffer object). Each use of
+// gl_FragCoord in the translated fragment shader reads a macro that puts y back; the macro is defined after the
+// source's leading #version and #extension lines (an #extension must come before any other token).
+static void
+JihadFlipFragCoord(nsCString* aSource, int aHeight)
+{
+    const std::string in(aSource->BeginReading(), aSource->Length());
+    static const char kName[] = "gl_FragCoord";
+    static const char kMacro[] = "webgl_jihadFragCoord";
+    const size_t nameLen = sizeof(kName) - 1;
+    auto isIdent = [](char c) { return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+    std::string body;
+    body.reserve(in.size() + 64);
+    size_t n = 0;
+    for (size_t i = 0; i < in.size();) {
+        if (in.compare(i, nameLen, kName) == 0 && (i == 0 || !isIdent(in[i - 1])) &&
+            (i + nameLen >= in.size() || !isIdent(in[i + nameLen]))) {
+            body += kMacro;
+            i += nameLen;
+            n++;
+        } else {
+            body += in[i++];
+        }
+    }
+    if (!n) {
+        return;
+    }
+    // after the leading #version / #extension lines (and blank ones)
+    size_t at = 0;
+    while (at < body.size()) {
+        size_t eol = body.find('\n', at);
+        if (eol == std::string::npos) eol = body.size();
+        size_t k = at;
+        while (k < eol && (body[k] == ' ' || body[k] == '\t')) k++;
+        const bool lead = k == eol || body.compare(k, 8, "#version") == 0 || body.compare(k, 10, "#extension") == 0;
+        if (!lead) break;
+        at = eol < body.size() ? eol + 1 : eol;
+    }
+    const std::string def = nsPrintfCString("#define %s vec4(gl_FragCoord.x, %d.0 - gl_FragCoord.y, gl_FragCoord.z, gl_FragCoord.w)\n",
+                                            kMacro, aHeight).get();
+    body.insert(at, def);
+    aSource->Assign(body.c_str(), body.size());
+}
+
 void
 WebGLShader::CompileShader()
 {
@@ -217,6 +262,14 @@ WebGLShader::CompileShader()
     mTranslationSuccessful = true;
 
     gl->MakeCurrent();
+
+    // Jihad (T-719): see JihadFlipFragCoord
+    if (mType == LOCAL_GL_FRAGMENT_SHADER) {
+        const int flipHeight = gl->JihadFragCoordFlipHeight();
+        if (flipHeight > 0) {
+            JihadFlipFragCoord(&mTranslatedSource, flipHeight);
+        }
+    }
 
     const char* const parts[] = {
         mTranslatedSource.BeginReading()

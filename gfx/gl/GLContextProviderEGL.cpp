@@ -1147,6 +1147,24 @@ GLContextProviderEGL::Shutdown()
 {
 }
 
+// Jihad (T-719): at the file's end, so the functions above keep their source lines (PGO)
+int
+GLContextEGL::JihadFragCoordFlipHeight()
+{
+    // Jihad (T-719): on the TouchPad's GPU path only; JIHAD_GPU_NO_FRAGCOORD_FLIP=1 reads gl_FragCoord as the driver gives it
+    static const bool sOn = getenv("JIHAD_GPU_COMPOSITOR") && !getenv("JIHAD_GPU_NO_FRAGCOORD_FLIP");
+    if (!sOn || Renderer() != GLRenderer::AdrenoTM220) {
+        return 0;
+    }
+    EGLSurface surface = mSurfaceOverride != EGL_NO_SURFACE ? mSurfaceOverride : mSurface;
+    EGLint height = 0;
+    if (surface == EGL_NO_SURFACE ||
+        !sEGLLibrary.fQuerySurface(EGL_DISPLAY(), surface, LOCAL_EGL_HEIGHT, &height) || height <= 0) {
+        return 0;
+    }
+    return height;
+}
+
 } /* namespace gl */
 } /* namespace mozilla */
 
