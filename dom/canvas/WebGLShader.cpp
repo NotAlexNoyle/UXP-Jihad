@@ -209,9 +209,14 @@ JihadFlipFragCoord(nsCString* aSource, int aHeight)
     for (size_t i = 0; i < in.size();) {
         if (in.compare(i, nameLen, kName) == 0 && (i == 0 || !isIdent(in[i - 1])) &&
             (i + nameLen >= in.size() || !isIdent(in[i + nameLen]))) {
-            body += kMacro;
+            // `invariant gl_FragCoord;` names the variable itself, not its value: left as it is (a macro there would
+            // read `invariant vec4(...)`, which no compiler takes)
+            size_t k = i;
+            while (k > 0 && (in[k - 1] == ' ' || in[k - 1] == '\t' || in[k - 1] == '\n' || in[k - 1] == '\r')) k--;
+            const bool declared = k >= 9 && in.compare(k - 9, 9, "invariant") == 0 && (k == 9 || !isIdent(in[k - 10]));
+            body += declared ? kName : kMacro;
             i += nameLen;
-            n++;
+            if (!declared) n++;
         } else {
             body += in[i++];
         }
