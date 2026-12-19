@@ -227,6 +227,8 @@ PluginModuleChild::RecvDisableFlashProtectedMode()
     return true;
 }
 
+void JihadFlashTweaksInstall();   // JihadFlashTweaks.cpp (T-706)
+
 bool
 PluginModuleChild::InitForChrome(const std::string& aPluginFilename,
                                  base::ProcessId aParentPid,
@@ -292,6 +294,8 @@ PluginModuleChild::InitForChrome(const std::string& aPluginFilename,
             return false;
     }
     NS_ASSERTION(mLibrary, "couldn't open shared object");
+    // Jihad: the stock Flash player's runtime tweak (JihadFlashTweaks.cpp), before anything of it runs
+    JihadFlashTweaksInstall();
 
     if (!CommonInit(aParentPid, aIOLoop, aChannel)) {
         return false;
