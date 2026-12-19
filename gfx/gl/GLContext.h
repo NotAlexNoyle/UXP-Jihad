@@ -3666,6 +3666,13 @@ public:
     static bool ShouldSpew();
     static bool ShouldDumpExts();
     void Readback(SharedSurface* src, gfx::DataSourceSurface* dest);
+
+    // Jihad (T-719): the height a driver mirrors gl_FragCoord.y about, when it does (0: it does not). The Adreno 220's
+    // driver gives gl_FragCoord.y as (the current EGL surface's height - y) whatever framebuffer object is bound: a
+    // WebGL context, made on a 16x16 pbuffer, read 15 - row on every row of its drawing buffer and of two framebuffer
+    // objects (docs/rounds/t719-2026-12-19, r2). WebGL's fragment shaders read it back through this. Declared last in
+    // the class: the inline wrappers above keep their source lines, and with them their profile (PGO).
+    virtual int JihadFragCoordFlipHeight() { return 0; }
 };
 
 bool DoesStringMatch(const char* aString, const char* aWantedString);

@@ -170,6 +170,11 @@ protected:
     static EGLSurface CreatePBufferSurfaceTryingPowerOfTwo(EGLConfig config,
                                                            EGLenum bindToTextureFormat,
                                                            gfx::IntSize& pbsize);
+
+public:
+    // Jihad (T-719): the surface this context makes current, its height on the Adreno 220 (GLContext.h); declared
+    // last, so the members above keep their source lines (PGO)
+    virtual int JihadFragCoordFlipHeight() override;
 };
 
 } // namespace gl
