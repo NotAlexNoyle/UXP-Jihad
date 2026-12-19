@@ -1423,6 +1423,48 @@ pulse_register_device_collection_changed(cubeb * context,
   return CUBEB_OK;
 }
 
+/* Jihad (T-695, 2026-12-19): a seek costs ~800 ms more with a sound track than without (Jihad docs/rounds/
+   t695-2026-12-19 r2); JIHAD_AUDIO_TRACE=1 times the sound stream's life here (each call's ms on stderr, the daemon's
+   log), so the seek's share of it can be read. At the file's end, the functions above keep their source lines (PGO). */
+#include <sys/time.h>
+static int jihad_audio_trace(void) { static int on = -1; if (on < 0) on = getenv("JIHAD_AUDIO_TRACE") ? 1 : 0; return on; }
+static long long jihad_audio_us(void) { struct timeval tv; gettimeofday(&tv, NULL); return (long long)tv.tv_sec * 1000000 + tv.tv_usec; }
+static int
+jihad_pulse_stream_init(cubeb * context, cubeb_stream ** stream, char const * stream_name, cubeb_devid input_device,
+                        cubeb_stream_params * input_stream_params, cubeb_devid output_device,
+                        cubeb_stream_params * output_stream_params, unsigned int latency_frames,
+                        cubeb_data_callback data_callback, cubeb_state_callback state_callback, void * user_ptr)
+{
+  long long t = jihad_audio_trace() ? jihad_audio_us() : 0;
+  int r = pulse_stream_init(context, stream, stream_name, input_device, input_stream_params, output_device,
+                            output_stream_params, latency_frames, data_callback, state_callback, user_ptr);
+  if (t) fprintf(stderr, "[jihad-audio] stream init %.1f ms (result %d, latency %u frames) at %lld\n", (jihad_audio_us() - t) / 1000.0, r, latency_frames, t / 1000);
+  return r;
+}
+static void
+jihad_pulse_stream_destroy(cubeb_stream * stm)
+{
+  long long t = jihad_audio_trace() ? jihad_audio_us() : 0;
+  pulse_stream_destroy(stm);
+  if (t) fprintf(stderr, "[jihad-audio] stream destroy %.1f ms at %lld\n", (jihad_audio_us() - t) / 1000.0, t / 1000);
+}
+static int
+jihad_pulse_stream_start(cubeb_stream * stm)
+{
+  long long t = jihad_audio_trace() ? jihad_audio_us() : 0;
+  int r = pulse_stream_start(stm);
+  if (t) fprintf(stderr, "[jihad-audio] stream start %.1f ms (result %d) at %lld\n", (jihad_audio_us() - t) / 1000.0, r, t / 1000);
+  return r;
+}
+static int
+jihad_pulse_stream_stop(cubeb_stream * stm)
+{
+  long long t = jihad_audio_trace() ? jihad_audio_us() : 0;
+  int r = pulse_stream_stop(stm);
+  if (t) fprintf(stderr, "[jihad-audio] stream stop %.1f ms (result %d) at %lld\n", (jihad_audio_us() - t) / 1000.0, r, t / 1000);
+  return r;
+}
+
 static struct cubeb_ops const pulse_ops = {
   .init = pulse_init,
   .get_backend_id = pulse_get_backend_id,
@@ -1431,10 +1473,10 @@ static struct cubeb_ops const pulse_ops = {
   .get_preferred_sample_rate = pulse_get_preferred_sample_rate,
   .enumerate_devices = pulse_enumerate_devices,
   .destroy = pulse_destroy,
-  .stream_init = pulse_stream_init,
-  .stream_destroy = pulse_stream_destroy,
-  .stream_start = pulse_stream_start,
-  .stream_stop = pulse_stream_stop,
+  .stream_init = jihad_pulse_stream_init,
+  .stream_destroy = jihad_pulse_stream_destroy,
+  .stream_start = jihad_pulse_stream_start,
+  .stream_stop = jihad_pulse_stream_stop,
   .stream_get_position = pulse_stream_get_position,
   .stream_get_latency = pulse_stream_get_latency,
   .stream_set_volume = pulse_stream_set_volume,
