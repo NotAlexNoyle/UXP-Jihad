@@ -167,3 +167,7 @@ if CONFIG['_MSC_VER']:
 
     # 'type cast': conversion from 'unsigned int' to 'HIMC' of greater size
     CXXFLAGS += ['-wd4312']
+
+# Jihad: the stock Flash player's runtime tweak (T-706)
+if CONFIG['OS_ARCH'] == 'Linux':
+    SOURCES += ['JihadFlashTweaks.cpp']
