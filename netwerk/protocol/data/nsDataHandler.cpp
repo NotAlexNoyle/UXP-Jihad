@@ -89,7 +89,11 @@ nsDataHandler::NewURI(const nsACString &aSpec,
         if (base64 || (strncmp(contentType.get(),"text/",5) != 0 &&
                        contentType.Find("xml") == kNotFound)) {
             // it's ascii encoded binary, don't let any spaces in
-            if (!spec.StripWhitespace(mozilla::fallible)) {
+            // Jihad (T-666): only when there is one. StripWhitespace() first
+            // makes the string its own copy, the whole address again, and a
+            // fetch() makes two URIs of it.
+            if (spec.FindCharInSet("\f\t\r\n ") != kNotFound &&
+                !spec.StripWhitespace(mozilla::fallible)) {
                 return NS_ERROR_OUT_OF_MEMORY;
             }
         }
@@ -158,7 +162,8 @@ nsDataHandler::ParseURI(nsCString& spec,
                         nsCString& contentType,
                         nsCString* contentCharset,
                         bool&    isBase64,
-                        nsCString* dataBuffer)
+                        nsCString* dataBuffer,
+                        nsDependentCSubstring* dataRange)
 {
     isBase64 = false;
 
@@ -233,6 +238,13 @@ nsDataHandler::ParseURI(nsCString& spec,
         }
 
         free(buffer);
+    }
+
+    if (dataRange) {
+        // Jihad (T-666): the same span as below, in place.
+        const char* roData = roComma + 1;
+        dataRange->Rebind(roData, roHash ? uint32_t(roHash - roData)
+                                         : uint32_t(strlen(roData)));
     }
 
     if (dataBuffer) {
