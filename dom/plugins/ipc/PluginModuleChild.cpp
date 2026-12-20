@@ -227,7 +227,9 @@ PluginModuleChild::RecvDisableFlashProtectedMode()
     return true;
 }
 
-void JihadFlashTweaksInstall();   // JihadFlashTweaks.cpp (T-706)
+#if defined(__arm__) && defined(XP_LINUX)
+void JihadFlashTweaksInstall();   // JihadFlashTweaks.cpp (T-706): the TouchPad's 32-bit ARM player only
+#endif
 
 bool
 PluginModuleChild::InitForChrome(const std::string& aPluginFilename,
@@ -295,7 +297,9 @@ PluginModuleChild::InitForChrome(const std::string& aPluginFilename,
     }
     NS_ASSERTION(mLibrary, "couldn't open shared object");
     // Jihad: the stock Flash player's runtime tweak (JihadFlashTweaks.cpp), before anything of it runs
+#if defined(__arm__) && defined(XP_LINUX)
     JihadFlashTweaksInstall();
+#endif
 
     if (!CommonInit(aParentPid, aIOLoop, aChannel)) {
         return false;
