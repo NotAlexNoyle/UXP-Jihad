@@ -31,11 +31,14 @@ public:
     // (the given spec will temporarily be modified but will be returned
     //  to the original before returning)
     // contentCharset and dataBuffer can be nullptr if they are not needed.
+    // Jihad (T-666): dataRange, if given, is set to the data's place in
+    // |spec| itself (no copy; valid while |spec| is unchanged).
     [[nodiscard]] static nsresult ParseURI(nsCString& spec,
                                            nsCString& contentType,
                                            nsCString* contentCharset,
                                            bool& isBase64,
-                                           nsCString* dataBuffer);
+                                           nsCString* dataBuffer,
+                                           nsDependentCSubstring* dataRange = nullptr);
 };
 
 #endif /* nsDataHandler_h___ */

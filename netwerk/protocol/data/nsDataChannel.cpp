@@ -14,9 +14,25 @@
 #include "nsIInputStream.h"
 #include "nsIOutputStream.h"
 #include "nsEscape.h"
+#include "nsReadableUtils.h"
+#include <algorithm>
 
 using namespace mozilla;
 using namespace mozilla::net;
+
+// Jihad (T-666): what nsCString::StripWhitespace() takes out, looked for
+// before a copy is made to take it out of.
+static bool
+HasWhitespace(const nsACString& aData)
+{
+    const char* p = aData.BeginReading();
+    const char* end = aData.EndReading();
+    for (; p < end; ++p) {
+        if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == '\f')
+            return true;
+    }
+    return false;
+}
 
 nsresult
 nsDataChannel::OpenContentStream(bool async, nsIInputStream **result,
@@ -26,29 +42,47 @@ nsDataChannel::OpenContentStream(bool async, nsIInputStream **result,
 
     nsresult rv;
 
-    nsAutoCString spec;
-    rv = URI()->GetAsciiSpec(spec);
+    // Jihad (T-666): a large data: address was copied five times on its way
+    // to the pipe: the spec, its escaped copy (GetAsciiSpec), the data part,
+    // the decoded data, and the pipe's segments. For EaglercraftX's 12.27 MB
+    // address that was 55 MB at once, on top of the URI itself. Now: the spec
+    // once, the data read in place, and base64 decoded into the pipe a piece
+    // at a time.
+    nsCString spec;
+    rv = URI()->GetSpec(spec);
     if (NS_FAILED(rv)) return rv;
+    if (!IsASCII(spec)) {
+        // GetAsciiSpec() is GetSpec() with what is not ASCII escaped.
+        rv = URI()->GetAsciiSpec(spec);
+        if (NS_FAILED(rv)) return rv;
+    }
 
-    nsCString contentType, contentCharset, dataBuffer;
+    nsCString contentType, contentCharset;
+    nsDependentCSubstring data;
     bool lBase64;
     rv = nsDataHandler::ParseURI(spec, contentType, &contentCharset,
-                                 lBase64, &dataBuffer);
+                                 lBase64, nullptr, &data);
     if (NS_FAILED(rv))
         return rv;
 
-    NS_UnescapeURL(dataBuffer);
-
-    if (lBase64) {
-        // Don't allow spaces in base64-encoded content. This is only
-        // relevant for escaped spaces; other spaces are stripped in
-        // NewURI.
-        dataBuffer.StripWhitespace();
+    // The data is copied only when there is something in it to change: an
+    // escape to undo, or white space in base64 (which is only an escaped
+    // space; other spaces are stripped in NewURI).
+    nsCString dataBuffer;
+    if (data.FindChar('%') != kNotFound ||
+        (lBase64 && HasWhitespace(data))) {
+        if (!dataBuffer.Assign(data, mozilla::fallible))
+            return NS_ERROR_OUT_OF_MEMORY;
+        NS_UnescapeURL(dataBuffer);
+        if (lBase64) {
+            dataBuffer.StripWhitespace();
+        }
+        data.Rebind(dataBuffer, 0);
     }
-    
+
     nsCOMPtr<nsIInputStream> bufInStream;
     nsCOMPtr<nsIOutputStream> bufOutStream;
-    
+
     // create an unbounded pipe.
     rv = NS_NewPipe(getter_AddRefs(bufInStream),
                     getter_AddRefs(bufOutStream),
@@ -58,26 +92,48 @@ nsDataChannel::OpenContentStream(bool async, nsIInputStream **result,
     if (NS_FAILED(rv))
         return rv;
 
-    uint32_t contentLen;
+    uint32_t contentLen = 0;
     if (lBase64) {
-        const uint32_t dataLen = dataBuffer.Length();
-        int32_t resultLen = 0;
-        if (dataLen >= 1 && dataBuffer[dataLen-1] == '=') {
-            if (dataLen >= 2 && dataBuffer[dataLen-2] == '=')
-                resultLen = dataLen-2;
-            else
-                resultLen = dataLen-1;
+        const uint32_t dataLen = data.Length();
+        // A multiple of four characters decodes on its own as long as no
+        // padding is inside it, so data whose only '=' are its last two
+        // characters can be decoded in pieces. Anything else goes through
+        // whole, as it always did.
+        static const uint32_t kPiece = 256 * 1024;
+        int32_t pad = data.FindChar('=');
+        bool inPieces = dataLen > kPiece &&
+                        (pad == kNotFound || uint32_t(pad) + 2 >= dataLen);
+        if (inPieces) {
+            nsAutoCString decoded;
+            for (uint32_t at = 0; at < dataLen; at += kPiece) {
+                uint32_t n = std::min(kPiece, dataLen - at);
+                rv = Base64Decode(Substring(data, at, n), decoded);
+                NS_ENSURE_SUCCESS(rv, rv);
+                uint32_t written = 0;
+                rv = bufOutStream->Write(decoded.get(), decoded.Length(), &written);
+                if (NS_FAILED(rv))
+                    return rv;
+                contentLen += written;
+            }
         } else {
-            resultLen = dataLen;
-        }
-        resultLen = ((resultLen * 3) / 4);
+            int32_t resultLen = 0;
+            if (dataLen >= 1 && data[dataLen-1] == '=') {
+                if (dataLen >= 2 && data[dataLen-2] == '=')
+                    resultLen = dataLen-2;
+                else
+                    resultLen = dataLen-1;
+            } else {
+                resultLen = dataLen;
+            }
+            resultLen = ((resultLen * 3) / 4);
 
-        nsAutoCString decodedData;
-        rv = Base64Decode(dataBuffer, decodedData);
-        NS_ENSURE_SUCCESS(rv, rv);
-        rv = bufOutStream->Write(decodedData.get(), resultLen, &contentLen);
+            nsAutoCString decodedData;
+            rv = Base64Decode(data, decodedData);
+            NS_ENSURE_SUCCESS(rv, rv);
+            rv = bufOutStream->Write(decodedData.get(), resultLen, &contentLen);
+        }
     } else {
-        rv = bufOutStream->Write(dataBuffer.get(), dataBuffer.Length(), &contentLen);
+        rv = bufOutStream->Write(data.BeginReading(), data.Length(), &contentLen);
     }
     if (NS_FAILED(rv))
         return rv;
