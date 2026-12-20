@@ -1311,11 +1311,10 @@ PluginInstanceChild::AnswerNPP_HandleEvent(const NPRemoteEvent& event,
         if (evcopy.eventType == npPalmKeyDownEvent ||
             evcopy.eventType == npPalmKeyUpEvent ||
             evcopy.eventType == npPalmKeyPressEvent) {
-            fprintf(stderr, "[jihad-npapi-child] palm key 0x%x chr=%d raw=%d mods=0x%x "
-                            "handled=%d\n",
-                    (unsigned)evcopy.eventType, (int)evcopy.data.keyEvent.chr,
-                    (int)evcopy.data.keyEvent.rawkeyCode,
-                    (unsigned)evcopy.data.keyEvent.modifiers, (int)*handled);
+            // the key's kind only: its character and code are what a person typed (a sign-in in a movie), never
+            // logged (cavekit-site-data.md R6; the T-728 review of 2026-12-19, N-2)
+            fprintf(stderr, "[jihad-npapi-child] palm key 0x%x mods=0x%x handled=%d\n",
+                    (unsigned)evcopy.eventType, (unsigned)evcopy.data.keyEvent.modifiers, (int)*handled);
         } else {
             fprintf(stderr, "[jihad-npapi-child] palm event 0x%x at %d,%d mods=0x%x "
                             "handled=%d\n",
