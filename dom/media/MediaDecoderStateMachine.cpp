@@ -6,6 +6,7 @@
 #ifdef XP_WIN
 // Include Windows headers required for enabling high precision timers.
 #include "windows.h"
+#include "JihadSeekTrace.h"
 #include "mmsystem.h"
 #endif
 
@@ -757,6 +758,7 @@ public:
     }
 
     // Reset our state machine and decoding pipeline before seeking.
+    JIHAD_SEEK("state machine: seeking, the pipeline's reset");
     if (mSeekTask->NeedToResetMDSM()) {
       if (mSeekJob.mTarget.IsVideoOnly()) {
         mMaster->Reset(TrackInfo::kVideoTrack);
@@ -764,6 +766,7 @@ public:
         mMaster->Reset();
       }
     }
+    JIHAD_SEEK("state machine: reset done");
 
     // Do the seek.
     mSeekTaskRequest.Begin(mSeekTask->Seek(mMaster->Duration())
@@ -1350,6 +1353,7 @@ void
 MediaDecoderStateMachine::
 SeekingState::SeekCompleted()
 {
+  JIHAD_SEEK("state machine: seek completed");
   int64_t seekTime = mSeekTask->GetSeekTarget().GetTime().ToMicroseconds();
   int64_t newCurrentTime = seekTime;
 
