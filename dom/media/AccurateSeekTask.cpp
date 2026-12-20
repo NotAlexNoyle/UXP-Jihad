@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "AccurateSeekTask.h"
+#include "JihadSeekTrace.h"
 #include "MediaDecoderReaderWrapper.h"
 #include "mozilla/AbstractThread.h"
 #include "mozilla/Assertions.h"
@@ -81,6 +82,8 @@ AccurateSeekTask::Seek(const media::TimeUnit& aDuration)
 {
   AssertOwnerThread();
 
+  JIHAD_SEEK("task start: target %lld us, %s, audio %d video %d", (long long)mTarget.GetTime().ToMicroseconds(),
+             mTarget.IsFast() ? "fast" : mTarget.IsVideoOnly() ? "video only" : "accurate", !mDoneAudioSeeking, !mDoneVideoSeeking);
   // Do the seek.
   mSeekRequest.Begin(mReader->Seek(mTarget, aDuration)
     ->Then(OwnerThread(), __func__, this,
@@ -232,6 +235,7 @@ AccurateSeekTask::MaybeFinishSeek()
 {
   AssertOwnerThread();
   if (mDoneAudioSeeking && mDoneVideoSeeking) {
+    JIHAD_SEEK("task resolved: both tracks at the target");
     Resolve(__func__); // Call to MDSM::SeekCompleted();
   }
 }
@@ -242,6 +246,7 @@ AccurateSeekTask::OnSeekResolved(media::TimeUnit)
   AssertOwnerThread();
 
   mSeekRequest.Complete();
+  JIHAD_SEEK("reader's seek done: video %s, audio %s", mDoneVideoSeeking ? "none" : "asked", mDoneAudioSeeking ? "none" : "asked");
   // We must decode the first samples of active streams, so we can determine
   // the new stream time. So dispatch tasks to do that.
   if (!mDoneVideoSeeking) {
@@ -292,6 +297,7 @@ AccurateSeekTask::OnAudioDecoded(MediaData* aAudioSample)
   // resolved.
 
   SAMPLE_LOG("OnAudioDecoded [%lld,%lld]", audio->mTime, audio->GetEndTime());
+  JIHAD_SEEK("audio decoded [%lld,%lld]", (long long)audio->mTime, (long long)audio->GetEndTime());
 
   // Video-only seek doesn't reset audio decoder. There might be pending audio
   // requests when AccurateSeekTask::Seek() begins. We will just store the data
@@ -331,6 +337,7 @@ AccurateSeekTask::OnNotDecoded(MediaData::Type aType,
   MOZ_ASSERT(!mSeekTaskPromise.IsEmpty(), "Seek shouldn't be finished");
 
   SAMPLE_LOG("OnNotDecoded type=%d reason=%u", aType, aError.Code());
+  JIHAD_SEEK("%s not decoded: 0x%08x", aType == MediaData::AUDIO_DATA ? "audio" : "video", (unsigned)aError.Code());
 
   // Ignore pending requests from video-only seek.
   if (aType == MediaData::AUDIO_DATA && mTarget.IsVideoOnly()) {
@@ -388,6 +395,7 @@ AccurateSeekTask::OnVideoDecoded(MediaData* aVideoSample)
   // resolved.
 
   SAMPLE_LOG("OnVideoDecoded [%lld,%lld]", video->mTime, video->GetEndTime());
+  JIHAD_SEEK("video decoded [%lld,%lld]", (long long)video->mTime, (long long)video->GetEndTime());
 
   AdjustFastSeekIfNeeded(video);
 

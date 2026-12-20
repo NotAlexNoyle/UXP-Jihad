@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "mozilla/ClearOnShutdown.h"
+#include "JihadSeekTrace.h"
 #include "mozilla/dom/HTMLMediaElement.h"
 #include "mozilla/Preferences.h"
 #include "nsContentUtils.h"
@@ -1920,6 +1921,7 @@ MediaFormatReader::OnVideoSkipFailed(MediaTrackDemuxer::SkipFailureHolder aFailu
 RefPtr<MediaDecoderReader::SeekPromise>
 MediaFormatReader::Seek(SeekTarget aTarget, int64_t aUnused)
 {
+  JIHAD_SEEK("reader seek: target %lld us", (long long)aTarget.GetTime().ToMicroseconds());
   MOZ_ASSERT(OnTaskQueue());
 
   LOG("aTarget=(%lld)", aTarget.GetTime().ToMicroseconds());
@@ -2074,6 +2076,7 @@ MediaFormatReader::OnSeekFailed(TrackType aTrack, const MediaResult& aError)
 void
 MediaFormatReader::DoVideoSeek()
 {
+  JIHAD_SEEK("video demuxer seek asked");
   MOZ_ASSERT(mPendingSeekTime.isSome());
   LOGV("Seeking video to %lld", mPendingSeekTime.ref().ToMicroseconds());
   media::TimeUnit seekTime = mPendingSeekTime.ref();
@@ -2086,6 +2089,7 @@ MediaFormatReader::DoVideoSeek()
 void
 MediaFormatReader::OnVideoSeekCompleted(media::TimeUnit aTime)
 {
+  JIHAD_SEEK("video demuxer seek done: at %lld us", (long long)aTime.ToMicroseconds());
   MOZ_ASSERT(OnTaskQueue());
   LOGV("Video seeked to %lld", aTime.ToMicroseconds());
   mVideo.mSeekRequest.Complete();
@@ -2112,6 +2116,7 @@ MediaFormatReader::OnVideoSeekCompleted(media::TimeUnit aTime)
 void
 MediaFormatReader::OnVideoSeekFailed(const MediaResult& aError)
 {
+  JIHAD_SEEK("video demuxer seek failed: 0x%08x", (unsigned)aError.Code());
   mPreviousDecodedKeyframeTime_us = sNoPreviousDecodedKeyframe;
   OnSeekFailed(TrackType::kVideoTrack, aError);
 }
@@ -2157,6 +2162,7 @@ MediaFormatReader::SetVideoDecodeThreshold()
 void
 MediaFormatReader::DoAudioSeek()
 {
+  JIHAD_SEEK("audio demuxer seek asked");
   MOZ_ASSERT(mPendingSeekTime.isSome());
   LOGV("Seeking audio to %lld", mPendingSeekTime.ref().ToMicroseconds());
   media::TimeUnit seekTime = mPendingSeekTime.ref();
@@ -2169,6 +2175,7 @@ MediaFormatReader::DoAudioSeek()
 void
 MediaFormatReader::OnAudioSeekCompleted(media::TimeUnit aTime)
 {
+  JIHAD_SEEK("audio demuxer seek done: at %lld us", (long long)aTime.ToMicroseconds());
   MOZ_ASSERT(OnTaskQueue());
   LOGV("Audio seeked to %lld", aTime.ToMicroseconds());
   mAudio.mSeekRequest.Complete();
@@ -2180,6 +2187,7 @@ MediaFormatReader::OnAudioSeekCompleted(media::TimeUnit aTime)
 void
 MediaFormatReader::OnAudioSeekFailed(const MediaResult& aError)
 {
+  JIHAD_SEEK("audio demuxer seek failed: 0x%08x", (unsigned)aError.Code());
   OnSeekFailed(TrackType::kAudioTrack, aError);
 }
 
