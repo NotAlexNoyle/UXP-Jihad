@@ -25,6 +25,8 @@
  */
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <elf.h>
 #include <link.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -117,16 +119,47 @@ JihadFlashTweaksInstall()
         fprintf(stderr, "[jihad-npapi-child] flash tweaks: off (switched off)\n");
         return;
     }
-    uintptr_t base = 0;
+    // the library named exactly libflashplayer.so (its file name, not a part of its path), with its loaded segments: every
+    // site read below must lie inside one of them before it is read (the review's C-2, 2026-12-19: a profile's own player
+    // of another build, smaller than this one, would have been read past its end)
+    struct Found { uintptr_t base; int n; struct { uintptr_t from, to; uint32_t flags; } seg[8]; } found = {0, 0, {}};
     dl_iterate_phdr([](struct dl_phdr_info* info, size_t, void* data) -> int {
-        if (info->dlpi_name && strstr(info->dlpi_name, "libflashplayer.so")) {
-            *static_cast<uintptr_t*>(data) = info->dlpi_addr;
-            return 1;
+        const char* name = info->dlpi_name;
+        const char* slash = name ? strrchr(name, '/') : nullptr;
+        if (!name || strcmp(slash ? slash + 1 : name, "libflashplayer.so")) {
+            return 0;
         }
-        return 0;
-    }, &base);
+        Found* f = static_cast<Found*>(data);
+        f->base = info->dlpi_addr;
+        for (int i = 0; i < info->dlpi_phnum && f->n < 8; i++) {
+            const ElfW(Phdr)& ph = info->dlpi_phdr[i];
+            if (ph.p_type == PT_LOAD) {
+                f->seg[f->n].from = ph.p_vaddr;
+                f->seg[f->n].to = ph.p_vaddr + ph.p_memsz;
+                f->seg[f->n].flags = ph.p_flags;
+                f->n++;
+            }
+        }
+        return 1;
+    }, &found);
+    const uintptr_t base = found.base;
     if (!base) {
         return;   // not the Flash player
+    }
+    // [off, off + len) inside one loaded segment whose flags hold `want`
+    auto inside = [&found](uintptr_t off, size_t len, uint32_t want) -> bool {
+        for (int i = 0; i < found.n; i++) {
+            if (off >= found.seg[i].from && off + len <= found.seg[i].to && (found.seg[i].flags & want) == want) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!inside(kTableRow, 16, PF_R | PF_W) || !inside(kReplaceText, sizeof kReplaceTextHead, PF_R | PF_X) ||
+        !inside(kGetTextAt, sizeof kGetText, PF_R | PF_X) ||
+        !inside(kAppendAt - sizeof kAppendHead, sizeof kAppendHead + sizeof kAppendBody, PF_R)) {
+        fprintf(stderr, "[jihad-npapi-child] flash tweaks: not this player (its segments do not hold the sites), left as it is\n");
+        return;
     }
     uint32_t* row = reinterpret_cast<uint32_t*>(base + kTableRow);
     uint8_t* body = reinterpret_cast<uint8_t*>(base + kAppendAt);
@@ -155,6 +188,9 @@ JihadFlashTweaksInstall()
         return;
     }
     memcpy(body + 2, kAppendNew, sizeof kAppendNew);
-    mprotect(reinterpret_cast<void*>(page), len, PROT_READ | PROT_EXEC);
+    if (mprotect(reinterpret_cast<void*>(page), len, PROT_READ | PROT_EXEC) != 0) {
+        // the edit stands (it is whole); only the page's protection is wider than the player had it
+        fprintf(stderr, "[jihad-npapi-child] flash tweaks: the page's protection could not be put back (errno %d)\n", errno);
+    }
     fprintf(stderr, "[jihad-npapi-child] flash tweaks: appendText counts the field instead of copying it twice\n");
 }
