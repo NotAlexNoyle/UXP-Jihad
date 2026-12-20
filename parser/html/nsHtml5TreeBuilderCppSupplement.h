@@ -1070,6 +1070,23 @@ nsHtml5TreeBuilder::accumulateCharacters(const char16_t* aBuf, int32_t aStart, i
 // be available on a 32-bit system.
 #define MAX_POWER_OF_TWO_IN_INT32 0x40000000
 
+// Jihad (T-666): the character buffer only ever grew, and was freed with the
+// parser. The text of an inline script passes through it whole when the
+// document arrives faster than the flush timer fires (a file, the cache, a
+// fast link): after EaglercraftX's 22.6 MB inline script it was 64 MB (32 M
+// char16_t), kept from the first second of the load until the parser was
+// collected, ten seconds and more after the page had loaded. An empty buffer
+// of more than this many char16_t is given back instead.
+#define JIHAD_CHAR_BUFFER_KEEP 0x10000
+
+void
+nsHtml5TreeBuilder::ReleaseLargeCharBuffer()
+{
+  if (!charBufferLen && charBuffer && charBuffer.length > JIHAD_CHAR_BUFFER_KEEP) {
+    charBuffer = nullptr;
+  }
+}
+
 bool
 nsHtml5TreeBuilder::EnsureBufferSpace(int32_t aLength)
 {
@@ -1082,6 +1099,13 @@ nsHtml5TreeBuilder::EnsureBufferSpace(int32_t aLength)
   }
   if (worstCase.value() > MAX_POWER_OF_TWO_IN_INT32) {
     return false;
+  }
+  // Jihad (T-666): an empty buffer far larger than what is asked for is
+  // given back, and the branch below makes one of the size asked for.
+  if (!charBufferLen && charBuffer &&
+      charBuffer.length > JIHAD_CHAR_BUFFER_KEEP &&
+      worstCase.value() < charBuffer.length / 4) {
+    charBuffer = nullptr;
   }
   if (!charBuffer) {
     if (worstCase.value() < MAX_POWER_OF_TWO_IN_INT32) {

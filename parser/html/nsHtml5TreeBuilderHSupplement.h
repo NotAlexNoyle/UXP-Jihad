@@ -140,6 +140,13 @@
      */
     bool EnsureBufferSpace(int32_t aLength);
 
+    /**
+     * Jihad (T-666): gives the character buffer back when it is empty and
+     * large. Only for a caller whose every tokenizeBuffer() comes straight
+     * after an EnsureBufferSpace() (the stream parser), which makes a new one.
+     */
+    void ReleaseLargeCharBuffer();
+
     void EnableViewSource(nsHtml5Highlighter* aHighlighter);
 
     void errStrayStartTag(nsIAtom* aName);

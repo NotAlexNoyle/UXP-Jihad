@@ -1319,6 +1319,9 @@ nsHtml5StreamParser::FlushTreeOpsAndDisarmTimer()
     mTokenizer->FlushViewSource();
   }
   mTreeBuilder->Flush();
+  // Jihad (T-666): ParseAvailableData() calls EnsureBufferSpace() before each
+  // tokenizeBuffer(), so the buffer can go here.
+  mTreeBuilder->ReleaseLargeCharBuffer();
   if (NS_FAILED(NS_DispatchToMainThread(mExecutorFlusher))) {
     NS_WARNING("failed to dispatch executor flush event");
   }
@@ -1703,6 +1706,7 @@ nsHtml5StreamParser::TimerFlush()
         NS_WARNING("failed to dispatch executor flush event");
       }
     }
+    mTreeBuilder->ReleaseLargeCharBuffer(); // Jihad (T-666), as in FlushTreeOpsAndDisarmTimer()
   }
 }
 
