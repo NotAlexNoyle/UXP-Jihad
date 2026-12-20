@@ -2079,7 +2079,16 @@ MediaFormatReader::DoVideoSeek()
   JIHAD_SEEK("video demuxer seek asked");
   MOZ_ASSERT(mPendingSeekTime.isSome());
   LOGV("Seeking video to %lld", mPendingSeekTime.ref().ToMicroseconds());
+  // Jihad (T-695): a key picture up to 50 ms past the target starts the seek, rather than the one before it and every
+  // picture between decoded. A clip whose sound starts before zero (AAC's priming: 23 ms) has a negative start time, so
+  // a seek onto a key picture asked for 23 ms before it and decoded the whole group before (60 pictures, 700 ms on the
+  // device's decoder, against 90 ms without sound: docs/rounds/t695-2026-12-19, r6's trace). The first picture shown is
+  // then at most 50 ms past the target; the sound still starts at it.
+  static const media::TimeUnit kJihadSeekFuzz = media::TimeUnit::FromMicroseconds(50000);
   media::TimeUnit seekTime = mPendingSeekTime.ref();
+  if (!mOriginalSeekTarget.IsVideoOnly()) {
+    seekTime = seekTime + kJihadSeekFuzz;
+  }
   mVideo.mSeekRequest.Begin(mVideo.mTrackDemuxer->Seek(seekTime)
                           ->Then(OwnerThread(), __func__, this,
                                  &MediaFormatReader::OnVideoSeekCompleted,
