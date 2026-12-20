@@ -580,7 +580,7 @@ class JSRope : public JSString
         return d.s.u3.right;
     }
 
-    void traceChildren(JSTracer* trc);
+    void traceChildren(JSTracer* trc); /* Jihad (T-666), vm/String.cpp's end; on this line so that no line of this header moves: */ static const size_t JihadAppendShortRight = 64; static const size_t JihadAppendMinLeft = 256; template <js::AllowGC allowGC> static JSString* jihadConcat(js::ExclusiveContext* cx, typename js::MaybeRooted<JSString*, allowGC>::HandleType left, typename js::MaybeRooted<JSString*, allowGC>::HandleType right, size_t wholeLength); static bool jihadAppendEnabled(); static bool jihadAppendInJit();
 
     static size_t offsetOfLeft() {
         return offsetof(JSRope, d.s.u2.left);

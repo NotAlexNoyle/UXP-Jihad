@@ -244,7 +244,7 @@ AllocChars(JSString* str, size_t length, CharT** chars, size_t* capacity)
      * JSObject::ensureDenseArrayElements.
      */
     static const size_t DOUBLING_MAX = 1024 * 1024;
-    numChars = numChars > DOUBLING_MAX ? numChars + (numChars / 8) : RoundUpPow2(numChars);
+    numChars = numChars > (JSRope::jihadAppendEnabled() ? 16 * DOUBLING_MAX : DOUBLING_MAX) ? numChars + (numChars / 8) : RoundUpPow2(numChars); // Jihad (T-666): twice the size up to 16 M characters, see JSRope::jihadConcat
 
     /* Like length, capacity does not include the null char, so take it out. */
     *capacity = numChars - 1;
@@ -656,7 +656,7 @@ js::ConcatStrings(ExclusiveContext* cx,
         return str;
     }
 
-    return JSRope::new_<allowGC>(cx, left, right, wholeLength);
+    return JSRope::jihadConcat<allowGC>(cx, left, right, wholeLength);
 }
 
 template JSString*
@@ -1470,3 +1470,159 @@ JSFlatString::dumpRepresentation(FILE* fp, int indent) const
     dumpRepresentationChars(fp, indent);
 }
 #endif
+
+/*
+ * Jihad (T-666): a string grown by short pieces is kept in one buffer.
+ *
+ *   var result = "";
+ *   for (var i = 0; i < data.length; i++)
+ *       result += String.fromCharCode(data[i]);
+ *
+ * (TeaVM's $rt_ustr, and any page that builds text a character at a time) made
+ * one rope node per piece, and every node stayed live until the first use of
+ * the string flattened the chain: 16 bytes of GC heap a character on a 32-bit
+ * device and 24 on a 64-bit one, 196 MB for the 12.27 MB data: address
+ * EaglercraftX hands to fetch(), which the device's memory guard stopped.
+ *
+ * js::ConcatStrings comes here where it made its rope, and:
+ *
+ *  - a rope of JihadAppendMinLeft characters or more that is given a linear
+ *    piece of at most JihadAppendShortRight is flattened first, which makes it
+ *    an extensible string whose buffer has room to grow (AllocChars);
+ *
+ *  - an extensible left operand with room for the right one takes it in its
+ *    own buffer: a new extensible string owns the buffer and the left operand
+ *    becomes a dependent string of it, its characters where they were. This is
+ *    what flattening a rope does to its extensible leftmost leaf
+ *    (JSRope::flattenInternal), done at the append instead of later;
+ *
+ *  - an extensible left operand without room makes the rope it always did,
+ *    and the next short append, finding a rope, flattens it into a larger
+ *    buffer. So the buffer grows as a flattened rope's does, and a string
+ *    that is appended to once, however often, is never copied here. For
+ *    that growth AllocChars doubles up to 16 M characters where it doubled
+ *    up to 1 M (an eighth more past that, as before): in steps of an eighth
+ *    a 12 M character string was copied 21 times on its way up, and each
+ *    buffer left behind waits for a collection.
+ *
+ * Everything else is the rope it was. Each append still allocates a string
+ * cell, but the cells of the values the script has dropped are garbage at
+ * once, where a rope's nodes all stayed reachable from the newest one.
+ *
+ * The JIT's concat stub (JitCompartment::generateStringConcatStub) does the
+ * in-place append itself when both strings have the same character width, and
+ * sends the other cases above to the VM (JihadConcatStubAppendCheck, at the
+ * end of jit/CodeGenerator.cpp). In the environment, JIHAD_JS_APPEND=off turns
+ * all of this off, and JIHAD_JS_APPEND=vm keeps it but leaves every such
+ * append to the VM.
+ */
+bool
+JSRope::jihadAppendEnabled()
+{
+    static const bool enabled = [] {
+        const char* v = getenv("JIHAD_JS_APPEND");
+        return !(v && !strcmp(v, "off"));
+    }();
+    return enabled;
+}
+
+// JIHAD_JS_APPEND=vm: the JIT's concat stub hands every such append to the VM
+// instead of doing the in-place one itself (the same strings, more slowly).
+bool
+JSRope::jihadAppendInJit()
+{
+    static const bool inJit = [] {
+        const char* v = getenv("JIHAD_JS_APPEND");
+        return !(v && !strcmp(v, "vm"));
+    }();
+    return inJit && jihadAppendEnabled();
+}
+
+template <js::AllowGC allowGC>
+JSString*
+JSRope::jihadConcat(ExclusiveContext* cx,
+                    typename MaybeRooted<JSString*, allowGC>::HandleType left,
+                    typename MaybeRooted<JSString*, allowGC>::HandleType right,
+                    size_t wholeLength)
+{
+    do {
+        if (!cx->isJSContext() || !jihadAppendEnabled() || !right->isLinear())
+            break;
+
+        size_t leftLen = left->length();
+        size_t rightLen = right->length();
+        bool shortRight = rightLen <= JihadAppendShortRight;
+
+        if (left->isRope()) {
+            if (!shortRight || leftLen < JihadAppendMinLeft)
+                break;
+            if (!EnsureLinear<allowGC>(cx, left))
+                return nullptr;
+        }
+        if (!left->isExtensible())
+            break;
+
+        // A Latin1 buffer cannot take a two-byte piece: a rope, which the next
+        // short append flattens into a two-byte buffer.
+        bool twoByte = left->hasTwoByteChars();
+        if (!twoByte && right->hasTwoByteChars())
+            break;
+
+        // Without room it is a rope, as it was: the next short append finds
+        // that rope and flattens it into a larger buffer (AllocChars), so a
+        // left operand that is appended to once is never copied here.
+        size_t capacity = left->asExtensible().capacity();
+        if (capacity < wholeLength)
+            break;
+
+        JSString* str = js::Allocate<JSString, allowGC>(cx);
+        if (!str)
+            return nullptr;
+
+        AutoCheckCannotGC nogc;
+        if (!left->isExtensible() || left->asExtensible().capacity() != capacity ||
+            left->length() != leftLen || !right->isLinear())
+        {
+            // Not reachable (a collection does not change a string's kind);
+            // the cell must be made a valid string all the same.
+            static_cast<JSRope*>(str)->init(cx, left, right, wholeLength);
+            return str;
+        }
+
+        JSExtensibleString& ext = left->asExtensible();
+        if (twoByte) {
+            char16_t* chars = const_cast<char16_t*>(ext.nonInlineChars<char16_t>(nogc));
+            CopyChars(chars + leftLen, right->asLinear());
+            chars[wholeLength] = 0;
+            str->setNonInlineChars<char16_t>(chars);
+            str->d.u1.flags = EXTENSIBLE_FLAGS;
+        } else {
+            Latin1Char* chars = const_cast<Latin1Char*>(ext.nonInlineChars<Latin1Char>(nogc));
+            CopyChars(chars + leftLen, right->asLinear());
+            chars[wholeLength] = 0;
+            str->setNonInlineChars<Latin1Char>(chars);
+            str->d.u1.flags = EXTENSIBLE_FLAGS | LATIN1_CHARS_BIT;
+        }
+        str->d.u1.length = wholeLength;
+        str->d.s.u3.capacity = capacity;
+
+        // The left operand held no GC pointer, so there is nothing to barrier
+        // before the write; the new string was allocated after any incremental
+        // collection's snapshot.
+        JS_STATIC_ASSERT(!(EXTENSIBLE_FLAGS & DEPENDENT_FLAGS));
+        ext.d.u1.flags ^= (EXTENSIBLE_FLAGS | DEPENDENT_FLAGS);
+        ext.d.s.u3.base = (JSLinearString*)str;
+        StringWriteBarrierPost(cx, (JSString**)&ext.d.s.u3.base);
+        return str;
+    } while (false);
+
+    return JSRope::new_<allowGC>(cx, left, right, wholeLength);
+}
+
+template JSString*
+JSRope::jihadConcat<CanGC>(ExclusiveContext* cx, HandleString left, HandleString right,
+                           size_t wholeLength);
+
+template JSString*
+JSRope::jihadConcat<NoGC>(ExclusiveContext* cx, JSString* const& left, JSString* const& right,
+                          size_t wholeLength);

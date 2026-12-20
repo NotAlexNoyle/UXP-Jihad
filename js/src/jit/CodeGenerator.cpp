@@ -7505,7 +7505,7 @@ JitCompartment::generateStringConcatStub(JSContext* cx)
     // Ensure result length <= JSString::MAX_LENGTH.
     masm.branch32(Assembler::Above, temp2, Imm32(JSString::MAX_LENGTH), &failure);
 
-    // Allocate a new rope.
+    void JihadConcatStubAppend(MacroAssembler&, Register, Register, Register, Register, Register, Register, Label*); JihadConcatStubAppend(masm, lhs, rhs, output, temp1, temp2, temp3, &failure); // Jihad (T-666), at this file's end. Then allocate a new rope.
     masm.newGCString(output, temp3, &failure);
 
     // Store rope length and flags. temp1 still holds the result of AND'ing the
@@ -12231,6 +12231,113 @@ CodeGenerator::visitNaNToZero(LNaNToZero* lir)
         masm.branchDouble(Assembler::DoubleEqualOrUnordered, input, scratch, ool->entry());
     }
     masm.bind(ool->rejoin());
+}
+
+// Jihad (T-666): the string concat stub's rope case (generateStringConcatStub)
+// for a string grown by short pieces, which JSRope::jihadConcat (vm/String.cpp)
+// keeps in one buffer instead of one rope node per piece.
+//
+// On entry temp1 holds the two strings' flags AND'ed and temp2 the result's
+// length, as the stub's rope case has them; both are kept, with lhs and rhs,
+// on the way that falls through to that rope case.
+//
+//  - An extensible lhs with room for a linear rhs of the same character width
+//    takes it here: the new string owns the buffer and lhs becomes a dependent
+//    string of it (what jihadConcat does, and JSRope::flattenInternal does to
+//    an extensible leftmost leaf). lhs held no GC pointer before, so nothing
+//    is barriered; strings are tenured, so there is no post barrier.
+//  - Any other extensible lhs, and a rope of JihadAppendMinLeft characters or
+//    more that is given a piece of at most JihadAppendShortRight, go to the VM
+//    through |failure|.
+static void
+JihadConcatStubAppendInPlace(MacroAssembler& masm, Register lhs, Register rhs, Register output,
+                             Register temp1, Register temp2, Register temp3, Label* failure,
+                             bool isTwoByte)
+{
+    uint32_t latin1 = isTwoByte ? 0 : JSString::LATIN1_CHARS_BIT;
+    size_t width = isTwoByte ? sizeof(char16_t) : sizeof(char);
+
+    // Nothing is written before the cell is there.
+    masm.newGCString(output, temp3, failure);
+    masm.store32(Imm32(JSString::EXTENSIBLE_FLAGS | latin1),
+                 Address(output, JSString::offsetOfFlags()));
+    masm.store32(temp2, Address(output, JSString::offsetOfLength()));
+
+    // The capacity (where a rope has its right child) and the characters.
+    masm.loadPtr(Address(lhs, JSRope::offsetOfRight()), temp3);
+    masm.storePtr(temp3, Address(output, JSRope::offsetOfRight()));
+    masm.loadPtr(Address(lhs, JSString::offsetOfNonInlineChars()), temp3);
+    masm.storePtr(temp3, Address(output, JSString::offsetOfNonInlineChars()));
+
+    // temp3 = the end of lhs's characters.
+    masm.load32(Address(lhs, JSString::offsetOfLength()), temp1);
+    if (isTwoByte)
+        masm.lshiftPtr(Imm32(1), temp1);
+    masm.addPtr(temp1, temp3);
+
+    // Copy rhs there (rhs is not empty: the stub returned lhs for that), and
+    // terminate. This clobbers the rhs register.
+    masm.loadStringLength(rhs, temp1);
+    masm.loadStringChars(rhs, temp2);
+    CopyStringChars(masm, temp3, temp2, temp1, rhs, width, width);
+    if (isTwoByte)
+        masm.store16(Imm32(0), Address(temp3, 0));
+    else
+        masm.store8(Imm32(0), Address(temp3, 0));
+
+    // lhs: a dependent string of the new one, its characters where they were.
+    masm.store32(Imm32(JSString::DEPENDENT_FLAGS | latin1),
+                 Address(lhs, JSString::offsetOfFlags()));
+    masm.storePtr(output, Address(lhs, JSDependentString::offsetOfBase()));
+    masm.ret();
+}
+
+void
+JihadConcatStubAppend(MacroAssembler& masm, Register lhs, Register rhs, Register output,
+                      Register temp1, Register temp2, Register temp3, Label* failure)
+{
+    if (!JSRope::jihadAppendEnabled())
+        return;
+
+    // An extensible string's capacity, a rope's right child and a dependent
+    // string's base are one field (JSString::Data's u3).
+    MOZ_ASSERT(JSRope::offsetOfRight() == JSDependentString::offsetOfBase());
+
+    Label notExtensible, ropeAsBefore;
+    masm.load32(Address(lhs, JSString::offsetOfFlags()), temp3);
+    masm.and32(Imm32(JSString::TYPE_FLAGS_MASK), temp3);
+    masm.branch32(Assembler::NotEqual, temp3, Imm32(JSString::EXTENSIBLE_FLAGS), &notExtensible);
+    {
+        if (!JSRope::jihadAppendInJit()) {
+            masm.jump(failure);
+        } else {
+            // Room for the whole (temp2 is zero-extended by the add that made it)?
+            masm.branchPtr(Assembler::Below, Address(lhs, JSRope::offsetOfRight()), temp2, failure);
+            masm.branchIfRope(rhs, failure);
+
+            // Both Latin1 (the AND'ed flags have the bit) or both two-byte;
+            // a mixed pair is the VM's.
+            Label bothLatin1;
+            masm.branchTest32(Assembler::NonZero, temp1, Imm32(JSString::LATIN1_CHARS_BIT),
+                              &bothLatin1);
+            masm.branchLatin1String(lhs, failure);
+            masm.branchLatin1String(rhs, failure);
+            JihadConcatStubAppendInPlace(masm, lhs, rhs, output, temp1, temp2, temp3, failure,
+                                         true);
+            masm.bind(&bothLatin1);
+            JihadConcatStubAppendInPlace(masm, lhs, rhs, output, temp1, temp2, temp3, failure,
+                                         false);
+        }
+    }
+    masm.bind(&notExtensible);
+
+    static_assert(JSString::ROPE_FLAGS == 0, "Rope flags must be 0");
+    masm.branchTest32(Assembler::NonZero, temp3, temp3, &ropeAsBefore);
+    masm.branch32(Assembler::Above, Address(rhs, JSString::offsetOfLength()),
+                  Imm32(int32_t(JSRope::JihadAppendShortRight)), &ropeAsBefore);
+    masm.branch32(Assembler::AboveOrEqual, Address(lhs, JSString::offsetOfLength()),
+                  Imm32(int32_t(JSRope::JihadAppendMinLeft)), failure);
+    masm.bind(&ropeAsBefore);
 }
 
 } // namespace jit
