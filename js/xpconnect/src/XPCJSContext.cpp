@@ -1266,11 +1266,36 @@ jihad_js_stop_scripts()
         JS_RequestInterruptCallback(cx);
 }
 
+// Jihad (T-666, cavekit-eaglercraft.md R2): the memory guard's softer step, before it stops a script. A content script
+// in one long task can fill the daemon with garbage faster than the collector's triggers come round (EaglercraftX
+// 1.8.8's start: 266 MB to 489 MB in 40 s, then stopped). jihad_js_request_gc() may be called from any thread: the
+// next interrupt callback runs a full collection in place, at the same kind of point where the engine runs a
+// collection it asked for itself (gcIfRequested, just before the callback). What is live stays; what is garbage goes.
+static mozilla::Atomic<bool> sJihadGcRequested(false);
+
+extern "C" MOZ_EXPORT void
+jihad_js_request_gc()
+{
+    sJihadGcRequested = true;
+    JSContext* cx = sJihadMainCx;
+    if (cx)
+        JS_RequestInterruptCallback(cx);
+}
+
 // static
 bool
 XPCJSContext::InterruptCallback(JSContext* cx)
 {
     XPCJSContext* self = XPCJSContext::Get();
+
+    // Jihad: a full collection the embedder's memory guard asked for (jihad_js_request_gc, above)
+    if (sJihadGcRequested.compareExchange(true, false)) {
+        const int64_t t0 = JihadNowMs();
+        JS::PrepareForFullGC(cx);
+        JS::GCForReason(cx, GC_NORMAL, JS::gcreason::MEM_PRESSURE);
+        fprintf(stderr, "[jihad-bs] memory guard: a full collection in the running script took %lld ms\n",
+                (long long)(JihadNowMs() - t0));
+    }
 
     // Only a script that has run for 2 s or more in this task: the guard is after a long task, and a script that has
     // just begun inside the window (the window was opened while nothing ran) is not the one that took the memory
