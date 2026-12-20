@@ -116,7 +116,7 @@ ParseURLFromDocument(nsIDocument* aDocument, const nsAString& aInput,
 }
 void
 GetRequestURLFromDocument(nsIDocument* aDocument, const nsAString& aInput,
-                          nsAString& aRequestURL, nsACString& aURLfragment,
+                          nsACString& aRequestURL, nsACString& aURLfragment,
                           ErrorResult& aRv)
 {
   nsCOMPtr<nsIURI> resolvedURI = ParseURLFromDocument(aDocument, aInput, aRv);
@@ -139,12 +139,12 @@ GetRequestURLFromDocument(nsIDocument* aDocument, const nsAString& aInput,
   if (NS_WARN_IF(aRv.Failed())) {
     return;
   }
-  nsAutoCString spec;
-  aRv = resolvedURIClone->GetSpec(spec);
+  // Jihad (T-666): the spec is the request's URL as it is. It went through
+  // UTF-16 and back: 24 MB and 12 MB more for a 12 MB data: address.
+  aRv = resolvedURIClone->GetSpec(aRequestURL);
   if (NS_WARN_IF(aRv.Failed())) {
     return;
   }
-  CopyUTF8toUTF16(spec, aRequestURL);
 
   // Get the fragment from nsIURI.
   aRv = resolvedURI->GetRef(aURLfragment);
@@ -164,7 +164,7 @@ ParseURLFromChrome(const nsAString& aInput, ErrorResult& aRv)
   return uri.forget();
 }
 void
-GetRequestURLFromChrome(const nsAString& aInput, nsAString& aRequestURL,
+GetRequestURLFromChrome(const nsAString& aInput, nsACString& aRequestURL,
                         nsACString& aURLfragment, ErrorResult& aRv)
 {
   nsCOMPtr<nsIURI> uri = ParseURLFromChrome(aInput, aRv);
@@ -187,12 +187,12 @@ GetRequestURLFromChrome(const nsAString& aInput, nsAString& aRequestURL,
   if (NS_WARN_IF(aRv.Failed())) {
     return;
   }
-  nsAutoCString spec;
-  aRv = uriClone->GetSpec(spec);
+  // Jihad (T-666): the spec is the request's URL as it is. It went through
+  // UTF-16 and back: 24 MB and 12 MB more for a 12 MB data: address.
+  aRv = uriClone->GetSpec(aRequestURL);
   if (NS_WARN_IF(aRv.Failed())) {
     return;
   }
-  CopyUTF8toUTF16(spec, aRequestURL);
 
   // Get the fragment from nsIURI.
   aRv = uri->GetRef(aURLfragment);
@@ -217,7 +217,7 @@ ParseURLFromWorker(const GlobalObject& aGlobal, const nsAString& aInput,
 }
 void
 GetRequestURLFromWorker(const GlobalObject& aGlobal, const nsAString& aInput,
-                        nsAString& aRequestURL, nsACString& aURLfragment,
+                        nsACString& aRequestURL, nsACString& aURLfragment,
                         ErrorResult& aRv)
 {
   RefPtr<URL> url = ParseURLFromWorker(aGlobal, aInput, aRv);
@@ -256,10 +256,12 @@ GetRequestURLFromWorker(const GlobalObject& aGlobal, const nsAString& aInput,
   if (NS_WARN_IF(aRv.Failed())) {
     return;
   }
-  url->Stringify(aRequestURL, aRv);
+  nsAutoString requestURL;
+  url->Stringify(requestURL, aRv);
   if (NS_WARN_IF(aRv.Failed())) {
     return;
   }
+  CopyUTF16toUTF8(requestURL, aRequestURL);
 }
 
 class ReferrerSameOriginChecker final : public WorkerMainThreadRunnable
@@ -328,7 +330,7 @@ Request::Constructor(const GlobalObject& aGlobal,
     // We need to get url before we create a InternalRequest.
     nsAutoString input;
     input.Assign(aInput.GetAsUSVString());
-    nsAutoString requestURL;
+    nsCString requestURL;
     nsCString fragment;
     if (NS_IsMainThread()) {
       nsCOMPtr<nsPIDOMWindowInner> inner(do_QueryInterface(global));
@@ -345,7 +347,7 @@ Request::Constructor(const GlobalObject& aGlobal,
     if (NS_WARN_IF(aRv.Failed())) {
       return nullptr;
     }
-    request = new InternalRequest(NS_ConvertUTF16toUTF8(requestURL), fragment);
+    request = new InternalRequest(requestURL, fragment);
   }
   request = request->GetRequestConstructorCopy(global, aRv);
   if (NS_WARN_IF(aRv.Failed())) {
