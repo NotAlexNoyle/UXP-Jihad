@@ -1528,12 +1528,21 @@ JSRope::jihadAppendEnabled()
 
 // JIHAD_JS_APPEND=vm: the JIT's concat stub hands every such append to the VM
 // instead of doing the in-place one itself (the same strings, more slowly).
+// On 32-bit ARM that is the default, and JIHAD_JS_APPEND=jit asks for the
+// stub's own in-place case: on the TouchPad (T-666 round e7, 2026-12-20) the
+// single-file EaglercraftX page never reached its launch panel with the stub's
+// case on, and reached it at 181 s with it off; the stub's ARM fault is not
+// found yet.
 bool
 JSRope::jihadAppendInJit()
 {
     static const bool inJit = [] {
         const char* v = getenv("JIHAD_JS_APPEND");
+#if defined(JS_CODEGEN_ARM)
+        return v && !strcmp(v, "jit");
+#else
         return !(v && !strcmp(v, "vm"));
+#endif
     }();
     return inJit && jihadAppendEnabled();
 }
