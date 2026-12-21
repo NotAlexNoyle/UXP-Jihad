@@ -861,7 +861,15 @@ GetGlobalExport(JSContext* cx, const GlobalDescVector& globals, uint32_t globalI
     Val val;
     switch (global.kind()) {
       case GlobalKind::Import:   val = globalImports[globalIndex]; break;
-      case GlobalKind::Variable: MOZ_CRASH("mutable variables can't be exported");
+      case GlobalKind::Variable: {
+        // An immutable global whose initializer reads an imported global is a
+        // Variable too (its value is known only here); a mutable one is
+        // refused when its export is decoded.
+        MOZ_RELEASE_ASSERT(!global.isMutable());
+        const InitExpr& init = global.initExpr();
+        val = init.isVal() ? init.val() : globalImports[init.globalIndex()];
+        break;
+      }
       case GlobalKind::Constant: val = global.constantValue(); break;
     }
 
