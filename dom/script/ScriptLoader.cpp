@@ -40,6 +40,7 @@
 #include "nsAutoPtr.h"
 #include "nsIXPConnect.h"
 #include "nsError.h"
+#include "nsTextFragment.h"
 #include "nsThreadUtils.h"
 #include "nsDocShellCID.h"
 #include "nsIContentSecurityPolicy.h"
@@ -2287,6 +2288,17 @@ ScriptLoader::ProcessRequest(ScriptLoadRequest* aRequest)
   free(aRequest->mScriptTextBuf);
   aRequest->mScriptTextBuf = nullptr;
   aRequest->mScriptTextLength = 0;
+
+  // An inline script that has run leaves its text in the document, where it is
+  // seldom read again: large text is held compressed until it is.
+  if (aRequest->mIsInline) {
+    for (nsIContent* child = scriptElem->GetFirstChild(); child;
+         child = child->GetNextSibling()) {
+      if (child->IsNodeOfType(nsINode::eTEXT)) {
+        child->GetText()->Pack();
+      }
+    }
+  }
 
   return rv;
 }

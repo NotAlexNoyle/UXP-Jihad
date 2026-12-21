@@ -1837,6 +1837,10 @@ SourceCompressionTask::complete()
         MOZ_ASSERT(resultString);
         ss->setCompressedSource(mozilla::Move(*resultString), ss->length());
     } else {
+        // Jihad: no room to compress a very large source is no reason to refuse
+        // the script: its source stays as it is.
+        if (result == OOM && ss->length() >= size_t(HUGE_SOURCE))
+            result = Aborted;
         if (result == OOM)
             ReportOutOfMemory(cx);
     }

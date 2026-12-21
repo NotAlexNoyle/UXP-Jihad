@@ -10600,10 +10600,15 @@ JSAtom * Parser<ParseHandler>::stopStringCompression() {
 
     // Large strings are fast to parse but slow to compress. Stop compression on
     // them, so we don't wait for a long time for compression to finish at the
-    // end of compilation.
+    // end of compilation. Except in a script so large that its source, two
+    // bytes a character and kept for as long as the page, costs more than the
+    // wait: EaglercraftX's 12 MB of assets in one literal held 23 MB.
     const size_t HUGE_STRING = 50000;
-    if (sct && sct->active() && atom->length() >= HUGE_STRING)
+    if (sct && sct->active() && atom->length() >= HUGE_STRING &&
+        ss->length() < size_t(SourceCompressionTask::HUGE_SOURCE))
+    {
         sct->abort();
+    }
     return atom;
 }
 

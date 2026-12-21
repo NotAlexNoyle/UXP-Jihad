@@ -21,7 +21,7 @@
 
 class nsString;
 
-#define NS_MAX_TEXT_FRAGMENT_LENGTH (static_cast<uint32_t>(0x1FFFFFFF))
+#define NS_MAX_TEXT_FRAGMENT_LENGTH (static_cast<uint32_t>(0x0FFFFFFF))
 
 // XXX should this normalize the code to keep a \u0000 at the end?
 
@@ -83,6 +83,7 @@ public:
   const char16_t *Get2b() const
   {
     NS_ASSERTION(Is2b(), "not 2b text"); 
+    EnsureUnpacked();
     return m2b;
   }
 
@@ -92,6 +93,7 @@ public:
   const char *Get1b() const
   {
     NS_ASSERTION(!Is2b(), "not 1b text"); 
+    EnsureUnpacked();
     return (const char *)m1b;
   }
 
@@ -106,7 +108,7 @@ public:
 
   bool CanGrowBy(size_t n) const
   {
-    return n < (1 << 29) && mState.mLength + n < (1 << 29);
+    return n < (1 << 28) && mState.mLength + n < (1 << 28);
   }
 
   /**
@@ -139,6 +141,9 @@ public:
   [[nodiscard]]
   bool AppendTo(nsAString& aString,
                 const mozilla::fallible_t& aFallible) const {
+    if (MOZ_UNLIKELY(mState.mIsPacked) && !Unpack(aFallible)) {
+      return false;
+    }
     if (mState.mIs2b) {
       bool ok = aString.Append(m2b, mState.mLength, aFallible);
       if (!ok) {
@@ -174,6 +179,9 @@ public:
   bool AppendTo(nsAString& aString, int32_t aOffset, int32_t aLength,
                 const mozilla::fallible_t& aFallible) const
   {
+    if (MOZ_UNLIKELY(mState.mIsPacked) && !Unpack(aFallible)) {
+      return false;
+    }
     if (mState.mIs2b) {
       bool ok = aString.Append(m2b + aOffset, aLength, aFallible);
       if (!ok) {
@@ -202,11 +210,12 @@ public:
   char16_t CharAt(int32_t aIndex) const
   {
     NS_ASSERTION(uint32_t(aIndex) < mState.mLength, "bad index");
+    EnsureUnpacked();
     return mState.mIs2b ? m2b[aIndex] : static_cast<unsigned char>(m1b[aIndex]);
   }
 
   // Packed 32-bit data structure:
-  // [InHeap(1)][Is2b(1)][IsBidi(1)][Data(29)]
+  // [InHeap(1)][Is2b(1)][IsBidi(1)][IsPacked(1)][Data(28)]
   struct FragmentBits {
     // uint32_t to ensure that the values are unsigned, because we
     // want 0/1, not 0/-1!
@@ -216,15 +225,36 @@ public:
     uint32_t mInHeap : 1;
     uint32_t mIs2b : 1;
     uint32_t mIsBidi : 1;
+    // The characters are held compressed (Pack). mIs2b and mLength still
+    // describe the text itself.
+    uint32_t mIsPacked : 1;
     // Note: If you change the number of bits of mLength, you also need to
     // change NS_MAX_TEXT_FRAGMENT_LENGTH (see top of file).
-    uint32_t mLength : 29;
+    uint32_t mLength : 28;
   };
 
   size_t SizeOfExcludingThis(mozilla::MallocSizeOf aMallocSizeOf) const;
 
+  /**
+   * Hold the characters compressed until something reads them. For text that is
+   * large and seldom read again: an inline script's, once it has run. Does
+   * nothing for text under a megabyte, or text that would not shrink by a
+   * quarter. Nobody may be holding a pointer from Get1b or Get2b. Main thread
+   * only, as is every read of a fragment that may be packed.
+   */
+  void Pack() const;
+
 private:
   void ReleaseText();
+
+  void EnsureUnpacked() const
+  {
+    if (MOZ_UNLIKELY(mState.mIsPacked)) {
+      Unpack();
+    }
+  }
+  void Unpack() const;
+  [[nodiscard]] bool Unpack(const mozilla::fallible_t& aFallible) const;
 
   /**
    * Scan the contents of the fragment and turn on mState.mIsBidi if it
@@ -232,14 +262,15 @@ private:
    */
   void UpdateBidiFlag(const char16_t* aBuffer, uint32_t aLength);
  
+  // Mutable for Pack and Unpack, which change how the text is held and not the text.
   union {
-    char16_t *m2b;
-    const char *m1b; // This is const since it can point to shared data
+    mutable char16_t *m2b;
+    mutable const char *m1b; // This is const since it can point to shared data
   };
 
   union {
-    uint32_t mAllBits;
-    FragmentBits mState;
+    mutable uint32_t mAllBits;
+    mutable FragmentBits mState;
   };
 };
 

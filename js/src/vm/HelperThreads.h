@@ -635,6 +635,10 @@ struct SourceCompressionTask
     friend class ScriptSource;
     friend struct HelperThread;
 
+    // Jihad: a source of this many characters is compressed whatever literals
+    // it holds, and left as it is when there is no memory to compress it.
+    static const size_t HUGE_SOURCE = 2 * 1024 * 1024;
+
     // Thread performing the compression.
     HelperThread* helperThread;
 

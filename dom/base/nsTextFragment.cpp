@@ -17,8 +17,10 @@
 #include "nsUnicharUtils.h"
 #include "nsUTF8Utils.h"
 #include "mozilla/CheckedInt.h"
+#include "mozilla/Compression.h"
 #include "mozilla/MemoryReporting.h"
 #include "mozilla/SSE.h"
+#include "MainThreadUtils.h"
 #include "nsTextFragmentImpl.h"
 #include <algorithm>
 
@@ -31,6 +33,7 @@ static char* sTabSharedString[TEXTFRAG_MAX_NEWLINES + 1];
 static char sSingleCharSharedString[256];
 
 using mozilla::CheckedUint32;
+using mozilla::Compression::LZ4;
 
 // static
 nsresult
@@ -95,9 +98,76 @@ nsTextFragment::ReleaseText()
   mAllBits = 0;
 }
 
+// A packed fragment's block: the compressed size, then the compressed bytes.
+static const size_t kPackHeader = sizeof(uint32_t);
+static const size_t kPackMinimumBytes = 1024 * 1024;
+
+void
+nsTextFragment::Pack() const
+{
+  MOZ_ASSERT(NS_IsMainThread());
+  if (!mState.mInHeap || mState.mIsPacked) {
+    return;
+  }
+  const size_t bytes =
+    size_t(mState.mLength) * (mState.mIs2b ? sizeof(char16_t) : sizeof(char));
+  if (bytes < kPackMinimumBytes) {
+    return;
+  }
+  const size_t room = bytes / 4 * 3;
+  char* block = static_cast<char*>(malloc(kPackHeader + room));
+  if (!block) {
+    return;
+  }
+  const uint32_t packed =
+    LZ4::compressLimitedOutput(m1b, bytes, block + kPackHeader, room);
+  if (!packed) {
+    free(block);
+    return;
+  }
+  memcpy(block, &packed, kPackHeader);
+  char* fitted = static_cast<char*>(realloc(block, kPackHeader + packed));
+  free(m2b); // m1b == m2b as far as free is concerned
+  m1b = fitted ? fitted : block;
+  mState.mIsPacked = true;
+}
+
+bool
+nsTextFragment::Unpack(const mozilla::fallible_t&) const
+{
+  MOZ_ASSERT(NS_IsMainThread());
+  MOZ_ASSERT(mState.mIsPacked);
+  const size_t bytes =
+    size_t(mState.mLength) * (mState.mIs2b ? sizeof(char16_t) : sizeof(char));
+  char* text = static_cast<char*>(malloc(bytes));
+  if (!text) {
+    return false;
+  }
+  uint32_t packed;
+  memcpy(&packed, m1b, kPackHeader);
+  size_t written = 0;
+  if (!LZ4::decompress(m1b + kPackHeader, packed, text, bytes, &written) ||
+      written != bytes) {
+    MOZ_CRASH("a packed text fragment does not unpack");
+  }
+  free(m2b);
+  m1b = text;
+  mState.mIsPacked = false;
+  return true;
+}
+
+void
+nsTextFragment::Unpack() const
+{
+  if (!Unpack(mozilla::fallible)) {
+    NS_ABORT_OOM(size_t(mState.mLength) * (mState.mIs2b ? sizeof(char16_t) : sizeof(char)));
+  }
+}
+
 nsTextFragment&
 nsTextFragment::operator=(const nsTextFragment& aOther)
 {
+  aOther.EnsureUnpacked();
   ReleaseText();
 
   if (aOther.mState.mLength) {
@@ -121,6 +191,8 @@ nsTextFragment::operator=(const nsTextFragment& aOther)
         mState.mIs2b = true;
         mState.mInHeap = true;
         mState.mLength = 1;
+        // Not the other fragment's bits: its length is not this buffer's.
+        return *this;
       }
     }
 
@@ -316,6 +388,7 @@ nsTextFragment::CopyTo(char16_t *aDest, int32_t aOffset, int32_t aCount)
   }
 
   if (aCount != 0) {
+    EnsureUnpacked();
     if (mState.mIs2b) {
       memcpy(aDest, m2b + aOffset, sizeof(char16_t) * aCount);
     } else {
@@ -338,10 +411,11 @@ nsTextFragment::Append(const char16_t* aBuffer, uint32_t aLength, bool aUpdateBi
     }
     return SetTo(aBuffer, aLength, aUpdateBidi);
   }
+  EnsureUnpacked();
 
   // Should we optimize for aData.Length() == 0?
 
-  // Note: Using CheckedInt here is wrong as nsTextFragment is 29 bits and needs an
+  // Note: Using CheckedInt here is wrong as nsTextFragment is 28 bits and needs an
   // explicit check for that length and not INT_MAX. Also, this method can be a very
   // hot path and cause performance loss since CheckedInt isn't inlined.
   if (NS_MAX_TEXT_FRAGMENT_LENGTH - mState.mLength < aLength) {
