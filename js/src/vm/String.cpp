@@ -244,7 +244,7 @@ AllocChars(JSString* str, size_t length, CharT** chars, size_t* capacity)
      * JSObject::ensureDenseArrayElements.
      */
     static const size_t DOUBLING_MAX = 1024 * 1024;
-    numChars = numChars > (JSRope::jihadAppendEnabled() ? 16 * DOUBLING_MAX : DOUBLING_MAX) ? numChars + (numChars / 8) : RoundUpPow2(numChars); // Jihad (T-666): twice the size up to 16 M characters, see JSRope::jihadConcat
+    numChars = numChars > (JSRope::jihadGrowsByShortPieces(str) ? 16 * DOUBLING_MAX : DOUBLING_MAX) ? numChars + (numChars / 8) : RoundUpPow2(numChars); // Jihad (T-666): such a string doubles up to 16 M characters, see JSRope::jihadConcat
 
     /* Like length, capacity does not include the null char, so take it out. */
     *capacity = numChars - 1;
@@ -1547,6 +1547,29 @@ JSRope::jihadAppendInJit()
     return inJit && jihadAppendEnabled();
 }
 
+// Past this many characters a rope is flattened for a short append only when
+// that grows a buffer it already has.
+static const size_t JihadAppendCopyMax = 4096;
+
+// Whether a rope's leftmost leaf is an extensible string: the one whose buffer
+// flattening takes over. The appends keep such a rope one or two deep; a deeper
+// one is no string grown by short pieces, and is not walked.
+static bool
+jihadLeftmostIsExtensible(JSString* str)
+{
+    for (int depth = 0; depth < 16 && str->isRope(); depth++)
+        str = str->asRope().leftChild();
+    return str->isExtensible();
+}
+
+// A rope about to be flattened that ends in a short piece.
+bool
+JSRope::jihadGrowsByShortPieces(JSString* str)
+{
+    return jihadAppendEnabled() && str->isRope() &&
+           str->asRope().rightChild()->length() <= JihadAppendShortRight;
+}
+
 template <js::AllowGC allowGC>
 JSString*
 JSRope::jihadConcat(ExclusiveContext* cx,
@@ -1565,8 +1588,18 @@ JSRope::jihadConcat(ExclusiveContext* cx,
         if (left->isRope()) {
             if (!shortRight || leftLen < JihadAppendMinLeft)
                 break;
-            if (!EnsureLinear<allowGC>(cx, left))
-                return nullptr;
+            // Only a buffer that is ours to grow is worth it: a large string
+            // that is not (one text with many endings, big + "," + i) would be
+            // copied whole for each result.
+            if (leftLen > JihadAppendCopyMax && !jihadLeftmostIsExtensible(left))
+                break;
+            if (!EnsureLinear<allowGC>(cx, left)) {
+                if (!allowGC)
+                    return nullptr;
+                // No room for the buffer: a rope needs none, as before.
+                cx->asJSContext()->recoverFromOutOfMemory();
+                break;
+            }
         }
         if (!left->isExtensible())
             break;

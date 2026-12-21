@@ -12251,9 +12251,12 @@ CodeGenerator::visitNaNToZero(LNaNToZero* lir)
 //    string of it (what jihadConcat does, and JSRope::flattenInternal does to
 //    an extensible leftmost leaf). lhs held no GC pointer before, so nothing
 //    is barriered; strings are tenured, so there is no post barrier.
-//  - Any other extensible lhs, and a rope of JihadAppendMinLeft characters or
-//    more that is given a piece of at most JihadAppendShortRight, go to the VM
-//    through |failure|.
+//  - A rope of JihadAppendMinLeft characters or more that is given a linear
+//    piece of at most JihadAppendShortRight, and a Latin1/two-byte pair, go to
+//    the VM through |failure| (as every extensible lhs does when the in-place
+//    case is not the stub's: jihadAppendInJit).
+//  - What jihadConcat only ever makes a rope of (no room, a rope rhs) falls
+//    through to the stub's own.
 static void
 JihadConcatStubAppendInPlace(MacroAssembler& masm, Register lhs, Register rhs, Register output,
                              Register temp1, Register temp2, Register temp3, Label* failure,
@@ -12317,8 +12320,9 @@ JihadConcatStubAppend(MacroAssembler& masm, Register lhs, Register rhs, Register
             masm.jump(failure);
         } else {
             // Room for the whole (temp2 is zero-extended by the add that made it)?
-            masm.branchPtr(Assembler::Below, Address(lhs, JSRope::offsetOfRight()), temp2, failure);
-            masm.branchIfRope(rhs, failure);
+            masm.branchPtr(Assembler::Below, Address(lhs, JSRope::offsetOfRight()), temp2,
+                           &ropeAsBefore);
+            masm.branchIfRope(rhs, &ropeAsBefore);
 
             // Both Latin1 (the AND'ed flags have the bit) or both two-byte;
             // a mixed pair is the VM's.
@@ -12340,6 +12344,7 @@ JihadConcatStubAppend(MacroAssembler& masm, Register lhs, Register rhs, Register
     masm.branchTest32(Assembler::NonZero, temp3, temp3, &ropeAsBefore);
     masm.branch32(Assembler::Above, Address(rhs, JSString::offsetOfLength()),
                   Imm32(int32_t(JSRope::JihadAppendShortRight)), &ropeAsBefore);
+    masm.branchIfRope(rhs, &ropeAsBefore);
     masm.branch32(Assembler::AboveOrEqual, Address(lhs, JSString::offsetOfLength()),
                   Imm32(int32_t(JSRope::JihadAppendMinLeft)), failure);
     masm.bind(&ropeAsBefore);

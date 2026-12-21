@@ -1332,7 +1332,7 @@ nsHtml5StreamParser::FlushTreeOpsAndDisarmTimer()
   }
   mTreeBuilder->Flush();
   // Jihad (T-666): ParseAvailableData() calls EnsureBufferSpace() before each
-  // tokenizeBuffer(), so the buffer can go here.
+  // tokenizeBuffer() and before eof(), so the buffer can go here.
   mTreeBuilder->ReleaseLargeCharBuffer();
   if (NS_FAILED(NS_DispatchToMainThread(mExecutorFlusher))) {
     NS_WARNING("failed to dispatch executor flush event");
@@ -1396,6 +1396,14 @@ nsHtml5StreamParser::ParseAvailableData()
                                                         true,
                                                         0);
               }
+            }
+            // Jihad (T-666): eof() emits what the tokenizer still holds (a
+            // pending '<', "</" or character reference), and the buffer it
+            // goes to may have been given back by a flush since the last
+            // tokenizeBuffer().
+            if (NS_SUCCEEDED(mTreeBuilder->IsBroken()) &&
+                !mTokenizer->EnsureBufferSpace(0)) {
+              MarkAsBroken(NS_ERROR_OUT_OF_MEMORY);
             }
             if (NS_SUCCEEDED(mTreeBuilder->IsBroken())) {
               mTokenizer->eof();

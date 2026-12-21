@@ -23,6 +23,18 @@ using namespace mozilla::net;
 // Jihad (T-666): what nsCString::StripWhitespace() takes out, looked for
 // before a copy is made to take it out of.
 static bool
+IsPrintableASCII(const nsACString& aData)
+{
+    const char* p = aData.BeginReading();
+    const char* end = aData.EndReading();
+    for (; p < end; ++p) {
+        if (*p <= ' ' || *p == 0x7f || (*p & 0x80))
+            return false;
+    }
+    return true;
+}
+
+static bool
 HasWhitespace(const nsACString& aData)
 {
     const char* p = aData.BeginReading();
@@ -51,8 +63,9 @@ nsDataChannel::OpenContentStream(bool async, nsIInputStream **result,
     nsCString spec;
     rv = URI()->GetSpec(spec);
     if (NS_FAILED(rv)) return rv;
-    if (!IsASCII(spec)) {
-        // GetAsciiSpec() is GetSpec() with what is not ASCII escaped.
+    if (!IsPrintableASCII(spec)) {
+        // GetAsciiSpec() escapes what is not ASCII, and with it the control
+        // characters, the space and DEL.
         rv = URI()->GetAsciiSpec(spec);
         if (NS_FAILED(rv)) return rv;
     }

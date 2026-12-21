@@ -142,8 +142,9 @@
 
     /**
      * Jihad (T-666): gives the character buffer back when it is empty and
-     * large. Only for a caller whose every tokenizeBuffer() comes straight
-     * after an EnsureBufferSpace() (the stream parser), which makes a new one.
+     * large. Only for a caller whose every tokenizeBuffer() and eof() come
+     * straight after an EnsureBufferSpace() (the stream parser), which makes a
+     * new one.
      */
     void ReleaseLargeCharBuffer();
 
