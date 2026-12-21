@@ -548,6 +548,7 @@ ModuleGenerator::finishCodegen()
     // Fill in LinkData with the offsets of these stubs.
 
     linkData_.outOfBoundsOffset = outOfBoundsExit.begin;
+    linkData_.unalignedAccessOffset = unalignedAccessExit.begin;
     linkData_.interruptOffset = interruptExit.begin;
 
     // Now that all other code has been emitted, patch all remaining callsites

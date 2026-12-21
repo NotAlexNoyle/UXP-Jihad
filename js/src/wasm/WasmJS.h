@@ -59,6 +59,11 @@ CreateI64Object(JSContext* cx, int64_t i64);
 bool
 ReadI64Object(JSContext* cx, HandleValue v, int64_t* i64);
 
+// The JS string a decoded import's or export's name stands for (DecodeName).
+
+[[nodiscard]] JSAtom*
+NameToAtom(JSContext* cx, const char* name);
+
 // Return whether WebAssembly can be compiled on this platform.
 // This must be checked and must be true to call any of the top-level wasm
 // eval/compile methods.

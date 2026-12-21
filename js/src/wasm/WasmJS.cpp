@@ -199,17 +199,67 @@ ThrowBadImportArg(JSContext* cx)
     return false;
 }
 
+// A name as an error message can hold it: UTF-8, with the C0 80 DecodeName
+// writes for a NUL shown as \\0.
+static UniqueChars
+NameForMessage(JSContext* cx, const char* name)
+{
+    UniqueChars copy = DuplicateString(cx, name);
+    if (!copy)
+        return nullptr;
+    for (char* c = copy.get(); *c; c++) {
+        if (uint8_t(c[0]) == 0xc0 && uint8_t(c[1]) == 0x80) {
+            c[0] = '\\';
+            c[1] = '0';
+        }
+    }
+    return copy;
+}
+
+static bool
+ThrowBadImportModule(JSContext* cx, const char* module)
+{
+    UniqueChars name = NameForMessage(cx, module);
+    if (name)
+        JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, JSMSG_WASM_BAD_IMPORT_MODULE, name.get());
+    return false;
+}
+
 static bool
 ThrowBadImportField(JSContext* cx, const char* field, const char* str)
 {
-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_WASM_BAD_IMPORT_FIELD, field, str);
+    UniqueChars name = NameForMessage(cx, field);
+    if (name)
+        JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, JSMSG_WASM_BAD_IMPORT_FIELD, name.get(), str);
     return false;
+}
+
+JSAtom*
+wasm::NameToAtom(JSContext* cx, const char* name)
+{
+    // DecodeName wrote each NUL of the name as C0 80.
+    size_t length = strlen(name);
+    if (!strstr(name, "\xc0\x80"))
+        return AtomizeUTF8Chars(cx, name, length);
+
+    Vector<char, 32> chars(cx);
+    if (!chars.reserve(length))
+        return nullptr;
+    for (size_t i = 0; i < length; i++) {
+        if (uint8_t(name[i]) == 0xc0) {
+            chars.infallibleAppend('\0');
+            i++;
+        } else {
+            chars.infallibleAppend(name[i]);
+        }
+    }
+    return AtomizeUTF8Chars(cx, chars.begin(), chars.length());
 }
 
 static bool
 GetProperty(JSContext* cx, HandleObject obj, const char* chars, MutableHandleValue v)
 {
-    JSAtom* atom = AtomizeUTF8Chars(cx, chars, strlen(chars));
+    JSAtom* atom = NameToAtom(cx, chars);
     if (!atom)
         return false;
 
@@ -240,7 +290,7 @@ GetImports(JSContext* cx,
             return false;
 
         if (!v.isObject())
-            return ThrowBadImportField(cx, import.module.get(), "an Object");
+            return ThrowBadImportModule(cx, import.module.get());
 
         RootedObject obj(cx, &v.toObject());
         if (!GetProperty(cx, obj, import.field.get(), &v))
@@ -449,7 +499,10 @@ GetLimits(JSContext* cx, HandleObject obj, uint32_t max, const char* kind,
     RootedId maximumId(cx, AtomToId(maximumAtom));
 
     bool found;
-    if (HasProperty(cx, obj, maximumId, &found) && found) {
+    if (!HasProperty(cx, obj, maximumId, &found))
+        return false;
+
+    if (found) {
         RootedValue maxVal(cx);
         if (!GetProperty(cx, obj, obj, maximumId, &maxVal))
             return false;
@@ -594,12 +647,6 @@ KindToString(JSContext* cx, const KindNames& names, DefinitionKind kind)
     MOZ_CRASH("invalid kind");
 }
 
-static JSString*
-UTF8CharsToString(JSContext* cx, const char* chars)
-{
-    return NewStringCopyUTF8Z<CanGC>(cx, JS::ConstUTF8CharsZ(chars, strlen(chars)));
-}
-
 /* static */ bool
 WasmModuleObject::imports(JSContext* cx, unsigned argc, Value* vp)
 {
@@ -622,12 +669,12 @@ WasmModuleObject::imports(JSContext* cx, unsigned argc, Value* vp)
         if (!props.reserve(3))
             return false;
 
-        JSString* moduleStr = UTF8CharsToString(cx, import.module.get());
+        JSString* moduleStr = NameToAtom(cx, import.module.get());
         if (!moduleStr)
             return false;
         props.infallibleAppend(IdValuePair(NameToId(cx->names().module), StringValue(moduleStr)));
 
-        JSString* nameStr = UTF8CharsToString(cx, import.field.get());
+        JSString* nameStr = NameToAtom(cx, import.field.get());
         if (!nameStr)
             return false;
         props.infallibleAppend(IdValuePair(NameToId(cx->names().name), StringValue(nameStr)));
@@ -674,7 +721,7 @@ WasmModuleObject::exports(JSContext* cx, unsigned argc, Value* vp)
         if (!props.reserve(2))
             return false;
 
-        JSString* nameStr = UTF8CharsToString(cx, exp.fieldName());
+        JSString* nameStr = NameToAtom(cx, exp.fieldName());
         if (!nameStr)
             return false;
         props.infallibleAppend(IdValuePair(NameToId(cx->names().name), StringValue(nameStr)));
@@ -1147,12 +1194,19 @@ WasmMemoryObject::construct(JSContext* cx, unsigned argc, Value* vp)
 
     RootedObject obj(cx, &args[0].toObject());
     Limits limits;
-    if (!GetLimits(cx, obj, UINT32_MAX / PageSize, "Memory", &limits))
+    if (!GetLimits(cx, obj, MaxMemoryPages, "Memory", &limits))
         return false;
+
+    // The decoder's bound on a module's own memory (CheckLimits).
+    if (limits.initial > uint32_t(INT32_MAX) / PageSize) {
+        JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_WASM_BAD_UINT32,
+                                  "Memory", "initial size");
+        return false;
+    }
 
     limits.initial *= PageSize;
     if (limits.maximum)
-        limits.maximum = Some(*limits.maximum * PageSize);
+        limits.maximum = Some(Min(*limits.maximum, MaxMemoryPagesInBytes) * PageSize);
 
     RootedArrayBufferObject buffer(cx,
         ArrayBufferObject::createForWasm(cx, limits.initial, limits.maximum));
@@ -2050,6 +2104,8 @@ js::InitWebAssemblyClass(JSContext* cx, HandleObject obj)
     if (!InitConstructor<WasmTableObject>(cx, wasm, "Table", &tableProto))
         return nullptr;
     if (!InitErrorClass(cx, wasm, "CompileError", JSEXN_WASMCOMPILEERROR))
+        return nullptr;
+    if (!InitErrorClass(cx, wasm, "LinkError", JSEXN_WASMLINKERROR))
         return nullptr;
     if (!InitErrorClass(cx, wasm, "RuntimeError", JSEXN_WASMRUNTIMEERROR))
         return nullptr;

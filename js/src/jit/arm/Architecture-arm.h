@@ -573,6 +573,7 @@ bool HasDMBDSBISB();            // DMB, DSB, and ISB
 bool HasVFPv3();
 bool HasVFP();
 bool Has32DP();
+bool HasNEON();
 bool HasIDIV();
 
 extern volatile uint32_t armHwCapFlags;

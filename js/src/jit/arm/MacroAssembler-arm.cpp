@@ -5587,6 +5587,48 @@ MacroAssemblerARM::emitUnalignedLoad(bool isSigned, unsigned byteSize, Register 
 }
 
 void
+MacroAssemblerARM::emitUnalignedStoreProbe(Register ptr, unsigned lastByte)
+{
+    ScratchRegisterScope scratch(asMasm());
+    as_dtr(IsLoad, 8, Offset, scratch, DTRAddr(ptr, DtrOffImm(lastByte)));
+}
+
+// VLD1 and VST1 at [ptr], with no alignment given and no writeback: eight one-byte
+// elements for a double, one 32-bit lane of the double it is half of for a single.
+static uint32_t
+EncodeNeonLoadStore1(bool isLoad, Register ptr, FloatRegister freg)
+{
+    uint32_t base = isLoad ? 0xf4200000 : 0xf4000000;
+    uint32_t rest;
+    uint32_t dreg;
+    if (freg.isDouble()) {
+        dreg = freg.id();
+        rest = 0x70f;
+    } else {
+        MOZ_ASSERT(freg.isSingle());
+        dreg = freg.id() >> 1;
+        rest = 0x00800000 | 0x80f | ((freg.id() & 1) << 7);
+    }
+    return base | rest | (dreg >> 4) << 22 | ptr.code() << 16 | (dreg & 15) << 12;
+}
+
+BufferOffset
+MacroAssemblerARM::ma_loadFloatAnyAlign(Register ptr, FloatRegister dest)
+{
+    if (!HasNEON())
+        return ma_vldr(VFPAddr(ptr, VFPOffImm(0)), dest);
+    return writeInst(EncodeNeonLoadStore1(/* isLoad = */ true, ptr, dest));
+}
+
+BufferOffset
+MacroAssemblerARM::ma_storeFloatAnyAlign(FloatRegister src, Register ptr)
+{
+    if (!HasNEON())
+        return ma_vstr(src, VFPAddr(ptr, VFPOffImm(0)));
+    return writeInst(EncodeNeonLoadStore1(/* isLoad = */ false, ptr, src));
+}
+
+void
 MacroAssemblerARM::emitUnalignedStore(unsigned byteSize, Register ptr, Register val,
                                       unsigned offset)
 {

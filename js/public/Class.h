@@ -670,6 +670,17 @@ typedef bool (*FinishClassInitOp)(JSContext* cx, JS::HandleObject ctor,
 
 const size_t JSCLASS_CACHED_PROTO_WIDTH = 6;
 
+// A class's key has to fit the field above: one that does not would silently name
+// another class's prototype. Keys no class carries stand at the end of
+// JS_FOR_PROTOTYPES, past the field's reach.
+template <uint32_t Key>
+struct CachedProtoKeyBits
+{
+    static_assert(Key < (1u << JSCLASS_CACHED_PROTO_WIDTH),
+                  "this JSProtoKey does not fit a class's cached-prototype field");
+    static const uint32_t value = Key;
+};
+
 struct ClassSpec
 {
     // All properties except flags should be accessed through accessor.
@@ -925,7 +936,8 @@ struct JSClass {
 // Fast access to the original value of each standard class's prototype.
 #define JSCLASS_CACHED_PROTO_SHIFT      (JSCLASS_HIGH_FLAGS_SHIFT + 10)
 #define JSCLASS_CACHED_PROTO_MASK       JS_BITMASK(js::JSCLASS_CACHED_PROTO_WIDTH)
-#define JSCLASS_HAS_CACHED_PROTO(key)   (uint32_t(key) << JSCLASS_CACHED_PROTO_SHIFT)
+#define JSCLASS_HAS_CACHED_PROTO(key)   (js::CachedProtoKeyBits<uint32_t(key)>::value         \
+                                         << JSCLASS_CACHED_PROTO_SHIFT)
 #define JSCLASS_CACHED_PROTO_KEY(clasp) ((JSProtoKey)                         \
                                          (((clasp)->flags                     \
                                            >> JSCLASS_CACHED_PROTO_SHIFT)     \

@@ -1046,8 +1046,14 @@ ArrayBufferObject::createForWasm(JSContext* cx, uint32_t initialSize, Maybe<uint
     // unintentially OOMing the browser on 32-bit: they just want "a lot of
     // memory". Maintain the invariant that initialSize <= maxSize.
     if (sizeof(void*) == 4 && maxSize) {
-        static const uint32_t OneGiB = 1 << 30;
-        uint32_t clamp = Max(OneGiB, initialSize);
+#ifdef JS_CODEGEN_ARM
+        // Jihad: a device with 1 GB of RAM cannot back more, and a gigabyte of
+        // address space for each memory left none after two or three of them.
+        static const uint32_t MaxReserve = 256 << 20;
+#else
+        static const uint32_t MaxReserve = 1 << 30;
+#endif
+        uint32_t clamp = Max(MaxReserve, initialSize);
         maxSize = Some(Min(clamp, maxSize.value()));
     }
 

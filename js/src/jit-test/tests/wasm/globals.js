@@ -131,7 +131,7 @@ module = new WebAssembly.Module(wasmTextToBinary(`(module
 )`));
 
 const assertLinkFails = (m, imp, err) => {
-    assertErrorMessage(() => new WebAssembly.Instance(m, imp), TypeError, err);
+    assertErrorMessage(() => new WebAssembly.Instance(m, imp), WebAssembly.LinkError, err);
 }
 
 var imp = {

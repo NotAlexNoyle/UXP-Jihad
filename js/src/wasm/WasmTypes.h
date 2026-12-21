@@ -856,6 +856,8 @@ enum class SymbolicAddress
     TruncateDoubleToUint64,
     Uint64ToFloatingPoint,
     Int64ToFloatingPoint,
+    Uint64ToFloat32,
+    Int64ToFloat32,
     GrowMemory,
     CurrentMemory,
     Limit
@@ -1169,6 +1171,13 @@ RoundUpToNextValidARMImmediate(uint32_t i);
 // requires the size of linear memory to always be a multiple of 64KiB.
 
 static const unsigned PageSize = 64 * 1024;
+
+// A memory may declare up to 65536 pages (4 GiB), one more than a uint32_t of
+// bytes can say. Such a maximum is kept as the most that can: no memory here
+// grows that far, and every declared maximum is cut the same way, so an import
+// still compares equal to its declaration.
+static const uint32_t MaxMemoryPages = 65536;
+static const uint32_t MaxMemoryPagesInBytes = UINT32_MAX / PageSize;
 
 // Bounds checks always compare the base of the memory access with the bounds
 // check limit. If the memory access is unaligned, this means that, even if the

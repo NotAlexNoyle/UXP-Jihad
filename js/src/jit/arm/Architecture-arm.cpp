@@ -338,6 +338,12 @@ bool Has32DP()
     return armHwCapFlags & HWCAP_VFPD32;
 }
 
+bool HasNEON()
+{
+    MOZ_ASSERT(armHwCapFlags != HWCAP_UNINITIALIZED);
+    return armHwCapFlags & HWCAP_NEON;
+}
+
 bool HasIDIV()
 {
     MOZ_ASSERT(armHwCapFlags != HWCAP_UNINITIALIZED);

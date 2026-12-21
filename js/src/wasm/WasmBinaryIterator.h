@@ -1309,11 +1309,11 @@ OpIter<Policy>::readCurrentMemory()
 {
     MOZ_ASSERT(Classify(op_) == OpKind::CurrentMemory);
 
-    uint32_t flags;
-    if (!readVarU32(&flags))
-        return false;
+    uint8_t flags;
+    if (!readFixedU8(&flags))
+        return fail("unable to read the reserved byte");
 
-    if (Validate && flags != uint32_t(MemoryTableFlags::Default))
+    if (Validate && flags != uint8_t(MemoryTableFlags::Default))
         return fail("unexpected flags");
 
     if (!push(ValType::I32))
@@ -1328,11 +1328,11 @@ OpIter<Policy>::readGrowMemory(Value* input)
 {
     MOZ_ASSERT(Classify(op_) == OpKind::GrowMemory);
 
-    uint32_t flags;
-    if (!readVarU32(&flags))
-        return false;
+    uint8_t flags;
+    if (!readFixedU8(&flags))
+        return fail("unable to read the reserved byte");
 
-    if (Validate && flags != uint32_t(MemoryTableFlags::Default))
+    if (Validate && flags != uint8_t(MemoryTableFlags::Default))
         return fail("unexpected flags");
 
     if (!popWithType(ValType::I32, input))
@@ -1598,11 +1598,11 @@ OpIter<Policy>::readCallIndirect(uint32_t* sigIndex, Value* callee)
     if (!readVarU32(sigIndex))
         return fail("unable to read call_indirect signature index");
 
-    uint32_t flags;
-    if (!readVarU32(&flags))
-        return false;
+    uint8_t flags;
+    if (!readFixedU8(&flags))
+        return fail("unable to read the reserved byte");
 
-    if (Validate && flags != uint32_t(MemoryTableFlags::Default))
+    if (Validate && flags != uint8_t(MemoryTableFlags::Default))
         return fail("unexpected flags");
 
     if (reachable_) {

@@ -3851,6 +3851,7 @@ class BaseCompiler
     storeI32(MemoryAccessDesc access, RegI32 ptr, Register rt) {
         if (access.byteSize() > 1 && IsUnaligned(access)) {
             masm.add32(HeapReg, ptr.reg);
+            masm.emitUnalignedStoreProbe(ptr.reg, access.byteSize() - 1);
             masm.emitUnalignedStore(access.byteSize(), ptr.reg, rt, 0);
         } else {
             BufferOffset st =
@@ -3886,16 +3887,20 @@ class BaseCompiler
     storeI64(MemoryAccessDesc access, RegI32 ptr, RegI64 src) {
         if (IsUnaligned(access)) {
             masm.add32(HeapReg, ptr.reg);
+            masm.emitUnalignedStoreProbe(ptr.reg, 7);
             masm.emitUnalignedStore(ByteSize(4), ptr.reg, src.reg.low, 0);
             masm.emitUnalignedStore(ByteSize(4), ptr.reg, src.reg.high, 4);
         } else {
             BufferOffset st;
-            st = masm.ma_dataTransferN(js::jit::IsStore, BitSize(32), IsSigned(false), HeapReg,
-                                       ptr.reg, src.reg.low, Offset, Assembler::Always);
-            masm.append(access, st.getOffset(), masm.framePushed());
+            // The high word first: when the access runs past the end of the
+            // memory it is the one to fault, and nothing has been written yet.
             masm.add32(Imm32(4), ptr.reg);
             st = masm.ma_dataTransferN(js::jit::IsStore, BitSize(32), IsSigned(false), HeapReg,
                                        ptr.reg, src.reg.high, Offset, Assembler::Always);
+            masm.append(access, st.getOffset(), masm.framePushed());
+            masm.sub32(Imm32(4), ptr.reg);
+            st = masm.ma_dataTransferN(js::jit::IsStore, BitSize(32), IsSigned(false), HeapReg,
+                                       ptr.reg, src.reg.low, Offset, Assembler::Always);
             masm.append(access, st.getOffset(), masm.framePushed());
         }
     }
@@ -3908,8 +3913,7 @@ class BaseCompiler
             masm.emitUnalignedLoad(IsSigned(false), ByteSize(4), ptr.reg, scratch, tmp1.reg, 0);
             masm.ma_vxfer(tmp1.reg, dest.reg);
         } else {
-            BufferOffset ld = masm.ma_vldr(VFPAddr(ptr.reg, VFPOffImm(0)), dest.reg,
-                                           Assembler::Always);
+            BufferOffset ld = masm.ma_loadFloatAnyAlign(ptr.reg, dest.reg);
             masm.append(access, ld.getOffset(), masm.framePushed());
         }
     }
@@ -3918,11 +3922,11 @@ class BaseCompiler
     storeF32(MemoryAccessDesc access, RegI32 ptr, RegF32 src, RegI32 tmp1) {
         masm.add32(HeapReg, ptr.reg);
         if (IsUnaligned(access)) {
+            masm.emitUnalignedStoreProbe(ptr.reg, 3);
             masm.ma_vxfer(src.reg, tmp1.reg);
             masm.emitUnalignedStore(ByteSize(4), ptr.reg, tmp1.reg, 0);
         } else {
-            BufferOffset st =
-                masm.ma_vstr(src.reg, VFPAddr(ptr.reg, VFPOffImm(0)), Assembler::Always);
+            BufferOffset st = masm.ma_storeFloatAnyAlign(src.reg, ptr.reg);
             masm.append(access, st.getOffset(), masm.framePushed());
         }
     }
@@ -3936,8 +3940,7 @@ class BaseCompiler
             masm.emitUnalignedLoad(IsSigned(false), ByteSize(4), ptr.reg, scratch, tmp2.reg, 4);
             masm.ma_vxfer(tmp1.reg, tmp2.reg, dest.reg);
         } else {
-            BufferOffset ld = masm.ma_vldr(VFPAddr(ptr.reg, VFPOffImm(0)), dest.reg,
-                                           Assembler::Always);
+            BufferOffset ld = masm.ma_loadFloatAnyAlign(ptr.reg, dest.reg);
             masm.append(access, ld.getOffset(), masm.framePushed());
         }
     }
@@ -3946,12 +3949,12 @@ class BaseCompiler
     storeF64(MemoryAccessDesc access, RegI32 ptr, RegF64 src, RegI32 tmp1, RegI32 tmp2) {
         masm.add32(HeapReg, ptr.reg);
         if (IsUnaligned(access)) {
+            masm.emitUnalignedStoreProbe(ptr.reg, 7);
             masm.ma_vxfer(src.reg, tmp1.reg, tmp2.reg);
             masm.emitUnalignedStore(ByteSize(4), ptr.reg, tmp1.reg, 0);
             masm.emitUnalignedStore(ByteSize(4), ptr.reg, tmp2.reg, 4);
         } else {
-            BufferOffset st =
-                masm.ma_vstr(src.reg, VFPAddr(ptr.reg, VFPOffImm(0)), Assembler::Always);
+            BufferOffset st = masm.ma_storeFloatAnyAlign(src.reg, ptr.reg);
             masm.append(access, st.getOffset(), masm.framePushed());
         }
     }
@@ -7609,7 +7612,7 @@ BaseCompiler::emitBody()
           case uint16_t(Op::F32ConvertSI64):
 #ifdef I64_TO_FLOAT_CALLOUT
             CHECK_NEXT(emitCalloutConversionOOM(emitConvertInt64ToFloatingCallout,
-                                                SymbolicAddress::Int64ToFloatingPoint,
+                                                SymbolicAddress::Int64ToFloat32,
                                                 ValType::I64, ValType::F32));
 #else
             CHECK_NEXT(emitConversion(emitConvertI64ToF32, ValType::I64, ValType::F32));
@@ -7617,7 +7620,7 @@ BaseCompiler::emitBody()
           case uint16_t(Op::F32ConvertUI64):
 #ifdef I64_TO_FLOAT_CALLOUT
             CHECK_NEXT(emitCalloutConversionOOM(emitConvertInt64ToFloatingCallout,
-                                                SymbolicAddress::Uint64ToFloatingPoint,
+                                                SymbolicAddress::Uint64ToFloat32,
                                                 ValType::I64, ValType::F32));
 #else
             CHECK_NEXT(emitConversion(emitConvertU64ToF32, ValType::I64, ValType::F32));

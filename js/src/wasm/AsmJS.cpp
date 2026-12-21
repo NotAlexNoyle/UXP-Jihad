@@ -2567,7 +2567,10 @@ static bool
 CheckFunctionHead(ModuleValidator& m, FunctionNode* funNode)
 {
     FunctionBox* funbox = funNode->funbox();
-    MOZ_ASSERT(!funbox->isExprBody());
+    // The parser still takes expression closures (function f() 0), whose body is
+    // no statement list.
+    if (funbox->isExprBody())
+        return m.fail(funNode, "expression closures not allowed");
 
     if (funbox->hasRest())
         return m.fail(funNode, "rest args not allowed");

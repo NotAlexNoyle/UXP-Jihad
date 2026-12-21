@@ -2419,7 +2419,7 @@ CodeGeneratorARM::emitWasmLoad(T* lir)
             ScratchRegisterScope scratch(masm);
             masm.ma_add(HeapReg, ptr, scratch);
 
-            load = masm.ma_vldr(Operand(Address(scratch, 0)).toVFPAddr(), output.fpu());
+            load = masm.ma_loadFloatAnyAlign(scratch, output.fpu());
             masm.append(mir->access(), load.getOffset(), masm.framePushed());
         } else {
             load = masm.ma_dataTransferN(IsLoad, byteSize * 8, isSigned, HeapReg, ptr, output.gpr());
@@ -2571,12 +2571,16 @@ CodeGeneratorARM::emitWasmStore(T* lir)
 
         Register64 value = ToRegister64(lir->getInt64Operand(lir->ValueIndex));
 
-        store = masm.ma_dataTransferN(IsStore, 32 /* bits */, /* signed */ false, HeapReg, ptr, value.low);
-        masm.append(mir->access(), store.getOffset(), masm.framePushed());
-
+        // The high word first: when the access runs past the end of the memory
+        // it is the one to fault, and nothing has been written yet.
         masm.as_add(ptr, ptr, Imm8(INT64HIGH_OFFSET));
 
         store = masm.ma_dataTransferN(IsStore, 32 /* bits */, /* signed */ true, HeapReg, ptr, value.high);
+        masm.append(mir->access(), store.getOffset(), masm.framePushed());
+
+        masm.as_sub(ptr, ptr, Imm8(INT64HIGH_OFFSET));
+
+        store = masm.ma_dataTransferN(IsStore, 32 /* bits */, /* signed */ false, HeapReg, ptr, value.low);
         masm.append(mir->access(), store.getOffset(), masm.framePushed());
     } else {
         AnyRegister value = ToAnyRegister(lir->getOperand(lir->ValueIndex));
@@ -2586,7 +2590,7 @@ CodeGeneratorARM::emitWasmStore(T* lir)
             MOZ_ASSERT((byteSize == 4) == val.isSingle());
             masm.ma_add(HeapReg, ptr, scratch);
 
-            store = masm.ma_vstr(val, Operand(Address(scratch, 0)).toVFPAddr());
+            store = masm.ma_storeFloatAnyAlign(val, scratch);
             masm.append(mir->access(), store.getOffset(), masm.framePushed());
         } else {
             bool isSigned = type == Scalar::Uint32 || type == Scalar::Int32; // see AsmJSStoreHeap;
@@ -2644,6 +2648,7 @@ CodeGeneratorARM::emitWasmUnalignedStore(T* lir)
     }
 
     unsigned byteSize = mir->access().byteSize();
+    masm.emitUnalignedStoreProbe(ptr, byteSize - 1);
     masm.emitUnalignedStore(Min(byteSize, 4u), ptr, val);
 
     if (byteSize > 4) {
@@ -3271,10 +3276,13 @@ CodeGeneratorARM::visitInt64ToFloatingPointCall(LInt64ToFloatingPointCall* lir)
     masm.setupUnalignedABICall(temp);
     masm.passABIArg(input.high);
     masm.passABIArg(input.low);
+    bool toFloat32 = toType == MIRType::Float32;
     if (lir->mir()->isUnsigned())
-        masm.callWithABI(wasm::SymbolicAddress::Uint64ToFloatingPoint, MoveOp::DOUBLE);
+        masm.callWithABI(toFloat32 ? wasm::SymbolicAddress::Uint64ToFloat32
+                                   : wasm::SymbolicAddress::Uint64ToFloatingPoint, MoveOp::DOUBLE);
     else
-        masm.callWithABI(wasm::SymbolicAddress::Int64ToFloatingPoint, MoveOp::DOUBLE);
+        masm.callWithABI(toFloat32 ? wasm::SymbolicAddress::Int64ToFloat32
+                                   : wasm::SymbolicAddress::Int64ToFloatingPoint, MoveOp::DOUBLE);
 
     MOZ_ASSERT_IF(toType == MIRType::Double, output == ReturnDoubleReg);
     if (toType == MIRType::Float32) {

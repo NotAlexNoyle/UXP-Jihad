@@ -35,7 +35,7 @@ wasm::DecodePreamble(Decoder& d)
     if (!d.readFixedU32(&u32) || u32 != MagicNumber)
         return d.fail("failed to match magic number");
 
-    if (!d.readFixedU32(&u32) || (u32 != EncodingVersion && u32 != PrevEncodingVersion)) {
+    if (!d.readFixedU32(&u32) || u32 != EncodingVersion) {
         return d.fail("binary version 0x%" PRIx32 " does not match expected version 0x%" PRIx32,
                       u32, EncodingVersion);
     }
@@ -129,6 +129,48 @@ wasm::DecodeTypeSection(Decoder& d, SigWithIdVector* sigs)
     return true;
 }
 
+// The spec's names are UTF-8: no overlong form, no surrogate, nothing past
+// U+10FFFF, nothing cut short.
+bool
+wasm::IsValidUTF8Name(const uint8_t* bytes, size_t length)
+{
+    for (size_t i = 0; i < length; ) {
+        uint8_t lead = bytes[i++];
+        if (lead < 0x80)
+            continue;
+
+        size_t more;
+        uint8_t low = 0x80, high = 0xbf;  // the range of the second byte
+        if (lead >= 0xc2 && lead <= 0xdf) {
+            more = 1;
+        } else if (lead >= 0xe0 && lead <= 0xef) {
+            more = 2;
+            if (lead == 0xe0)
+                low = 0xa0;
+            else if (lead == 0xed)
+                high = 0x9f;
+        } else if (lead >= 0xf0 && lead <= 0xf4) {
+            more = 3;
+            if (lead == 0xf0)
+                low = 0x90;
+            else if (lead == 0xf4)
+                high = 0x8f;
+        } else {
+            return false;
+        }
+
+        if (length - i < more)
+            return false;
+        for (; more; more--, i++) {
+            if (bytes[i] < low || bytes[i] > high)
+                return false;
+            low = 0x80;
+            high = 0xbf;
+        }
+    }
+    return true;
+}
+
 UniqueChars
 wasm::DecodeName(Decoder& d)
 {
@@ -140,12 +182,31 @@ wasm::DecodeName(Decoder& d)
     if (!d.readBytes(numBytes, &bytes))
         return nullptr;
 
-    UniqueChars name(js_pod_malloc<char>(numBytes + 1));
+    if (!IsValidUTF8Name(bytes, numBytes))
+        return nullptr;
+
+    // Names are kept as C strings from here on, so a NUL inside one is written
+    // as C0 80, which no valid name holds; NameToAtom writes it back.
+    size_t numNuls = 0;
+    for (uint32_t i = 0; i < numBytes; i++) {
+        if (!bytes[i])
+            numNuls++;
+    }
+
+    UniqueChars name(js_pod_malloc<char>(size_t(numBytes) + numNuls + 1));
     if (!name)
         return nullptr;
 
-    memcpy(name.get(), bytes, numBytes);
-    name[numBytes] = '\0';
+    char* out = name.get();
+    for (uint32_t i = 0; i < numBytes; i++) {
+        if (bytes[i]) {
+            *out++ = char(bytes[i]);
+        } else {
+            *out++ = char(0xc0);
+            *out++ = char(0x80);
+        }
+    }
+    *out = '\0';
 
     return name;
 }
@@ -566,12 +627,10 @@ wasm::DecodeMemoryLimits(Decoder& d, bool hasMemory, Limits* memory)
     memory->initial = initialBytes.value();
 
     if (memory->maximum) {
-        CheckedInt<uint32_t> maximumBytes = *memory->maximum;
-        maximumBytes *= PageSize;
-        if (!maximumBytes.isValid())
+        if (*memory->maximum > MaxMemoryPages)
             return d.fail("maximum memory size too big");
 
-        memory->maximum = Some(maximumBytes.value());
+        memory->maximum = Some(Min(*memory->maximum, MaxMemoryPagesInBytes) * PageSize);
     }
 
     return true;

@@ -210,6 +210,10 @@ class Encoder
 // construction. The client is responsible for keeping the byte range alive as
 // long as the Decoder is used.
 
+// Whether a name's bytes are UTF-8, as the spec wants every name.
+[[nodiscard]] bool
+IsValidUTF8Name(const uint8_t* bytes, size_t length);
+
 class Decoder
 {
     const uint8_t* const beg_;
@@ -479,6 +483,8 @@ class Decoder
             if (!readVarU32(&idSize))
                 goto fail;
             if (idSize > bytesRemain() || currentOffset() + idSize > *sectionStart + *sectionSize)
+                goto fail;
+            if (!IsValidUTF8Name(cur_, idSize))
                 goto fail;
             if (expectedId && (expectedIdSize != idSize || !!memcmp(cur_, expectedId, idSize))) {
                 finishUserDefinedSection(*sectionStart, *sectionSize);

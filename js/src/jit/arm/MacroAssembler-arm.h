@@ -466,6 +466,20 @@ class MacroAssemblerARM : public Assembler
     // - byteSize can be up to 4 bytes and no more (GPR are 32 bits on ARM).
     void emitUnalignedStore(unsigned byteSize, Register ptr, Register val, unsigned offset = 0);
 
+    // Reads the byte at ptr[lastByte], the last one a store by emitUnalignedStore
+    // is about to write: a store that runs past the end of a WebAssembly memory
+    // faults here, before any of its bytes is written. Clobbers the scratch
+    // register only.
+    void emitUnalignedStoreProbe(Register ptr, unsigned lastByte);
+
+    // A float load or store at [ptr], whatever its alignment. A WebAssembly
+    // access may be unaligned however it is declared, and VLDR and VSTR fault
+    // then: the kernel's fixup does not cover them, and which signal it sends
+    // and where it leaves the pc depend on its version. NEON's VLD1 and VST1
+    // take any address. Without NEON these are VLDR and VSTR.
+    BufferOffset ma_loadFloatAnyAlign(Register ptr, FloatRegister dest);
+    BufferOffset ma_storeFloatAnyAlign(FloatRegister src, Register ptr);
+
 private:
     // Implementation for transferMultipleByRuns so we can use different
     // iterators for forward/backward traversals. The sign argument should be 1

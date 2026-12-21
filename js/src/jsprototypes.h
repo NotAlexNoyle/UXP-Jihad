@@ -72,6 +72,7 @@
     real(URIError,              InitViaClassSpec,       ERROR_CLASP(JSEXN_URIERR)) \
     real(DebuggeeWouldRun,      InitViaClassSpec,       ERROR_CLASP(JSEXN_DEBUGGEEWOULDRUN)) \
     real(CompileError,          InitViaClassSpec,       ERROR_CLASP(JSEXN_WASMCOMPILEERROR)) \
+    real(LinkError,             InitViaClassSpec,       ERROR_CLASP(JSEXN_WASMLINKERROR)) \
     real(RuntimeError,          InitViaClassSpec,       ERROR_CLASP(JSEXN_WASMRUNTIMEERROR)) \
     real(Iterator,              InitLegacyIteratorClass,OCLASP(PropertyIterator)) \
     real(StopIteration,         InitStopIterationClass, OCLASP(StopIteration)) \
@@ -98,16 +99,11 @@ IF_SAB(real,imaginary)(SharedArrayBuffer,     InitViaClassSpec, OCLASP(SharedArr
 IF_INTL(real,imaginary) (Intl,                InitIntlClass,          CLASP(Intl)) \
 IF_BDATA(real,imaginary)(TypedObject,         InitTypedObjectModuleObject,   OCLASP(TypedObjectModule)) \
     real(FinalizationRegistry,  InitFinalizationRegistryClass, OCLASP(FinalizationRegistry)) \
-    real(Reflect,               InitReflect,            nullptr) \
     real(WeakSet,               InitWeakSetClass,       OCLASP(WeakSet)) \
     real(TypedArray,            InitViaClassSpec,       &js::TypedArrayObject::sharedTypedArrayPrototypeClass) \
 IF_SAB(real,imaginary)(Atomics, InitAtomicsClass, OCLASP(Atomics)) \
     real(SavedFrame,            InitViaClassSpec,       &js::SavedFrame::class_) \
     real(WebAssembly,           InitWebAssemblyClass,   CLASP(WebAssembly)) \
-    imaginary(WasmModule,       dummy,                  dummy) \
-    imaginary(WasmInstance,     dummy,                  dummy) \
-    imaginary(WasmMemory,       dummy,                  dummy) \
-    imaginary(WasmTable,        dummy,                  dummy) \
     real(Promise,               InitViaClassSpec,       OCLASP(Promise)) \
     real(ReadableStream,        InitViaClassSpec,       &js::ReadableStream::class_) \
     real(ReadableStreamDefaultReader,         InitViaClassSpec, &js::ReadableStreamDefaultReader::class_) \
@@ -115,12 +111,18 @@ IF_SAB(real,imaginary)(Atomics, InitAtomicsClass, OCLASP(Atomics)) \
     real(ReadableStreamDefaultController,     InitViaClassSpec, &js::ReadableStreamDefaultController::class_) \
     real(ReadableByteStreamController,        InitViaClassSpec, &js::ReadableByteStreamController::class_) \
     real(ReadableStreamBYOBRequest,           InitViaClassSpec, &js::ReadableStreamBYOBRequest::class_) \
-    imaginary(WritableStream,   dummy,                  dummy) \
-    imaginary(WritableStreamDefaultWriter,    dummy,    dummy) \
-    imaginary(WritableStreamDefaultController,dummy,    dummy) \
     real(ByteLengthQueuingStrategy,           InitViaClassSpec, &js::ByteLengthQueuingStrategy::class_) \
     real(CountQueuingStrategy,  InitViaClassSpec,       &js::CountQueuingStrategy::class_) \
     real(WeakRef,               InitWeakRefClass,       OCLASP(WeakRef)) \
+/* From here on: keys that no js::Class carries (JSCLASS_HAS_CACHED_PROTO). */ \
+    real(Reflect,               InitReflect,            nullptr) \
+    imaginary(WasmModule,       dummy,                  dummy) \
+    imaginary(WasmInstance,     dummy,                  dummy) \
+    imaginary(WasmMemory,       dummy,                  dummy) \
+    imaginary(WasmTable,        dummy,                  dummy) \
+    imaginary(WritableStream,   dummy,                  dummy) \
+    imaginary(WritableStreamDefaultWriter,    dummy,    dummy) \
+    imaginary(WritableStreamDefaultController,dummy,    dummy) \
 
 #define JS_FOR_EACH_PROTOTYPE(macro) JS_FOR_PROTOTYPES(macro,macro)
 

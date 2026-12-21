@@ -568,15 +568,14 @@ WasmBinaryToText(JSContext* cx, unsigned argc, Value* vp)
     }
 
     const uint8_t* bufferStart = code->bufferUnshared()->dataPointer();
-    const uint8_t* bytes = bufferStart + code->byteOffset();
     uint32_t length = code->byteLength();
 
+    // Copied whether or not the bytes lie inside the buffer object, where a GC
+    // could move them.
     Vector<uint8_t> copy(cx);
-    if (code->bufferUnshared()->hasInlineData()) {
-        if (!copy.append(bytes, length))
-            return false;
-        bytes = copy.begin();
-    }
+    if (!copy.append(bufferStart + code->byteOffset(), length))
+        return false;
+    const uint8_t* bytes = copy.begin();
 
     bool experimental = false;
     if (args.length() > 1) {
