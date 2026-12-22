@@ -221,6 +221,7 @@ class Decoder
     const uint8_t* cur_;
     UniqueChars* error_;
     bool missing_ = false;
+    uint32_t numTypes_ = 0;
 
     template <class T>
     [[nodiscard]] bool read(T* out) {
@@ -324,7 +325,14 @@ class Decoder
     Decoder& lacks(bool later) { missing_ = missing_ || later; return *this; }
     bool missing() const { return missing_; }
     // By the values the later features took: value and reference types, the opcodes, the limits' bits
-    static bool laterType(uint32_t type) { return type >= 0x63 && type <= 0x7b; }
+    static bool laterType(uint32_t type) {
+        return type == 0x7b || type == 0x78 || type == 0x77 || (type >= 0x69 && type <= 0x74) || type == 0x64 || type == 0x63;
+    }
+    // a block's type: one of those, or a signature by its index (LEB128), which there must be
+    bool laterBlockType(uint8_t type) const {
+        return laterType(type) || (type < 0x40 && type < numTypes_) || (type >= 0x80 && numTypes_ > 64);
+    }
+    void setNumTypes(uint32_t n) { numTypes_ = n; }
     static bool laterOpcode(uint32_t op) {
         return (op >= 0x06 && op <= 0x0a) || (op >= 0x12 && op <= 0x15) || op == 0x18 || op == 0x19 || op == 0x1c ||
                op == 0x1f || op == 0x25 || op == 0x26 || (op >= 0xd0 && op <= 0xd6) || (op >= 0xfb && op <= 0xfe);

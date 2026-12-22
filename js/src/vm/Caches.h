@@ -297,13 +297,17 @@ struct LargeScopeNamesCache {
     struct Entry {
         Scope* scope;
         Map map;
-        Entry() : scope(nullptr) { }
+        uint32_t used;   // the search it last served
+        Entry() : scope(nullptr), used(0) { }
     } entries[4];
-    uint32_t next;
+    uint32_t searches;
 
-    LargeScopeNamesCache() : next(0) { }
+    LargeScopeNamesCache() : searches(0) { }
 
-    /* The scope's map; null when it has few names, or there is no memory. */
+    /*
+     * The scope's map; null when it has few names, when there is no memory, or when the last searches used all four: with
+     * five scopes nested, each would otherwise drop the one the next needs.
+     */
     const Map* get(Scope* scope);
 
     void purge() {

@@ -1272,14 +1272,25 @@ jihad_js_stop_scripts()
 // next interrupt callback runs a full collection in place, at the same kind of point where the engine runs a
 // collection it asked for itself (gcIfRequested, just before the callback). What is live stays; what is garbage goes.
 static mozilla::Atomic<bool> sJihadGcRequested(false);
+static mozilla::Atomic<bool> sJihadGcBusy(false);      // asked for and not ended
+static mozilla::Atomic<bool> sJihadGcIsLast(false);    // the last before a stop: compiled code goes too
 
 extern "C" MOZ_EXPORT void
-jihad_js_request_gc()
+jihad_js_request_gc(int last)
 {
+    sJihadGcIsLast = last != 0;
+    sJihadGcBusy = true;
     sJihadGcRequested = true;
     JSContext* cx = sJihadMainCx;
     if (cx)
         JS_RequestInterruptCallback(cx);
+}
+
+// A collection asked for has not ended yet: what the process holds says nothing of what it would free
+extern "C" MOZ_EXPORT int
+jihad_js_gc_busy()
+{
+    return sJihadGcBusy;
 }
 
 // static
@@ -1294,9 +1305,10 @@ XPCJSContext::InterruptCallback(JSContext* cx)
         // The running page keeps its compiled code, as an animated one does: the 1.8.8 client's load had it thrown away and
         // made again 73 times (docs/rounds/eagler-2026-12-21, n12).
         JSObject* const global = JS::CurrentGlobalOrNull(cx);
-        if (global) js::NotifyAnimationActivity(global);
+        if (global && !sJihadGcIsLast) js::NotifyAnimationActivity(global);
         JS::PrepareForFullGC(cx);
         JS::GCForReason(cx, GC_NORMAL, JS::gcreason::MEM_PRESSURE);
+        sJihadGcBusy = false;
         fprintf(stderr, "[jihad-bs] memory guard: a full collection in the running script took %lld ms\n",
                 (long long)(JihadNowMs() - t0));
     }

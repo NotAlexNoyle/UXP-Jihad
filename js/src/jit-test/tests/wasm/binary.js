@@ -299,7 +299,7 @@ function invalidTableSection0() {
     return { name: tableId, body };
 }
 
-assertErrorMessage(() => wasmEval(moduleWithSections([invalidTableSection0()])), CompileError, /number of tables must be exactly one/);
+wasmEval(moduleWithSections([invalidTableSection0()]));   // Jihad: none is the standard's
 
 wasmEval(moduleWithSections([memorySection(0)]));
 
@@ -309,7 +309,7 @@ function invalidMemorySection0() {
     return { name: memoryId, body };
 }
 
-assertErrorMessage(() => wasmEval(moduleWithSections([invalidMemorySection0()])), CompileError, /number of memories must be exactly one/);
+wasmEval(moduleWithSections([invalidMemorySection0()]));
 
 // Test early 'end'
 const bodyMismatch = /function body length mismatch/;

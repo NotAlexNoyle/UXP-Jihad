@@ -113,7 +113,7 @@ class FunctionValidator
             *type = ExprType(unchecked);
             return true;
           default:
-            d_.lacks(unchecked < 0x40 || Decoder::laterType(unchecked));   // Jihad (T-755); below 0x40: a signature by its index
+            d_.lacks(d_.laterBlockType(unchecked));   // Jihad (T-755)
             return fail("invalid inline block type");
         }
     }

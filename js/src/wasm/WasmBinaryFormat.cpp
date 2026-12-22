@@ -78,6 +78,7 @@ wasm::DecodeTypeSection(Decoder& d, SigWithIdVector* sigs)
 
     if (numSigs > MaxSigs)
         return d.fail("too many signatures");
+    d.setNumTypes(numSigs);
 
     if (!sigs->resize(numSigs))
         return false;
@@ -238,7 +239,7 @@ wasm::DecodeTableLimits(Decoder& d, TableDescVector* tables)
         return false;
 
     if (tables->length())
-        return d.fail("already have default table");
+        return d.lacks(true).fail("already have default table");
 
     return tables->emplaceBack(TableKind::AnyFunction, limits);
 }
@@ -253,7 +254,7 @@ wasm::GlobalIsJSCompatible(Decoder& d, ValType type, bool isMutable)
         break;
       case ValType::I64:
         if (!jit::JitOptions.wasmTestMode)
-            return d.fail("can't import/export an Int64 global to JS");
+            return d.lacks(true).fail("can't import/export an Int64 global to JS");
         break;
       default:
         return d.fail("unexpected variable type in global import/export");
@@ -614,7 +615,7 @@ bool
 wasm::DecodeMemoryLimits(Decoder& d, bool hasMemory, Limits* memory)
 {
     if (hasMemory)
-        return d.fail("already have default memory");
+        return d.lacks(true).fail("already have default memory");
 
     if (!DecodeLimits(d, memory))
         return false;
@@ -653,8 +654,13 @@ wasm::DecodeMemorySection(Decoder& d, bool hasMemory, Limits* memory, bool *pres
     if (!d.readVarU32(&numMemories))
         return d.fail("failed to read number of memories");
 
+    // Jihad: a section of none is the standard's
+    if (numMemories == 0) {
+        *present = false;
+        return d.finishSection(sectionStart, sectionSize, "memory");
+    }
     if (numMemories != 1)
-        return d.lacks(numMemories > 1 && numMemories <= 100).fail("the number of memories must be exactly one");
+        return d.lacks(numMemories <= 100).fail("the number of memories must be exactly one");
 
     if (!DecodeMemoryLimits(d, hasMemory, memory))
         return false;
@@ -682,7 +688,7 @@ Decoder::laterSection() const
     UniqueChars unused;
     Decoder d(beg_, end_, &unused);
     uint32_t u32;
-    if (!d.readFixedU32(&u32) || !d.readFixedU32(&u32))
+    if (!d.readFixedU32(&u32) || u32 != MagicNumber || !d.readFixedU32(&u32) || u32 != EncodingVersion)
         return false;
     while (!d.done()) {
         uint32_t id, size;

@@ -414,8 +414,11 @@ DecodeTableSection(Decoder& d, ModuleGeneratorData* init)
     if (!d.readVarU32(&numTables))
         return d.fail("failed to read number of tables");
 
+    // Jihad: a section of none is the standard's
+    if (numTables == 0)
+        return d.finishSection(sectionStart, sectionSize, "table");
     if (numTables != 1)
-        return d.lacks(numTables > 1 && numTables <= 100).fail("the number of tables must be exactly one");
+        return d.lacks(numTables <= 100).fail("the number of tables must be exactly one");
 
     if (!DecodeTableLimits(d, &init->tables))
         return false;

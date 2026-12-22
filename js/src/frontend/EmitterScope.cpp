@@ -186,15 +186,27 @@ const LargeScopeNamesCache::Map*
 LargeScopeNamesCache::get(Scope* scope)
 {
     for (Entry& e : entries) {
-        if (e.scope == scope)
+        if (e.scope == scope) {
+            e.used = searches;
             return &e.map;
+        }
     }
     if (BindingIter(scope).namesLength() < MinNames)
         return nullptr;
 
-    Entry& e = entries[next];
-    next = (next + 1) % mozilla::ArrayLength(entries);
+    Entry* oldest = &entries[0];
+    for (Entry& e : entries) {
+        if (!e.scope || searches - e.used > searches - oldest->used) {
+            oldest = &e;
+            if (!e.scope)
+                break;
+        }
+    }
+    if (oldest->scope && searches - oldest->used <= 8)
+        return nullptr;
+    Entry& e = *oldest;
     e.scope = nullptr;
+    e.used = searches;
     if (e.map.initialized())
         e.map.clear();
     else if (!e.map.init())
@@ -228,6 +240,8 @@ LargeScopeNamesCache::get(Scope* scope)
 EmitterScope::searchInEnclosingScope(ExclusiveContext* cx, JSAtom* name, Scope* scope, uint8_t hops)
 {
     LargeScopeNamesCache* const large = cx->isJSContext() ? &cx->asJSContext()->caches.largeScopeNamesCache : nullptr;
+    if (large)
+        large->searches++;
     auto inLarge = [&](Scope* s, bool* known) {
         Maybe<NameLocation> loc;
         const LargeScopeNamesCache::Map* const names = large ? large->get(s) : nullptr;
