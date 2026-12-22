@@ -113,6 +113,7 @@ class FunctionValidator
             *type = ExprType(unchecked);
             return true;
           default:
+            d_.lacks(unchecked < 0x40 || Decoder::laterType(unchecked));   // Jihad (T-755); below 0x40: a signature by its index
             return fail("invalid inline block type");
         }
     }
@@ -177,6 +178,7 @@ class FunctionValidator
 
     [[nodiscard]] bool unrecognizedOpcode(uint32_t expr) {
         UniqueChars error(JS_smprintf("unrecognized opcode: %x", expr));
+        d_.lacks(Decoder::laterOpcode(expr));   // Jihad (T-755)
         return error && fail(error.get());
     }
 

@@ -415,7 +415,7 @@ DecodeTableSection(Decoder& d, ModuleGeneratorData* init)
         return d.fail("failed to read number of tables");
 
     if (numTables != 1)
-        return d.fail("the number of tables must be exactly one");
+        return d.lacks(numTables > 1 && numTables <= 100).fail("the number of tables must be exactly one");
 
     if (!DecodeTableLimits(d, &init->tables))
         return false;
@@ -561,7 +561,7 @@ DecodeExport(Decoder& d, ModuleGenerator& mg, CStringSet* dupSet)
         return mg.addGlobalExport(Move(fieldName), globalIndex);
       }
       default:
-        return d.fail("unexpected export kind");
+        return d.lacks(exportKind == 4).fail("unexpected export kind");
     }
 
     MOZ_CRASH("unreachable");
@@ -732,7 +732,7 @@ DecodeElemSection(Decoder& d, ModuleGenerator& mg)
 
         MOZ_ASSERT(mg.tables().length() <= 1);
         if (tableIndex >= mg.tables().length())
-            return d.fail("table index out of range");
+            return d.lacks(tableIndex >= 1 && tableIndex <= 7).fail("table index out of range");   // the later segments' flags stand here
 
         InitExpr offset;
         if (!DecodeInitializerExpression(d, mg.globals(), ValType::I32, &offset))
@@ -849,12 +849,9 @@ CompileArgs::initFromContext(ExclusiveContext* cx, ScriptedCaller&& scriptedCall
     return assumptions.initBuildIdFromContext(cx);
 }
 
-SharedModule
-wasm::Compile(const ShareableBytes& bytecode, const CompileArgs& args, UniqueChars* error)
+static SharedModule
+CompileWith(Decoder& d, const ShareableBytes& bytecode, const CompileArgs& args, UniqueChars* error)
 {
-    MOZ_RELEASE_ASSERT(wasm::HaveSignalHandlers());
-
-    Decoder d(bytecode.begin(), bytecode.end(), error);
 
     auto init = js::MakeUnique<ModuleGeneratorData>();
     if (!init)
@@ -910,4 +907,16 @@ wasm::Compile(const ShareableBytes& bytecode, const CompileArgs& args, UniqueCha
     MOZ_ASSERT(!*error, "unreported error in decoding");
 
     return mg.finish(bytecode);
+}
+
+SharedModule
+wasm::Compile(const ShareableBytes& bytecode, const CompileArgs& args, UniqueChars* error, bool* lacks)
+{
+    MOZ_RELEASE_ASSERT(wasm::HaveSignalHandlers());
+
+    Decoder d(bytecode.begin(), bytecode.end(), error);
+    SharedModule module = CompileWith(d, bytecode, args, error);
+    if (lacks)
+        *lacks = !module && *error && (d.missing() || d.laterSection());
+    return module;
 }

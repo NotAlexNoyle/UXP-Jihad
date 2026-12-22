@@ -220,6 +220,7 @@ class Decoder
     const uint8_t* const end_;
     const uint8_t* cur_;
     UniqueChars* error_;
+    bool missing_ = false;
 
     template <class T>
     [[nodiscard]] bool read(T* out) {
@@ -317,6 +318,19 @@ class Decoder
 
     bool fail(const char* msg, ...) MOZ_FORMAT_PRINTF(2, 3);
     bool fail(UniqueChars msg);
+
+    // Jihad (T-755, cavekit-webassembly.md R6): what refused the module is the mark of a later WebAssembly feature, not a
+    // mistake in a module of the first standard. Set beside the fail() of it; the page's error is the same.
+    Decoder& lacks(bool later) { missing_ = missing_ || later; return *this; }
+    bool missing() const { return missing_; }
+    // By the values the later features took: value and reference types, the opcodes, the limits' bits
+    static bool laterType(uint32_t type) { return type >= 0x63 && type <= 0x7b; }
+    static bool laterOpcode(uint32_t op) {
+        return (op >= 0x06 && op <= 0x0a) || (op >= 0x12 && op <= 0x15) || op == 0x18 || op == 0x19 || op == 0x1c ||
+               op == 0x1f || op == 0x25 || op == 0x26 || (op >= 0xd0 && op <= 0xd6) || (op >= 0xfb && op <= 0xfe);
+    }
+    // the sections for them that this decoder does not know: the count of data segments, and the exceptions' tags
+    bool laterSection() const;
     void clearError() {
         if (error_)
             error_->reset();

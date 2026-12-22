@@ -54,6 +54,7 @@
 #include "mozilla/dom/DOMExceptionBinding.h"
 #include "mozilla/dom/ErrorEvent.h"
 #include "mozilla/dom/ScriptSettings.h"
+#include "WorkerPrivate.h"
 #include "nsAXPCNativeCallContext.h"
 #include "mozilla/CycleCollectedJSContext.h"
 
@@ -2322,6 +2323,42 @@ private:
   JS::AsyncTask* mTask;
 };
 
+// Jihad (T-755, cavekit-webassembly.md R6): a page, or a worker of it, was refused a WebAssembly module for a feature the
+// engine lacks. The embedder hears it as "jihad-wasm-lacks" with the page's outer window, on the next turn of the event
+// loop: the page's error waits for nothing.
+static void
+JihadWasmLacks(JSContext* aCx)
+{
+  uint64_t id = 0;
+  if (NS_IsMainThread()) {
+    nsGlobalWindow* win = xpc::CurrentWindowOrNull(aCx);
+    if (win) {
+      id = win->WindowID();
+    }
+  } else if (workers::WorkerPrivate* worker = workers::GetWorkerPrivateFromContext(aCx)) {
+    id = worker->WindowID();
+  }
+  if (!id) {
+    return;
+  }
+  NS_DispatchToMainThread(NS_NewRunnableFunction([id]() {
+    nsGlobalWindow* inner = nsGlobalWindow::GetInnerWindowWithId(id);
+    nsCOMPtr<nsPIDOMWindowOuter> outer = inner ? inner->AsInner()->GetOuterWindow() : nullptr;
+    nsCOMPtr<nsIObserverService> obs = mozilla::services::GetObserverService();
+    // a page that has gone in the meantime is told nothing
+    if (outer && obs && inner->AsInner()->IsCurrentInnerWindow()) {
+      // the page's load, by its top document's window: a frame's or a worker's module counts as the page's
+      nsCOMPtr<nsPIDOMWindowOuter> top = outer->GetTop();
+      nsPIDOMWindowInner* page = top ? top->GetCurrentInnerWindow() : nullptr;
+      if (page) {
+        nsAutoString load;
+        load.AppendInt(page->WindowID());
+        obs->NotifyObservers(outer, "jihad-wasm-lacks", load.get());
+      }
+    }
+  }));
+}
+
 static bool
 StartAsyncTaskCallback(JSContext* aCx, JS::AsyncTask* aTask)
 {
@@ -2381,6 +2418,7 @@ nsJSContext::EnsureStatics()
   JS::SetAsmJSCacheOps(sContext, &asmJSCacheOps);
 
   JS::SetAsyncTaskCallbacks(sContext, StartAsyncTaskCallback, FinishAsyncTaskCallback);
+  js::SetJihadWasmLacksCallback(JihadWasmLacks);
 
   // Set these global xpconnect options...
   Preferences::RegisterCallbackAndCall(SetMemoryHighWaterMarkPrefChangedCallback,

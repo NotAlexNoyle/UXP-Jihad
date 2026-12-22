@@ -59,7 +59,7 @@ struct CompileArgs
 //  - *error is null and the caller should report out-of-memory.
 
 SharedModule
-Compile(const ShareableBytes& bytecode, const CompileArgs& args, UniqueChars* error);
+Compile(const ShareableBytes& bytecode, const CompileArgs& args, UniqueChars* error, bool* lacks = nullptr);   // lacks (Jihad, T-755): refused for a later WebAssembly feature
 
 }  // namespace wasm
 }  // namespace js

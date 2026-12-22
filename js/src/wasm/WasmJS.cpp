@@ -759,6 +759,23 @@ WasmModuleObject::create(ExclusiveContext* cx, Module& module, HandleObject prot
     return obj;
 }
 
+// Jihad (T-755, cavekit-webassembly.md R6): the embedder is told of a module refused for a later WebAssembly feature, for a
+// word to the person. Not of a small one: those are a site asking what there is. validate() does not come here.
+static js::JihadWasmLacksCallback sJihadWasmLacks = nullptr;
+
+JS_FRIEND_API(void)
+js::SetJihadWasmLacksCallback(JihadWasmLacksCallback callback)
+{
+    sJihadWasmLacks = callback;
+}
+
+static void
+TellLacks(JSContext* cx, bool lacks, const ShareableBytes& bytecode)
+{
+    if (lacks && sJihadWasmLacks && bytecode.length() >= 1024)
+        sJihadWasmLacks(cx);
+}
+
 static bool
 GetBufferSource(JSContext* cx, JSObject* obj, unsigned errorNumber, MutableBytes* bytecode)
 {
@@ -826,9 +843,11 @@ WasmModuleObject::construct(JSContext* cx, unsigned argc, Value* vp)
         return false;
 
     UniqueChars error;
-    SharedModule module = Compile(*bytecode, compileArgs, &error);
+    bool lacks = false;
+    SharedModule module = Compile(*bytecode, compileArgs, &error, &lacks);
     if (!module) {
         if (error) {
+            TellLacks(cx, lacks, *bytecode);
             JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_WASM_COMPILE_ERROR,
                                       error.get());
             return false;
@@ -1774,6 +1793,7 @@ struct CompileTask : PromiseTask
     MutableBytes bytecode;
     CompileArgs  compileArgs;
     UniqueChars  error;
+    bool         lacks = false;
     SharedModule module;
 
     CompileTask(JSContext* cx, Handle<PromiseObject*> promise)
@@ -1781,10 +1801,12 @@ struct CompileTask : PromiseTask
     {}
 
     void execute() override {
-        module = Compile(*bytecode, compileArgs, &error);
+        module = Compile(*bytecode, compileArgs, &error, &lacks);
     }
 
     bool finishPromise(JSContext* cx, Handle<PromiseObject*> promise) override {
+        if (!module && error)
+            TellLacks(cx, lacks, *bytecode);
         return module
                ? ResolveCompilation(cx, *module, promise)
                : Reject(cx, compileArgs, Move(error), promise);
@@ -1903,6 +1925,8 @@ struct InstantiateTask : CompileTask
     {}
 
     bool finishPromise(JSContext* cx, Handle<PromiseObject*> promise) override {
+        if (!module && error)
+            TellLacks(cx, lacks, *bytecode);
         return module
                ? ResolveInstantiation(cx, *module, importObj, promise)
                : Reject(cx, compileArgs, Move(error), promise);

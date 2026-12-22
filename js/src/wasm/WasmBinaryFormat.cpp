@@ -60,7 +60,7 @@ DecodeValType(Decoder& d, ModuleKind kind, ValType* type)
       default:
         break;
     }
-    return d.fail("bad type");
+    return d.lacks(Decoder::laterType(unchecked)).fail("bad type");
 }
 
 bool
@@ -83,9 +83,9 @@ wasm::DecodeTypeSection(Decoder& d, SigWithIdVector* sigs)
         return false;
 
     for (uint32_t sigIndex = 0; sigIndex < numSigs; sigIndex++) {
-        uint32_t form;
+        uint32_t form = 0;
         if (!d.readVarU32(&form) || form != uint32_t(TypeCode::Func))
-            return d.fail("expected function form");
+            return d.lacks((form >= 0x4e && form <= 0x50) || form == 0x5e || form == 0x5f).fail("expected function form");
 
         uint32_t numArgs;
         if (!d.readVarU32(&numArgs))
@@ -108,7 +108,7 @@ wasm::DecodeTypeSection(Decoder& d, SigWithIdVector* sigs)
             return d.fail("bad number of function returns");
 
         if (numRets > 1)
-            return d.fail("too many returns in signature");
+            return d.lacks(true).fail("too many returns in signature");
 
         ExprType result = ExprType::Void;
 
@@ -231,7 +231,7 @@ wasm::DecodeTableLimits(Decoder& d, TableDescVector* tables)
         return d.fail("expected table element type");
 
     if (elementType != uint32_t(TypeCode::AnyFunc))
-        return d.fail("expected 'anyfunc' element type");
+        return d.lacks(Decoder::laterType(elementType)).fail("expected 'anyfunc' element type");
 
     Limits limits;
     if (!DecodeLimits(d, &limits))
@@ -260,7 +260,7 @@ wasm::GlobalIsJSCompatible(Decoder& d, ValType type, bool isMutable)
     }
 
     if (isMutable)
-        return d.fail("can't import/export mutable globals in the MVP");
+        return d.lacks(true).fail("can't import/export mutable globals in the MVP");
 
     return true;
 }
@@ -317,7 +317,7 @@ DecodeImport(Decoder& d, const SigWithIdVector& sigs, Uint32Vector* funcSigIndic
         break;
       }
       default:
-        return d.fail("unsupported import kind");
+        return d.lacks(rawImportKind == 4).fail("unsupported import kind");
     }
 
     return imports->emplaceBack(Move(moduleName), Move(funcName), importKind);
@@ -516,16 +516,16 @@ wasm::DecodeInitializerExpression(Decoder& d, const GlobalDescVector& globals, V
         break;
       }
       default: {
-        return d.fail("unexpected initializer expression");
+        return d.lacks(Decoder::laterOpcode(op)).fail("unexpected initializer expression");
       }
     }
 
     if (expected != init->type())
         return d.fail("type mismatch: initializer type and expected type don't match");
 
-    uint16_t end;
+    uint16_t end = 0;
     if (!d.readOp(&end) || end != uint16_t(Op::End))
-        return d.fail("failed to read end of initializer expression");
+        return d.lacks((end >= 0x6a && end <= 0x6c) || (end >= 0x7c && end <= 0x7e) || end == 0x23 || (end >= 0x41 && end <= 0x44)).fail("failed to read end of initializer expression");
 
     return true;
 }
@@ -538,7 +538,7 @@ wasm::DecodeLimits(Decoder& d, Limits* limits)
         return d.fail("expected flags");
 
     if (flags & ~uint32_t(0x1))
-        return d.fail("unexpected bits set in flags: %" PRIu32, (flags & ~uint32_t(0x1)));
+        return d.lacks(flags <= 7).fail("unexpected bits set in flags: %" PRIu32, (flags & ~uint32_t(0x1)));
 
     if (!d.readVarU32(&limits->initial))
         return d.fail("expected initial length");
@@ -586,7 +586,7 @@ wasm::DecodeDataSection(Decoder& d, bool usesMemory, uint32_t minMemoryByteLengt
             return d.fail("expected linear memory index");
 
         if (linearMemoryIndex != 0)
-            return d.fail("linear memory index must currently be 0");
+            return d.lacks(linearMemoryIndex <= 2).fail("linear memory index must currently be 0");
 
         DataSegment seg;
         if (!DecodeInitializerExpression(d, globals, ValType::I32, &seg.offset))
@@ -654,7 +654,7 @@ wasm::DecodeMemorySection(Decoder& d, bool hasMemory, Limits* memory, bool *pres
         return d.fail("failed to read number of memories");
 
     if (numMemories != 1)
-        return d.fail("the number of memories must be exactly one");
+        return d.lacks(numMemories > 1 && numMemories <= 100).fail("the number of memories must be exactly one");
 
     if (!DecodeMemoryLimits(d, hasMemory, memory))
         return false;
@@ -674,6 +674,25 @@ wasm::DecodeUnknownSections(Decoder& d)
     }
 
     return true;
+}
+
+bool
+Decoder::laterSection() const
+{
+    UniqueChars unused;
+    Decoder d(beg_, end_, &unused);
+    uint32_t u32;
+    if (!d.readFixedU32(&u32) || !d.readFixedU32(&u32))
+        return false;
+    while (!d.done()) {
+        uint32_t id, size;
+        if (!d.readVarU32(&id) || !d.readVarU32(&size) || size > d.bytesRemain())
+            return false;
+        if (id == 12 || id == 13)
+            return true;
+        d.cur_ += size;
+    }
+    return false;
 }
 
 bool

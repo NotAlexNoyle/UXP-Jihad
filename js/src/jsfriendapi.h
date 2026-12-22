@@ -672,6 +672,14 @@ inline void AssertSameCompartment(JSObject* objA, JSObject* objB) {}
 JS_FRIEND_API(void)
 NotifyAnimationActivity(JSObject* obj);
 
+/*
+ * Jihad (T-755): called on the context whose page or worker compiled a WebAssembly module of 1024 bytes or more that was
+ * refused for a feature this engine lacks. It must run no script. Set once, before any script runs.
+ */
+typedef void (*JihadWasmLacksCallback)(JSContext* cx);
+JS_FRIEND_API(void)
+SetJihadWasmLacksCallback(JihadWasmLacksCallback callback);
+
 /**
  * Return the outermost enclosing function (script) of the scripted caller.
  * This function returns nullptr in several cases:
