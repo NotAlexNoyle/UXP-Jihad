@@ -1565,6 +1565,7 @@ WebGLContext::PresentScreenBuffer()
     }
 
     mShouldPresent = false;
+    mJihadGiven = 0;   // Jihad (T-667)
 
     return true;
 }
@@ -2331,10 +2332,24 @@ ImplCycleCollectionUnlink(std::vector<IndexedBufferBinding>& field)
 
 ////
 
+// Jihad (T-667): first of the fields below. A run held by a canvas that is garbage is never seen, and making it at the
+// next use of the context (a deleted object's) would read the vertex array and buffers that are being let go.
+void
+ImplCycleCollectionTraverse(nsCycleCollectionTraversalCallback&, const UniquePtr<WebGLContext::JihadHeldLetters>&, const char*, uint32_t = 0)
+{
+}
+
+void
+ImplCycleCollectionUnlink(UniquePtr<WebGLContext::JihadHeldLetters>& field)
+{
+    if (field) field->Drop();
+}
+
 NS_IMPL_CYCLE_COLLECTING_ADDREF(WebGLContext)
 NS_IMPL_CYCLE_COLLECTING_RELEASE(WebGLContext)
 
 NS_IMPL_CYCLE_COLLECTION_WRAPPERCACHE(WebGLContext,
+  mJihadHeld,
   mCanvasElement,
   mOffscreenCanvas,
   mExtensions,

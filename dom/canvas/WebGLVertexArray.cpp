@@ -71,9 +71,18 @@ WebGLVertexArray::IsVertexArray() const
     return IsVertexArrayImpl();
 }
 
-NS_IMPL_CYCLE_COLLECTION_WRAPPERCACHE(WebGLVertexArray,
-                                      mAttribs,
-                                      mElementArrayBuffer)
+// NS_IMPL_CYCLE_COLLECTION_WRAPPERCACHE, but for one line. Jihad (T-667): the bound one is garbage only with its context,
+// whose held run would read mAttribs while a buffer let go below makes the context current.
+NS_IMPL_CYCLE_COLLECTION_CLASS(WebGLVertexArray)
+NS_IMPL_CYCLE_COLLECTION_UNLINK_BEGIN(WebGLVertexArray)
+    if (!tmp->IsDeleted() && tmp->mContext->mBoundVertexArray == tmp) tmp->mContext->JihadDropHeld();
+    NS_IMPL_CYCLE_COLLECTION_UNLINK(mAttribs, mElementArrayBuffer)
+    NS_IMPL_CYCLE_COLLECTION_UNLINK_PRESERVED_WRAPPER
+NS_IMPL_CYCLE_COLLECTION_UNLINK_END
+NS_IMPL_CYCLE_COLLECTION_TRAVERSE_BEGIN(WebGLVertexArray)
+    NS_IMPL_CYCLE_COLLECTION_TRAVERSE(mAttribs, mElementArrayBuffer)
+NS_IMPL_CYCLE_COLLECTION_TRAVERSE_END
+NS_IMPL_CYCLE_COLLECTION_TRACE_WRAPPERCACHE(WebGLVertexArray)
 
 NS_IMPL_CYCLE_COLLECTION_ROOT_NATIVE(WebGLVertexArray, AddRef)
 NS_IMPL_CYCLE_COLLECTION_UNROOT_NATIVE(WebGLVertexArray, Release)

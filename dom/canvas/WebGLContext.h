@@ -1937,6 +1937,7 @@ protected:
     const bool mAllowFBInvalidation;
 
     // Jihad (T-667): WebGLContextDraw.cpp's end
+public:
     struct JihadHeldLetters {
         // the buffer bound to ARRAY_BUFFER at the last drawArrays; null once the context is used for anything else
         WebGLBuffer* mBuffer = nullptr;
@@ -1945,20 +1946,24 @@ protected:
         struct Draw { GLenum mode; GLint first; GLsizei count; };
         std::vector<uint8_t> mBytes;
         std::vector<Draw> mDraws;                 // none without bytes before it
+        void Drop() { mBuffer = nullptr; mBytes.clear(); mDraws.clear(); }
     };
+protected:
     UniquePtr<JihadHeldLetters> mJihadHeld;
-    uint32_t mJihadDraws = 0;   // counted for WebGLBuffer::JihadSubData, as are the next two
+    uint32_t mJihadDraws = 0;   // counted for WebGLBuffer::JihadSubData, as is the next
     size_t mJihadCopies = 0;
-    size_t mJihadGiven = 0;
+    size_t mJihadGiven = 0;     // bytes JihadGive has given since the last frame shown
     GLuint mJihadSide = 0;      // the buffer JihadDrawArrays gives a stale one's vertices to
     bool mJihadZeros = false;
     void JihadInitHeld();
-    bool JihadHoldUpload(GLenum target, const WebGLBuffer* buffer, uint64_t start, size_t len, const uint8_t* data);
+    bool JihadHoldUpload(GLenum target, const WebGLBuffer* buffer, size_t start, size_t len, const uint8_t* data);
     bool JihadHoldDraw(GLenum mode, GLint first, GLsizei count);
     void JihadLetterDrawn();
     void JihadDrawArrays(const JihadHeldLetters::Draw* draws, size_t count);
     bool JihadDrawFromSide(const JihadHeldLetters::Draw* draws, size_t count);
     void JihadFreshen();
+    void JihadGive(GLenum target, size_t bytes, const void* data, GLenum usage);
+    void JihadDropHeld() { if (mJihadHeld) mJihadHeld->Drop(); }
     void JihadEndHeld();
     static void JihadContextUsed(void* webgl);
 

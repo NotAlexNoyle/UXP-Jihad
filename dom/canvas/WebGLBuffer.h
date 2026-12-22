@@ -116,6 +116,7 @@ protected:
     UniqueFreePtr<uint8_t> mJihadCopy;    // Jihad (T-667): what the GL's buffer holds
     bool mJihadZeros = false;   // it holds zeros, and a copy can be made when it is wanted
     uint32_t mJihadDraws = 0;   // the context's draws when the GL's buffer was last given as a whole
+    uint64_t mJihadAside = 0;   // bytes of a stale one drawn from the side buffer since its last change
     bool mJihadStale = false;   // the copy is newer than the GL's buffer: WebGLContext::JihadDrawArrays, JihadFreshen
     void JihadStored(const void* data);
     bool JihadMakeCopy(const void* data);

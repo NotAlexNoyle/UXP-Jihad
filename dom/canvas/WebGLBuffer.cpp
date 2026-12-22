@@ -149,6 +149,7 @@ WebGLBuffer::BufferData(GLenum target, size_t size, const void* data, GLenum usa
 
     // Warning: Possibly shared memory.  See bug 1225033.
     if (!ElementArrayCacheBufferData(data, size)) {
+        JihadDropCopy();   // Jihad (T-667): it counts by mByteLength
         mByteLength = 0;
         mContext->ErrorOutOfMemory("%s: Failed update index buffer cache.", funcName);
     }
@@ -338,30 +339,24 @@ WebGLBuffer::JihadSubData(GLenum target, size_t start, size_t len, const void* d
         mJihadZeros = false;
     }
     if (mJihadCopy) memcpy(mJihadCopy.get() + start, data, len);
-    if (mJihadStale) return true;
-    if (mJihadDraws == mContext->mJihadDraws) return false;   // not drawn from since
-    if (mJihadCopy) {
-        mJihadStale = true;
+    mJihadAside = 0;
+    if (!mJihadStale && mJihadDraws == mContext->mJihadDraws) return false;   // not drawn from since
+    if (!start && len == mByteLength) {
+        mContext->JihadGive(target, len, data, mUsage);
+        mJihadDraws = mContext->mJihadDraws;
+        mJihadStale = false;
         return true;
     }
-    if (start || len != mByteLength) return false;
-    mContext->gl->fBufferData(target, mByteLength, data, mUsage);
-    mJihadDraws = mContext->mJihadDraws;
-    return true;
+    if (mJihadCopy) mJihadStale = true;
+    return mJihadStale;
 }
 
-// The stale buffer, bound to target, as its copy. The driver keeps what a waiting draw still reads until the GPU is done
-// with it, so a page that makes it take much between two frames is made to wait: unbounded, it ended the browser (n12).
+// The stale buffer, bound to target, as its copy, for a draw that is counted already and reads it next
 void
 WebGLBuffer::JihadGiveWhole(GLenum target)
 {
-    mContext->mJihadGiven += mByteLength;
-    if (mContext->mJihadGiven > (16 << 20)) {
-        mContext->gl->fFinish();
-        mContext->mJihadGiven = mByteLength;
-    }
-    mContext->gl->fBufferData(target, mByteLength, mJihadCopy.get(), mUsage);
-    mJihadDraws = mContext->mJihadDraws;
+    mContext->JihadGive(target, mByteLength, mJihadCopy.get(), mUsage);
+    mJihadDraws = mContext->mJihadDraws - 1;
     mJihadStale = false;
 }
 

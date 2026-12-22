@@ -1423,7 +1423,7 @@ WebGLContext::JihadContextUsed(void* arg)
 
 // true: the upload is held
 bool
-WebGLContext::JihadHoldUpload(GLenum target, const WebGLBuffer* buffer, uint64_t start, size_t len, const uint8_t* data)
+WebGLContext::JihadHoldUpload(GLenum target, const WebGLBuffer* buffer, size_t start, size_t len, const uint8_t* data)
 {
     auto& h = *mJihadHeld;
     if (!h.mBuffer || target != LOCAL_GL_ARRAY_BUFFER || buffer != h.mBuffer || !len || len > kJihadMaxLetter) return false;
@@ -1472,6 +1472,19 @@ WebGLContext::JihadLetterDrawn()
     h.mProgram = mCurrentProgram;
 }
 
+// glBufferData to the buffer bound to target. The driver keeps what a waiting draw still reads until the GPU is done with
+// it, so a page that makes it take much between two frames is made to wait: unbounded, it ended the browser (n12).
+void
+WebGLContext::JihadGive(GLenum target, size_t bytes, const void* data, GLenum usage)
+{
+    mJihadGiven += bytes;
+    if (mJihadGiven > (16 << 20)) {
+        gl->fFinish();
+        mJihadGiven = bytes;
+    }
+    gl->fBufferData(target, bytes, data, usage);
+}
+
 // drawArrays, one or a held run of them, whose buffers may be stale (WebGLBuffer::JihadSubData)
 void
 WebGLContext::JihadDrawArrays(const JihadHeldLetters::Draw* draws, size_t count)
@@ -1482,7 +1495,8 @@ WebGLContext::JihadDrawArrays(const JihadHeldLetters::Draw* draws, size_t count)
 }
 
 // The vertices of these draws alone, from the stale buffer's copy, in a buffer of their own: where all enabled attributes
-// come from that one buffer at one stride, and it is worth it. The page's pointers are put back.
+// come from that one buffer at one stride, and it is worth it: once as much as the whole has gone this way with no change
+// between, the whole is given. The page's pointers are put back.
 bool
 WebGLContext::JihadDrawFromSide(const JihadHeldLetters::Draw* draws, size_t count)
 {
@@ -1507,10 +1521,16 @@ WebGLContext::JihadDrawFromSide(const JihadHeldLetters::Draw* draws, size_t coun
     }
     const uint64_t from = first * stride + low, to = (end - 1) * stride + high;
     if (to > buffer->mByteLength || to - from > buffer->mByteLength / 2) return false;
+    buffer->mJihadAside += to - from;
+    if (buffer->mJihadAside > buffer->mByteLength) return false;
 
     if (!mJihadSide) gl->fGenBuffers(1, &mJihadSide);
     gl->fBindBuffer(LOCAL_GL_ARRAY_BUFFER, mJihadSide);
-    gl->fBufferData(LOCAL_GL_ARRAY_BUFFER, to - from, buffer->mJihadCopy.get() + from, LOCAL_GL_STREAM_DRAW);
+    {
+        gl::GLContext::LocalErrorScope errorScope(*gl);
+        JihadGive(LOCAL_GL_ARRAY_BUFFER, to - from, buffer->mJihadCopy.get() + from, LOCAL_GL_STREAM_DRAW);
+        if (errorScope.GetError()) return false;   // no room: JihadFreshen binds the page's buffer again
+    }
     for (uint32_t i = 0; i < attribs.Length(); i++) {
         const auto& a = attribs[i];
         if (a.mEnabled) gl->fVertexAttribPointer(i, a.Size(), a.Type(), a.Normalized(), stride, reinterpret_cast<const void*>(uintptr_t(a.ByteOffset() - low)));
