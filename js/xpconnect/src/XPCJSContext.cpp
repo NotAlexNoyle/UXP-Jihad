@@ -1291,6 +1291,10 @@ XPCJSContext::InterruptCallback(JSContext* cx)
     // Jihad: a full collection the embedder's memory guard asked for (jihad_js_request_gc, above)
     if (sJihadGcRequested.compareExchange(true, false)) {
         const int64_t t0 = JihadNowMs();
+        // The running page keeps its compiled code, as an animated one does: the 1.8.8 client's load had it thrown away and
+        // made again 73 times (docs/rounds/eagler-2026-12-21, n12).
+        JSObject* const global = JS::CurrentGlobalOrNull(cx);
+        if (global) js::NotifyAnimationActivity(global);
         JS::PrepareForFullGC(cx);
         JS::GCForReason(cx, GC_NORMAL, JS::gcreason::MEM_PRESSURE);
         fprintf(stderr, "[jihad-bs] memory guard: a full collection in the running script took %lld ms\n",
