@@ -425,6 +425,8 @@ WebGLContext::BufferSubDataImpl(GLenum target, WebGLsizeiptr dstByteOffset,
 
     ////
 
+    if (mJihadHeld && JihadHoldUpload(target, buffer, dstByteOffset, dataLen, data)) return;   // Jihad (T-667)
+
     MakeContextCurrent();
     const ScopedLazyBind lazyBind(gl, target, buffer);
 

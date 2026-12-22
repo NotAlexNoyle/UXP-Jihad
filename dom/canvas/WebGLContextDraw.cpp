@@ -6,6 +6,7 @@
 #include "WebGLContext.h"
 
 #include "GLContext.h"
+#include "GLContextEGL.h"   // Jihad (T-667)
 #include "mozilla/CheckedInt.h"
 #include "mozilla/UniquePtrExtensions.h"
 #include "nsPrintfCString.h"
@@ -69,6 +70,7 @@ public:
     ScopedResolveTexturesForDraw(WebGLContext* webgl, const char* funcName,
                                  bool* const out_error);
     ~ScopedResolveTexturesForDraw();
+    bool Rebinds() const { return !mRebindRequests.empty(); }   // Jihad (T-667)
 };
 
 bool
@@ -631,6 +633,8 @@ WebGLContext::DrawArrays(GLenum mode, GLint first, GLsizei vertCount)
     if (IsContextLost())
         return;
 
+    if (mJihadHeld && JihadHoldDraw(mode, first, vertCount)) return;   // Jihad (T-667)
+
     MakeContextCurrent();
 
     bool error = false;
@@ -658,6 +662,7 @@ WebGLContext::DrawArrays(GLenum mode, GLint first, GLsizei vertCount)
 
     Draw_cleanup(funcName);
     scopedTF.Advance();
+    if (mJihadHeld && !scopedResolve.Rebinds()) JihadLetterDrawn();   // Jihad (T-667)
 }
 
 void
@@ -1344,6 +1349,113 @@ WebGLContext::FakeBlackTexture::~FakeBlackTexture()
 {
     mGL->MakeCurrent();
     mGL->fDeleteTextures(1, &mGLName);
+}
+
+////////////////////////////////////////
+// Jihad (T-667): the Adreno 220 and a page that draws its text a letter at a time: bufferSubData of the letter's vertices
+// behind the last one's in one buffer, drawArrays, and again (EaglercraftX 1.8.8, some 425 times a frame). The driver
+// takes each upload into a buffer that a draw still waits to read as a change to the whole of it, and that costs more than
+// all the rest of the frame and, past some number, loses letters.
+//
+// So a run of such pairs is held: after a drawArrays, a small upload to the same buffer is kept here, and the next if it
+// begins where that one ended, and so is a drawArrays that reads nothing behind them. At the first use of the context for anything else (every WebGL call
+// but those two, a frame shown, a readback: all make the context current first, and that is where we are told), the held
+// bytes go up in one bufferSubData and the held draws are made in their order. The draw before a run is made as it
+// comes, with all of a draw's checks; the ones held after it find the very state it left, no other call having come
+// between them. No held draw reads a byte that a later held upload writes, so one upload before them all is the same.
+
+static const size_t kJihadMaxLetter = 4096, kJihadMaxHeldBytes = 256 * 1024, kJihadMaxHeldDraws = 4096;
+
+void
+WebGLContext::JihadInitHeld()
+{
+    if (IsWebGL2() || !gl->WorkAroundDriverBugs() || gl->Renderer() != gl::GLRenderer::AdrenoTM220 ||
+        gl->GetContextType() != gl::GLContextType::EGL)
+    {
+        return;
+    }
+    mJihadHeld.reset(new JihadHeldLetters);
+    auto egl = gl::GLContextEGL::Cast(gl);
+    egl->mJihadOnCurrentArg = this;
+    egl->mJihadOnCurrent = JihadContextUsed;
+}
+
+void
+WebGLContext::JihadEndHeld()   // the context has just been made current, so nothing is held
+{
+    if (!mJihadHeld) return;
+    auto egl = gl::GLContextEGL::Cast(gl);
+    egl->mJihadOnCurrent = nullptr;
+    egl->mJihadOnCurrentArg = nullptr;
+    mJihadHeld = nullptr;
+}
+
+/*static*/ void
+WebGLContext::JihadContextUsed(void* arg)
+{
+    const auto webgl = static_cast<WebGLContext*>(arg);
+    auto& h = *webgl->mJihadHeld;
+    h.mBuffer = nullptr;   // first: whatever the calls below do, they do not come back here with something held
+    if (h.mBytes.empty()) return;
+
+    // GL's own state is what it was at the run's first draw, whatever our copies of it say by now (some calls change those
+    // before they make the context current), so nothing here reads them.
+    std::vector<uint8_t> bytes; bytes.swap(h.mBytes);
+    std::vector<JihadHeldLetters::Draw> draws; draws.swap(h.mDraws);
+    gl::GLContext* const gl = webgl->gl;
+    gl->fBufferSubData(LOCAL_GL_ARRAY_BUFFER, h.mStart, bytes.size(), bytes.data());
+    for (const auto& d : draws) gl->fDrawArrays(d.mode, d.first, d.count);
+    bytes.clear(); bytes.swap(h.mBytes);   // their room is used again
+    draws.clear(); draws.swap(h.mDraws);
+}
+
+// true: the upload is held
+bool
+WebGLContext::JihadHoldUpload(GLenum target, const WebGLBuffer* buffer, uint64_t start, size_t len, const uint8_t* data)
+{
+    auto& h = *mJihadHeld;
+    if (!h.mBuffer || target != LOCAL_GL_ARRAY_BUFFER || buffer != h.mBuffer || !len || len > kJihadMaxLetter) return false;
+    if (h.mBytes.empty()) {
+        h.mStart = h.mEnd = start;
+    } else if (start != h.mEnd || h.mBytes.size() + len > kJihadMaxHeldBytes) {
+        return false;
+    }
+    h.mBytes.insert(h.mBytes.end(), data, data + len);
+    h.mEnd += len;
+    return true;
+}
+
+// true: the draw is held. The questions of DrawArrays_check that this draw's own numbers can answer differently are asked
+// again; one with a doubt goes the usual way, and gets its error there.
+bool
+WebGLContext::JihadHoldDraw(GLenum mode, GLint first, GLsizei count)
+{
+    auto& h = *mJihadHeld;
+    if (!h.mBuffer || h.mBytes.empty() || h.mDraws.size() >= kJihadMaxHeldDraws) return false;
+    if (mBoundArrayBuffer != h.mBuffer || mCurrentProgram != h.mProgram || !mBufferFetchingIsVerified) return false;
+    if (mode > LOCAL_GL_TRIANGLE_FAN || first < 0 || count <= 0) return false;
+    const uint64_t verts = uint64_t(first) + uint64_t(count);
+    if (verts > mMaxFetchedVertices) return false;
+    for (const auto& a : mBoundVertexArray->mAttribs) {
+        if (!a.mEnabled) continue;
+        if (!a.mBuf || a.mDivisor) return false;
+        if (a.mBuf == h.mBuffer && a.ByteOffset() + (verts - 1) * a.ExplicitStride() + a.BytesPerVertex() > h.mEnd) return false;
+    }
+    h.mDraws.push_back({ mode, first, count });
+    return true;
+}
+
+// a drawArrays has been made with all its checks: more like it may follow
+void
+WebGLContext::JihadLetterDrawn()
+{
+    auto& h = *mJihadHeld;
+    h.mBuffer = nullptr;
+    // a draw that needs GL's state changed around it (ScopedDrawCallWrapper) is not one of these
+    if (mNeedsEmulatedLoneDepthStencil) return;
+    if (!mBoundDrawFramebuffer && (mNeedsFakeNoAlpha || mNeedsFakeNoDepth || mNeedsFakeNoStencil)) return;
+    h.mBuffer = mBoundArrayBuffer;
+    h.mProgram = mCurrentProgram;
 }
 
 } // namespace mozilla

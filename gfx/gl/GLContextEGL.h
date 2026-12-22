@@ -153,6 +153,9 @@ protected:
 public:
     // Jihad (T-511): the size of this context's own pbuffer surface (0x0 when it has none)
     mozilla::gfx::IntSize mJihadPbSize;
+    // Jihad (T-667): told each time this context is made current, that is before any use of it (WebGLContext's held letters)
+    void (*mJihadOnCurrent)(void*) = nullptr;
+    void* mJihadOnCurrentArg = nullptr;
 protected:
 public:
     const EGLContext mContext;

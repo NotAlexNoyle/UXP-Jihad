@@ -224,7 +224,7 @@ WebGLContext::DestroyResourcesAndContext()
     if (!gl)
         return;
 
-    gl->MakeCurrent();
+    gl->MakeCurrent(); JihadEndHeld();   // Jihad (T-667)
 
     mBound2DTextures.Clear();
     mBoundCubeMapTextures.Clear();

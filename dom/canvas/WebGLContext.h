@@ -7,6 +7,7 @@
 #define WEBGLCONTEXT_H_
 
 #include <stdarg.h>
+#include <vector>   // Jihad (T-667)
 
 #include "gfxPrefs.h"
 #include "GLContextTypes.h"
@@ -1934,6 +1935,24 @@ protected:
     bool mNeedsEmulatedLoneDepthStencil;
 
     const bool mAllowFBInvalidation;
+
+    // Jihad (T-667): WebGLContextDraw.cpp's end
+    struct JihadHeldLetters {
+        // the buffer bound to ARRAY_BUFFER at the last drawArrays; null once the context is used for anything else
+        const WebGLBuffer* mBuffer = nullptr;
+        const WebGLProgram* mProgram = nullptr;   // useProgram(null) makes no call of GL, so nothing tells us of it
+        uint64_t mStart = 0, mEnd = 0;            // of the held bytes in it
+        struct Draw { GLenum mode; GLint first; GLsizei count; };
+        std::vector<uint8_t> mBytes;
+        std::vector<Draw> mDraws;                 // none without bytes before it
+    };
+    UniquePtr<JihadHeldLetters> mJihadHeld;
+    void JihadInitHeld();
+    bool JihadHoldUpload(GLenum target, const WebGLBuffer* buffer, uint64_t start, size_t len, const uint8_t* data);
+    bool JihadHoldDraw(GLenum mode, GLint first, GLsizei count);
+    void JihadLetterDrawn();
+    void JihadEndHeld();
+    static void JihadContextUsed(void* webgl);
 
     bool Has64BitTimestamps() const;
 

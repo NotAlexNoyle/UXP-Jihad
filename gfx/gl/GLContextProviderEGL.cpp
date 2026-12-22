@@ -464,6 +464,7 @@ GLContextEGL::MakeCurrentImpl(bool aForce) {
         MOZ_ASSERT(sEGLLibrary.CachedCurrentContextMatches());
     }
 
+    if (succeeded && mJihadOnCurrent) mJihadOnCurrent(mJihadOnCurrentArg);   // Jihad (T-667)
     return succeeded;
 }
 

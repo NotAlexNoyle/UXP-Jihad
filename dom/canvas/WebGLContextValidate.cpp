@@ -801,6 +801,7 @@ WebGLContext::InitAndValidateGL(FailureReason* const out_failReason)
 
     mFakeVertexAttrib0BufferObject = 0;
 
+    JihadInitHeld();   // Jihad (T-667)
     return true;
 }
 
