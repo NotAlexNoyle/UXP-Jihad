@@ -19,10 +19,8 @@
 
 #include "mozilla/CheckedInt.h"
 
-#include "jsprf.h"
-
 #include "wasm/WasmBinaryFormat.h"
-#include "wasm/WasmBinaryIterator.h"
+#include "wasm/WasmFunctionValidator.h"
 #include "wasm/WasmGenerator.h"
 #include "wasm/WasmSignalHandlers.h"
 
@@ -35,26 +33,18 @@ using mozilla::IsNaN;
 
 namespace {
 
-struct ValidatingPolicy : OpIterPolicy
-{
-    // Validation is what we're all about here.
-    static const bool Validate = true;
-};
-
-typedef OpIter<ValidatingPolicy> ValidatingOpIter;
-
 class FunctionDecoder
 {
     const ModuleGenerator& mg_;
     const ValTypeVector& locals_;
-    ValidatingOpIter iter_;
+    FunctionValidator iter_;
 
   public:
     FunctionDecoder(const ModuleGenerator& mg, const ValTypeVector& locals, Decoder& d)
       : mg_(mg), locals_(locals), iter_(d)
     {}
     const ModuleGenerator& mg() const { return mg_; }
-    ValidatingOpIter& iter() { return iter_; }
+    FunctionValidator& iter() { return iter_; }
     const ValTypeVector& locals() const { return locals_; }
 
     bool checkHasMemory() {
@@ -67,26 +57,6 @@ class FunctionDecoder
 } // end anonymous namespace
 
 static bool
-DecodeCallArgs(FunctionDecoder& f, const Sig& sig)
-{
-    const ValTypeVector& args = sig.args();
-    uint32_t numArgs = args.length();
-    for (size_t i = 0; i < numArgs; ++i) {
-        ValType argType = args[i];
-        if (!f.iter().readCallArg(argType, numArgs, i, nullptr))
-            return false;
-    }
-
-    return f.iter().readCallArgsEnd(numArgs);
-}
-
-static bool
-DecodeCallReturn(FunctionDecoder& f, const Sig& sig)
-{
-    return f.iter().readCallReturn(sig.ret());
-}
-
-static bool
 DecodeCall(FunctionDecoder& f)
 {
     uint32_t funcIndex;
@@ -96,13 +66,7 @@ DecodeCall(FunctionDecoder& f)
     if (funcIndex >= f.mg().numFuncs())
         return f.iter().fail("callee index out of range");
 
-    if (!f.iter().inReachableCode())
-        return true;
-
-    const Sig* sig = &f.mg().funcSig(funcIndex);
-
-    return DecodeCallArgs(f, *sig) &&
-           DecodeCallReturn(f, *sig);
+    return f.iter().readCallSig(f.mg().funcSig(funcIndex));
 }
 
 static bool
@@ -112,38 +76,13 @@ DecodeCallIndirect(FunctionDecoder& f)
         return f.iter().fail("can't call_indirect without a table");
 
     uint32_t sigIndex;
-    if (!f.iter().readCallIndirect(&sigIndex, nullptr))
+    if (!f.iter().readCallIndirect(&sigIndex))
         return false;
 
     if (sigIndex >= f.mg().numSigs())
         return f.iter().fail("signature index out of range");
 
-    if (!f.iter().inReachableCode())
-        return true;
-
-    const Sig& sig = f.mg().sig(sigIndex);
-    if (!DecodeCallArgs(f, sig))
-        return false;
-
-    return DecodeCallReturn(f, sig);
-}
-
-static bool
-DecodeBrTable(FunctionDecoder& f)
-{
-    uint32_t tableLength;
-    ExprType type = ExprType::Limit;
-    if (!f.iter().readBrTable(&tableLength, &type, nullptr, nullptr))
-        return false;
-
-    uint32_t depth;
-    for (size_t i = 0, e = tableLength; i < e; ++i) {
-        if (!f.iter().readBrTableEntry(&type, nullptr, &depth))
-            return false;
-    }
-
-    // Read the default label.
-    return f.iter().readBrTableDefault(&type, nullptr, &depth);
+    return f.iter().readCallSig(f.mg().sig(sigIndex));
 }
 
 static bool
@@ -158,7 +97,7 @@ DecodeFunctionBodyExprs(FunctionDecoder& f)
 
         switch (op) {
           case uint16_t(Op::End):
-            if (!f.iter().readEnd(nullptr, nullptr, nullptr))
+            if (!f.iter().readEnd())
                 return false;
             if (f.iter().controlStackEmpty())
                 return true;
@@ -172,41 +111,41 @@ DecodeFunctionBodyExprs(FunctionDecoder& f)
           case uint16_t(Op::CallIndirect):
             CHECK(DecodeCallIndirect(f));
           case uint16_t(Op::I32Const):
-            CHECK(f.iter().readI32Const(nullptr));
+            CHECK(f.iter().readI32Const());
           case uint16_t(Op::I64Const):
-            CHECK(f.iter().readI64Const(nullptr));
+            CHECK(f.iter().readI64Const());
           case uint16_t(Op::F32Const):
-            CHECK(f.iter().readF32Const(nullptr));
+            CHECK(f.iter().readF32Const());
           case uint16_t(Op::F64Const):
-            CHECK(f.iter().readF64Const(nullptr));
+            CHECK(f.iter().readF64Const());
           case uint16_t(Op::GetLocal):
-            CHECK(f.iter().readGetLocal(f.locals(), nullptr));
+            CHECK(f.iter().readGetLocal(f.locals()));
           case uint16_t(Op::SetLocal):
-            CHECK(f.iter().readSetLocal(f.locals(), nullptr, nullptr));
+            CHECK(f.iter().readSetLocal(f.locals()));
           case uint16_t(Op::TeeLocal):
-            CHECK(f.iter().readTeeLocal(f.locals(), nullptr, nullptr));
+            CHECK(f.iter().readTeeLocal(f.locals()));
           case uint16_t(Op::GetGlobal):
-            CHECK(f.iter().readGetGlobal(f.mg().globals(), nullptr));
+            CHECK(f.iter().readGetGlobal(f.mg().globals()));
           case uint16_t(Op::SetGlobal):
-            CHECK(f.iter().readSetGlobal(f.mg().globals(), nullptr, nullptr));
+            CHECK(f.iter().readSetGlobal(f.mg().globals()));
           case uint16_t(Op::Select):
-            CHECK(f.iter().readSelect(nullptr, nullptr, nullptr, nullptr));
+            CHECK(f.iter().readSelect());
           case uint16_t(Op::Block):
             CHECK(f.iter().readBlock());
           case uint16_t(Op::Loop):
             CHECK(f.iter().readLoop());
           case uint16_t(Op::If):
-            CHECK(f.iter().readIf(nullptr));
+            CHECK(f.iter().readIf());
           case uint16_t(Op::Else):
-            CHECK(f.iter().readElse(nullptr, nullptr));
+            CHECK(f.iter().readElse());
           case uint16_t(Op::I32Clz):
           case uint16_t(Op::I32Ctz):
           case uint16_t(Op::I32Popcnt):
-            CHECK(f.iter().readUnary(ValType::I32, nullptr));
+            CHECK(f.iter().readUnary(ValType::I32));
           case uint16_t(Op::I64Clz):
           case uint16_t(Op::I64Ctz):
           case uint16_t(Op::I64Popcnt):
-            CHECK(f.iter().readUnary(ValType::I64, nullptr));
+            CHECK(f.iter().readUnary(ValType::I64));
           case uint16_t(Op::F32Abs):
           case uint16_t(Op::F32Neg):
           case uint16_t(Op::F32Ceil):
@@ -214,7 +153,7 @@ DecodeFunctionBodyExprs(FunctionDecoder& f)
           case uint16_t(Op::F32Sqrt):
           case uint16_t(Op::F32Trunc):
           case uint16_t(Op::F32Nearest):
-            CHECK(f.iter().readUnary(ValType::F32, nullptr));
+            CHECK(f.iter().readUnary(ValType::F32));
           case uint16_t(Op::F64Abs):
           case uint16_t(Op::F64Neg):
           case uint16_t(Op::F64Ceil):
@@ -222,7 +161,7 @@ DecodeFunctionBodyExprs(FunctionDecoder& f)
           case uint16_t(Op::F64Sqrt):
           case uint16_t(Op::F64Trunc):
           case uint16_t(Op::F64Nearest):
-            CHECK(f.iter().readUnary(ValType::F64, nullptr));
+            CHECK(f.iter().readUnary(ValType::F64));
           case uint16_t(Op::I32Add):
           case uint16_t(Op::I32Sub):
           case uint16_t(Op::I32Mul):
@@ -238,7 +177,7 @@ DecodeFunctionBodyExprs(FunctionDecoder& f)
           case uint16_t(Op::I32ShrU):
           case uint16_t(Op::I32Rotl):
           case uint16_t(Op::I32Rotr):
-            CHECK(f.iter().readBinary(ValType::I32, nullptr, nullptr));
+            CHECK(f.iter().readBinary(ValType::I32));
           case uint16_t(Op::I64Add):
           case uint16_t(Op::I64Sub):
           case uint16_t(Op::I64Mul):
@@ -254,7 +193,7 @@ DecodeFunctionBodyExprs(FunctionDecoder& f)
           case uint16_t(Op::I64ShrU):
           case uint16_t(Op::I64Rotl):
           case uint16_t(Op::I64Rotr):
-            CHECK(f.iter().readBinary(ValType::I64, nullptr, nullptr));
+            CHECK(f.iter().readBinary(ValType::I64));
           case uint16_t(Op::F32Add):
           case uint16_t(Op::F32Sub):
           case uint16_t(Op::F32Mul):
@@ -262,7 +201,7 @@ DecodeFunctionBodyExprs(FunctionDecoder& f)
           case uint16_t(Op::F32Min):
           case uint16_t(Op::F32Max):
           case uint16_t(Op::F32CopySign):
-            CHECK(f.iter().readBinary(ValType::F32, nullptr, nullptr));
+            CHECK(f.iter().readBinary(ValType::F32));
           case uint16_t(Op::F64Add):
           case uint16_t(Op::F64Sub):
           case uint16_t(Op::F64Mul):
@@ -270,7 +209,7 @@ DecodeFunctionBodyExprs(FunctionDecoder& f)
           case uint16_t(Op::F64Min):
           case uint16_t(Op::F64Max):
           case uint16_t(Op::F64CopySign):
-            CHECK(f.iter().readBinary(ValType::F64, nullptr, nullptr));
+            CHECK(f.iter().readBinary(ValType::F64));
           case uint16_t(Op::I32Eq):
           case uint16_t(Op::I32Ne):
           case uint16_t(Op::I32LtS):
@@ -281,7 +220,7 @@ DecodeFunctionBodyExprs(FunctionDecoder& f)
           case uint16_t(Op::I32GtU):
           case uint16_t(Op::I32GeS):
           case uint16_t(Op::I32GeU):
-            CHECK(f.iter().readComparison(ValType::I32, nullptr, nullptr));
+            CHECK(f.iter().readComparison(ValType::I32));
           case uint16_t(Op::I64Eq):
           case uint16_t(Op::I64Ne):
           case uint16_t(Op::I64LtS):
@@ -292,121 +231,121 @@ DecodeFunctionBodyExprs(FunctionDecoder& f)
           case uint16_t(Op::I64GtU):
           case uint16_t(Op::I64GeS):
           case uint16_t(Op::I64GeU):
-            CHECK(f.iter().readComparison(ValType::I64, nullptr, nullptr));
+            CHECK(f.iter().readComparison(ValType::I64));
           case uint16_t(Op::F32Eq):
           case uint16_t(Op::F32Ne):
           case uint16_t(Op::F32Lt):
           case uint16_t(Op::F32Le):
           case uint16_t(Op::F32Gt):
           case uint16_t(Op::F32Ge):
-            CHECK(f.iter().readComparison(ValType::F32, nullptr, nullptr));
+            CHECK(f.iter().readComparison(ValType::F32));
           case uint16_t(Op::F64Eq):
           case uint16_t(Op::F64Ne):
           case uint16_t(Op::F64Lt):
           case uint16_t(Op::F64Le):
           case uint16_t(Op::F64Gt):
           case uint16_t(Op::F64Ge):
-            CHECK(f.iter().readComparison(ValType::F64, nullptr, nullptr));
+            CHECK(f.iter().readComparison(ValType::F64));
           case uint16_t(Op::I32Eqz):
-            CHECK(f.iter().readConversion(ValType::I32, ValType::I32, nullptr));
+            CHECK(f.iter().readConversion(ValType::I32, ValType::I32));
           case uint16_t(Op::I64Eqz):
           case uint16_t(Op::I32WrapI64):
-            CHECK(f.iter().readConversion(ValType::I64, ValType::I32, nullptr));
+            CHECK(f.iter().readConversion(ValType::I64, ValType::I32));
           case uint16_t(Op::I32TruncSF32):
           case uint16_t(Op::I32TruncUF32):
           case uint16_t(Op::I32ReinterpretF32):
-            CHECK(f.iter().readConversion(ValType::F32, ValType::I32, nullptr));
+            CHECK(f.iter().readConversion(ValType::F32, ValType::I32));
           case uint16_t(Op::I32TruncSF64):
           case uint16_t(Op::I32TruncUF64):
-            CHECK(f.iter().readConversion(ValType::F64, ValType::I32, nullptr));
+            CHECK(f.iter().readConversion(ValType::F64, ValType::I32));
           case uint16_t(Op::I64ExtendSI32):
           case uint16_t(Op::I64ExtendUI32):
-            CHECK(f.iter().readConversion(ValType::I32, ValType::I64, nullptr));
+            CHECK(f.iter().readConversion(ValType::I32, ValType::I64));
           case uint16_t(Op::I64TruncSF32):
           case uint16_t(Op::I64TruncUF32):
-            CHECK(f.iter().readConversion(ValType::F32, ValType::I64, nullptr));
+            CHECK(f.iter().readConversion(ValType::F32, ValType::I64));
           case uint16_t(Op::I64TruncSF64):
           case uint16_t(Op::I64TruncUF64):
           case uint16_t(Op::I64ReinterpretF64):
-            CHECK(f.iter().readConversion(ValType::F64, ValType::I64, nullptr));
+            CHECK(f.iter().readConversion(ValType::F64, ValType::I64));
           case uint16_t(Op::F32ConvertSI32):
           case uint16_t(Op::F32ConvertUI32):
           case uint16_t(Op::F32ReinterpretI32):
-            CHECK(f.iter().readConversion(ValType::I32, ValType::F32, nullptr));
+            CHECK(f.iter().readConversion(ValType::I32, ValType::F32));
           case uint16_t(Op::F32ConvertSI64):
           case uint16_t(Op::F32ConvertUI64):
-            CHECK(f.iter().readConversion(ValType::I64, ValType::F32, nullptr));
+            CHECK(f.iter().readConversion(ValType::I64, ValType::F32));
           case uint16_t(Op::F32DemoteF64):
-            CHECK(f.iter().readConversion(ValType::F64, ValType::F32, nullptr));
+            CHECK(f.iter().readConversion(ValType::F64, ValType::F32));
           case uint16_t(Op::F64ConvertSI32):
           case uint16_t(Op::F64ConvertUI32):
-            CHECK(f.iter().readConversion(ValType::I32, ValType::F64, nullptr));
+            CHECK(f.iter().readConversion(ValType::I32, ValType::F64));
           case uint16_t(Op::F64ConvertSI64):
           case uint16_t(Op::F64ConvertUI64):
           case uint16_t(Op::F64ReinterpretI64):
-            CHECK(f.iter().readConversion(ValType::I64, ValType::F64, nullptr));
+            CHECK(f.iter().readConversion(ValType::I64, ValType::F64));
           case uint16_t(Op::F64PromoteF32):
-            CHECK(f.iter().readConversion(ValType::F32, ValType::F64, nullptr));
+            CHECK(f.iter().readConversion(ValType::F32, ValType::F64));
           case uint16_t(Op::I32Extend8S):
           case uint16_t(Op::I32Extend16S):
-            CHECK(f.iter().readConversion(ValType::I32, ValType::I32, nullptr));
+            CHECK(f.iter().readConversion(ValType::I32, ValType::I32));
           case uint16_t(Op::I64Extend8S):
           case uint16_t(Op::I64Extend16S):
           case uint16_t(Op::I64Extend32S):
-            CHECK(f.iter().readConversion(ValType::I64, ValType::I64, nullptr));
+            CHECK(f.iter().readConversion(ValType::I64, ValType::I64));
           case uint16_t(Op::I32Load8S):
           case uint16_t(Op::I32Load8U):
-            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I32, 1, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I32, 1));
           case uint16_t(Op::I32Load16S):
           case uint16_t(Op::I32Load16U):
-            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I32, 2, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I32, 2));
           case uint16_t(Op::I32Load):
-            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I32, 4, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I32, 4));
           case uint16_t(Op::I64Load8S):
           case uint16_t(Op::I64Load8U):
-            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I64, 1, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I64, 1));
           case uint16_t(Op::I64Load16S):
           case uint16_t(Op::I64Load16U):
-            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I64, 2, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I64, 2));
           case uint16_t(Op::I64Load32S):
           case uint16_t(Op::I64Load32U):
-            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I64, 4, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I64, 4));
           case uint16_t(Op::I64Load):
-            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I64, 8, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::I64, 8));
           case uint16_t(Op::F32Load):
-            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::F32, 4, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::F32, 4));
           case uint16_t(Op::F64Load):
-            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::F64, 8, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readLoad(ValType::F64, 8));
           case uint16_t(Op::I32Store8):
-            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I32, 1, nullptr, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I32, 1));
           case uint16_t(Op::I32Store16):
-            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I32, 2, nullptr, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I32, 2));
           case uint16_t(Op::I32Store):
-            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I32, 4, nullptr, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I32, 4));
           case uint16_t(Op::I64Store8):
-            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I64, 1, nullptr, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I64, 1));
           case uint16_t(Op::I64Store16):
-            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I64, 2, nullptr, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I64, 2));
           case uint16_t(Op::I64Store32):
-            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I64, 4, nullptr, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I64, 4));
           case uint16_t(Op::I64Store):
-            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I64, 8, nullptr, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::I64, 8));
           case uint16_t(Op::F32Store):
-            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::F32, 4, nullptr, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::F32, 4));
           case uint16_t(Op::F64Store):
-            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::F64, 8, nullptr, nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readStore(ValType::F64, 8));
           case uint16_t(Op::GrowMemory):
-            CHECK(f.checkHasMemory() && f.iter().readGrowMemory(nullptr));
+            CHECK(f.checkHasMemory() && f.iter().readGrowMemory());
           case uint16_t(Op::CurrentMemory):
             CHECK(f.checkHasMemory() && f.iter().readCurrentMemory());
           case uint16_t(Op::Br):
-            CHECK(f.iter().readBr(nullptr, nullptr, nullptr));
+            CHECK(f.iter().readBr());
           case uint16_t(Op::BrIf):
-            CHECK(f.iter().readBrIf(nullptr, nullptr, nullptr, nullptr));
+            CHECK(f.iter().readBrIf());
           case uint16_t(Op::BrTable):
-            CHECK(DecodeBrTable(f));
+            CHECK(f.iter().readBrTable());
           case uint16_t(Op::Return):
-            CHECK(f.iter().readReturn(nullptr));
+            CHECK(f.iter().readReturn());
           case uint16_t(Op::Unreachable):
             CHECK(f.iter().readUnreachable());
           default:
@@ -692,9 +631,6 @@ DecodeFunctionBody(Decoder& d, ModuleGenerator& mg, uint32_t funcIndex)
     if (!DecodeFunctionBodyExprs(f))
         return false;
 
-    if (!f.iter().readFunctionEnd())
-        return false;
-
     if (d.currentPosition() != bodyBegin + bodySize)
         return d.fail("function body length mismatch");
 
@@ -805,6 +741,10 @@ DecodeElemSection(Decoder& d, ModuleGenerator& mg)
         uint32_t numElems;
         if (!d.readVarU32(&numElems))
             return d.fail("expected segment size");
+
+        // Each index takes a byte at least: no memory for a count that can't be true.
+        if (numElems > d.bytesRemain())
+            return d.fail("too many elements for the bytes left");
 
         Uint32Vector elemFuncIndices;
         if (!elemFuncIndices.resize(numElems))

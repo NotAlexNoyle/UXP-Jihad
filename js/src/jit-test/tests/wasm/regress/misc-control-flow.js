@@ -114,18 +114,18 @@ wasmEvalText(`
 
 assertEq(wasmEvalText(`(module (func
  (return)
- (select
-  (loop (i32.const 1))
-  (loop (i32.const 2))
+ (drop (select
+  (loop i32 (i32.const 1))
+  (loop i32 (i32.const 2))
   (i32.const 3)
- )
+ ))
 ) (export "" 0))`).exports[""](), undefined);
 
 wasmEvalText(`(module (func (result i32)
  (return (i32.const 0))
  (select
-  (loop (i32.const 1))
-  (loop (i32.const 2))
+  (loop i32 (i32.const 1))
+  (loop i32 (i32.const 2))
   (i32.const 3)
  )
 ))`);

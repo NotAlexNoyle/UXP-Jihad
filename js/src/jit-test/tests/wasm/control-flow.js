@@ -170,7 +170,7 @@ wasmEvalText('(module (func (if (i32.const 1) (drop (i32.const 0)) (if (i32.cons
 
 wasmFullPass('(module (func (return)) (export "run" 0))', undefined);
 wasmFullPass('(module (func (result i32) (return (i32.const 1))) (export "run" 0))', 1);
-wasmFullPass('(module (func (if (return) (i32.const 0))) (export "run" 0))', undefined);
+wasmFullPass('(module (func (if (return) (drop (i32.const 0)))) (export "run" 0))', undefined);
 wasmFailValidateText('(module (func (result i32) (return)) (export "" 0))', /popping value from empty stack/);
 wasmFullPass('(module (func (return (i32.const 1))) (export "run" 0))', undefined);
 wasmFailValidateText('(module (func (result f32) (return (i32.const 1))) (export "" 0))', mismatchError("i32", "f32"));
@@ -200,8 +200,8 @@ wasmFailValidateText(`(module (func (result i32)
   (block
     (if
       (br 0)
-      (i32.const 0)
-      (i32.const 2)
+      (drop (i32.const 0))
+      (drop (i32.const 2))
     )
   )
 ) (export "" 0))`, mismatchError("void", "i32"));
@@ -269,10 +269,10 @@ assertEq(called, true);
 
 wasmFullPass(`(module (func
   (block
-    (i32.add
+    (drop (i32.add
       (i32.const 0)
       (return (br 0))
-    )
+    ))
   )
   (return)
 ) (export "run" 0))`, undefined);
@@ -414,7 +414,7 @@ assertEq(called, 0);
 
 // br/br_if and loop
 wasmFullPass(`(module (func (param i32) (result i32) (loop $out $in i32 (br $out (get_local 0)))) (export "run" 0))`, 1, {}, 1);
-wasmFullPass(`(module (func (param i32) (result i32) (loop $in (br 1 (get_local 0)))) (export "run" 0))`, 1, {}, 1);
+wasmFullPass(`(module (func (param i32) (result i32) (loop $in i32 (br 1 (get_local 0)))) (export "run" 0))`, 1, {}, 1);
 wasmFullPass(`(module (func (param i32) (result i32) (block $out i32 (loop $in i32 (br $out (get_local 0))))) (export "run" 0))`, 1, {}, 1);
 
 wasmFailValidateText(`(module (func (param i32) (result i32)
@@ -432,7 +432,7 @@ wasmFullPass(`(module
   (result i32)
   (local i32)
   (block $out i32
-  (loop $in
+  (loop $in i32
    (set_local 0 (i32.add (get_local 0) (i32.const 1)))
    (if (i32.ge_s (get_local 0) (i32.const 7)) (br $out (get_local 0)))
    (br $in)
@@ -446,7 +446,7 @@ wasmFullPass(`(module
   (result i32)
   (local i32)
   (block $out i32
-   (loop $in
+   (loop $in i32
     (set_local 0 (i32.add (get_local 0) (i32.const 1)))
     (br_if $out (get_local 0) (i32.ge_s (get_local 0) (i32.const 7)))
     (br $in)
@@ -730,7 +730,7 @@ assertEq(f(4), 13);
 
 const UNREACHABLE = /unreachable/;
 assertErrorMessage(wasmEvalText(`(module (func (unreachable)) (export "" 0))`).exports[""], RuntimeError, UNREACHABLE);
-assertErrorMessage(wasmEvalText(`(module (func (if (unreachable) (i32.const 0))) (export "" 0))`).exports[""], RuntimeError, UNREACHABLE);
+assertErrorMessage(wasmEvalText(`(module (func (if (unreachable) (drop (i32.const 0)))) (export "" 0))`).exports[""], RuntimeError, UNREACHABLE);
 assertErrorMessage(wasmEvalText(`(module (func (block (br_if 0 (unreachable)))) (export "" 0))`).exports[""], RuntimeError, UNREACHABLE);
 assertErrorMessage(wasmEvalText(`(module (func (block (br_table 0 (unreachable)))) (export "" 0))`).exports[""], RuntimeError, UNREACHABLE);
 assertErrorMessage(wasmEvalText(`(module (func (result i32) (i32.add (i32.const 0) (unreachable))) (export "" 0))`).exports[""], RuntimeError, UNREACHABLE);

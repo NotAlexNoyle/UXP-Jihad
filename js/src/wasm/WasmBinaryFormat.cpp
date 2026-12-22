@@ -48,7 +48,7 @@ DecodeValType(Decoder& d, ModuleKind kind, ValType* type)
 {
     uint8_t unchecked;
     if (!d.readValType(&unchecked))
-        return false;
+        return d.fail("expected a value type");
 
     switch (unchecked) {
       case uint8_t(ValType::I32):

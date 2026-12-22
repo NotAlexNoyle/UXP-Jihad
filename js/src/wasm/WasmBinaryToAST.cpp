@@ -610,11 +610,13 @@ static bool
 AstDecodeEnd(AstDecodeContext& c)
 {
     LabelKind kind;
+    // The declared type: readEnd gives none where the end can't be reached.
+    ExprType declared = c.iter().controlType();
     ExprType type;
     if (!c.iter().readEnd(&kind, &type, nullptr))
         return false;
 
-    if (!c.push(AstDecodeStackItem(AstDecodeTerminationKind::End, type)))
+    if (!c.push(AstDecodeStackItem(AstDecodeTerminationKind::End, declared)))
         return false;
 
     return true;
@@ -623,12 +625,12 @@ AstDecodeEnd(AstDecodeContext& c)
 static bool
 AstDecodeElse(AstDecodeContext& c)
 {
+    ExprType declared = c.iter().controlType();
     ExprType type;
-
     if (!c.iter().readElse(&type, nullptr))
         return false;
 
-    if (!c.push(AstDecodeStackItem(AstDecodeTerminationKind::Else, type)))
+    if (!c.push(AstDecodeStackItem(AstDecodeTerminationKind::Else, declared)))
         return false;
 
     return true;
