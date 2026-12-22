@@ -899,11 +899,38 @@ GLBlitHelper::BlitTextureToTexture(GLuint srcTex, GLuint destTex,
     MOZ_ASSERT(mGL->fIsTexture(srcTex));
     MOZ_ASSERT(mGL->fIsTexture(destTex));
 
+    if (JihadCopyByDrawing(srcTex, destTex, srcSize, destSize, srcTarget, destTarget)) return;   // Jihad (T-666)
+
     // Generally, just use the CopyTexSubImage path
     ScopedFramebufferForTexture srcWrapper(mGL, srcTex, srcTarget);
 
     BlitFramebufferToTexture(srcWrapper.FB(), destTex,
                              srcSize, destSize, destTarget);
+}
+
+// Jihad (T-666): the Adreno 220's glCopyTexSubImage2D between two of a page's shown surfaces (textures behind EGL images)
+// is INVALID_OPERATION and copies nothing: a page with preserveDrawingBuffer read that error as its own after every frame
+// shown, and what it had drawn was not kept. The copy is drawn there instead.
+bool
+GLBlitHelper::JihadCopyByDrawing(GLuint srcTex, GLuint destTex, const gfx::IntSize& srcSize, const gfx::IntSize& destSize,
+                                 GLenum srcTarget, GLenum destTarget)
+{
+    if (!mGL->WorkAroundDriverBugs() || mGL->Renderer() != GLRenderer::AdrenoTM220 ||
+        srcTarget != LOCAL_GL_TEXTURE_2D || destTarget != LOCAL_GL_TEXTURE_2D)
+    {
+        return false;
+    }
+    ScopedFramebufferForTexture destWrapper(mGL, destTex, destTarget);
+    if (!destWrapper.IsComplete()) return false;
+    ScopedBindTextureUnit unit(mGL, LOCAL_GL_TEXTURE0);
+    ScopedBindTexture source(mGL, srcTex, srcTarget);
+    ScopedGLDrawState state(mGL);
+    ScopedBindFramebuffer target(mGL, destWrapper.FB());
+    if (!UseTexQuadProgram(BlitTex2D, srcSize)) return false;
+    mGL->fColorMask(true, true, true, true);   // saved above, but not set
+    mGL->fViewport(0, 0, destSize.width, destSize.height);
+    mGL->fDrawArrays(LOCAL_GL_TRIANGLE_STRIP, 0, 4);
+    return true;
 }
 
 } // namespace gl
