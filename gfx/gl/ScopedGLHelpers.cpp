@@ -439,7 +439,8 @@ ScopedGLDrawState::ScopedGLDrawState(GLContext* aGL)
     // Jihad (T-666): the page's vertex array is put aside, and everything below is the default one's. Attribute 0's
     // pointer, put back at the end with no buffer bound, is INVALID_OPERATION while a vertex array is bound
     // (OES_vertex_array_object), and the page then read that error as its own.
-    if (mGL->IsSupported(GLFeature::vertex_array_object)) {
+    // A core profile has no default one (and takes no pointer without one): there it stays.
+    if (mGL->IsSupported(GLFeature::vertex_array_object) && !mGL->IsCoreProfile()) {
         mGL->GetUIntegerv(LOCAL_GL_VERTEX_ARRAY_BINDING, &boundVertexArray);
         if (boundVertexArray) mGL->fBindVertexArray(0);
     }

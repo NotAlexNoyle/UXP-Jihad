@@ -499,6 +499,7 @@ WebGLContext::DeleteBuffer(WebGLBuffer* buffer)
         }
     };
 
+    InvalidateBufferFetching();   // Jihad (T-667): an enabled attribute may lose its buffer here, and the next draw must ask again
     fnClearIfBuffer(0, mBoundArrayBuffer);
     fnClearIfBuffer(0, mBoundVertexArray->mElementArrayBuffer);
 

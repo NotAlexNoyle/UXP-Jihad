@@ -183,6 +183,7 @@ WebGLContext::DrawBuffers(const dom::Sequence<GLenum>& buffers)
     }
 
     mDefaultFB_DrawBuffer0 = buffers[0];
+    MakeContextCurrent();   // Jihad (T-667)
     gl->Screen()->SetDrawBuffer(buffers[0]);
 }
 

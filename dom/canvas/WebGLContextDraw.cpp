@@ -1358,11 +1358,12 @@ WebGLContext::FakeBlackTexture::~FakeBlackTexture()
 // all the rest of the frame and, past some number, loses letters.
 //
 // So a run of such pairs is held: after a drawArrays, a small upload to the same buffer is kept here, and the next if it
-// begins where that one ended, and so is a drawArrays that reads nothing behind them. At the first use of the context for anything else (every WebGL call
-// but those two, a frame shown, a readback: all make the context current first, and that is where we are told), the held
-// bytes go up in one bufferSubData and the held draws are made in their order. The draw before a run is made as it
-// comes, with all of a draw's checks; the ones held after it find the very state it left, no other call having come
-// between them. No held draw reads a byte that a later held upload writes, so one upload before them all is the same.
+// begins where that one ended, and so is a drawArrays that reads nothing behind them. At the first use of the context for
+// anything else (a WebGL call, a frame shown, a readback: they make the context current first, and that is where we are
+// told) the held bytes go up in one bufferSubData and the held draws are made in their order. The few calls that touch
+// nothing of GL until the next draw are asked for by JihadHoldDraw. The draw before a run is made as it comes, with all
+// of a draw's checks; the ones held after it find the very state it left. No held draw reads a byte that a later held
+// upload writes, so one upload before them all is the same.
 
 static const size_t kJihadMaxLetter = 4096, kJihadMaxHeldBytes = 256 * 1024, kJihadMaxHeldDraws = 4096;
 
@@ -1435,7 +1436,9 @@ WebGLContext::JihadHoldDraw(GLenum mode, GLint first, GLsizei count)
     if (mBoundArrayBuffer != h.mBuffer || mCurrentProgram != h.mProgram || !mBufferFetchingIsVerified) return false;
     if (mode > LOCAL_GL_TRIANGLE_FAN || first < 0 || count <= 0) return false;
     const uint64_t verts = uint64_t(first) + uint64_t(count);
-    if (verts > mMaxFetchedVertices) return false;
+    if (verts > mMaxFetchedVertices || verts > INT32_MAX) return false;
+    // an attachment changed (framebufferTexture2D and its like only note it, with no call of GL): the usual way looks at it
+    if (mBoundDrawFramebuffer && !mBoundDrawFramebuffer->IsResolvedComplete()) return false;
     for (const auto& a : mBoundVertexArray->mAttribs) {
         if (!a.mEnabled) continue;
         if (!a.mBuf || a.mDivisor) return false;
