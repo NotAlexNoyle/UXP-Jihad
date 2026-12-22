@@ -34,6 +34,7 @@
 
 #include "gc/Marking.h"
 #include "jit/Ion.h"
+#include "jit/ProcessExecutableMemory.h"
 #include "js/CharacterEncoding.h"
 #ifdef JS_SIMULATOR_ARM64
 # include "jit/arm64/vixl/Simulator-vixl.h"
@@ -237,6 +238,33 @@ js::ReportOutOfMemory(ExclusiveContext* cxArg)
     JSContext* cx = cxArg->asJSContext();
     cx->runtime()->hadOutOfMemory = true;
     AutoSuppressGC suppressGC(cx);
+
+    /*
+     * Jihad (T-666): which memory it was. A page sees only the string "out of memory"; EaglercraftX 1.8.8's title screen
+     * got it with 100 MB free. The caller's address is within libxul (addr2line).
+     */
+    static uint32_t told = 0;
+    if (told++ < 20) {
+        size_t hole = 0;
+#ifdef XP_LINUX
+        if (FILE* f = fopen("/proc/self/maps", "r")) {
+            unsigned long from, to, last = 0;
+            char line[512];
+            while (fgets(line, sizeof(line), f)) {
+                if (sscanf(line, "%lx-%lx", &from, &to) == 2) {
+                    if (last && from > last && from - last > hole)
+                        hole = from - last;
+                    last = to;
+                }
+            }
+            fclose(f);
+        }
+#endif
+        fprintf(stderr, "[jihad-bs] script: out of memory at %p: compiled code %u of %u kB, its heap %u kB, the largest free "
+                "stretch of addresses %u kB\n", __builtin_return_address(0),
+                unsigned(jit::ExecutableMemoryInUse() / 1024), unsigned(jit::ExecutableMemoryLimit() / 1024),
+                unsigned(cx->runtime()->gc.usage.gcBytes() / 1024), unsigned(hole / 1024));
+    }
 
     /* Report the oom. */
     if (JS::OutOfMemoryCallback oomCallback = cx->runtime()->oomCallback)

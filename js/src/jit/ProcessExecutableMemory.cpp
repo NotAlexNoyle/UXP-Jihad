@@ -638,6 +638,18 @@ js::jit::ReleaseProcessExecutableMemory()
     execMemory.release();
 }
 
+size_t
+js::jit::ExecutableMemoryInUse()
+{
+    return execMemory.bytesAllocated();
+}
+
+size_t
+js::jit::ExecutableMemoryLimit()
+{
+    return MaxCodeBytesPerProcess;
+}
+
 bool
 js::jit::CanLikelyAllocateMoreExecutableMemory()
 {

@@ -41,6 +41,10 @@ extern void DeallocateExecutableMemory(void* addr, size_t bytes);
 // function.
 extern bool CanLikelyAllocateMoreExecutableMemory();
 
+// Jihad (T-666): the compiled code's own space, what is taken and what there is
+extern size_t ExecutableMemoryInUse();
+extern size_t ExecutableMemoryLimit();
+
 } // namespace jit
 } // namespace js
 

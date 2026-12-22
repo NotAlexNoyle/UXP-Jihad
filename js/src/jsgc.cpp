@@ -221,6 +221,7 @@
 #include "jit/BaselineJIT.h"
 #include "jit/IonCode.h"
 #include "jit/JitcodeMap.h"
+#include "jit/ProcessExecutableMemory.h"
 #include "js/SliceBudget.h"
 #include "proxy/DeadObjectProxy.h"
 #include "vm/BigIntType.h"
@@ -3468,8 +3469,13 @@ GCRuntime::shouldPreserveJITCode(JSCompartment* comp, int64_t currentTime,
         return true;
     if (comp->preserveJitCode())
         return true;
-    if (comp->lastAnimationTime + PRMJ_USEC_PER_SEC >= currentTime)
+    // Jihad (T-666): not once half of the code's own space is taken. Kept without end it fills, and the page is then
+    // out of memory at the next stub or function.
+    if (comp->lastAnimationTime + PRMJ_USEC_PER_SEC >= currentTime &&
+        jit::ExecutableMemoryInUse() < jit::ExecutableMemoryLimit() / 2)
+    {
         return true;
+    }
     if (reason == JS::gcreason::DEBUG_GC)
         return true;
 
