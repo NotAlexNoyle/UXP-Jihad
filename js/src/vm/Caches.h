@@ -283,6 +283,38 @@ class NewObjectCache
 
 class MathCache;
 
+/*
+ * Jihad (T-666): the names of the largest scopes that functions compiled one by one look outward into, each with its
+ * environment slot and kind. EmitterScope::searchInEnclosingScope read such a scope from its start for every free name
+ * of every function: in one of twenty thousand and more names (a page made as one function by a compiler or a bundler:
+ * EaglercraftX 1.8.8) half a minute of its load on the TouchPad. The scope keeps its atoms; emptied by every collection.
+ */
+struct LargeScopeNamesCache {
+    typedef HashMap<JSAtom*, uint32_t, DefaultHasher<JSAtom*>, SystemAllocPolicy> Map;   // slot << 4 | BindingKind
+
+    static const uint32_t MinNames = 64;
+
+    struct Entry {
+        Scope* scope;
+        Map map;
+        Entry() : scope(nullptr) { }
+    } entries[4];
+    uint32_t next;
+
+    LargeScopeNamesCache() : next(0) { }
+
+    /* The scope's map; null when it has few names, or there is no memory. */
+    const Map* get(Scope* scope);
+
+    void purge() {
+        for (Entry& e : entries) {
+            e.scope = nullptr;
+            if (e.map.initialized())
+                e.map.finish();
+        }
+    }
+};
+
 class ContextCaches
 {
     UniquePtr<js::MathCache> mathCache_;
@@ -297,6 +329,7 @@ class ContextCaches
     js::UncompressedSourceCache uncompressedSourceCache;
     js::EvalCache evalCache;
     js::LazyScriptCache lazyScriptCache;
+    js::LargeScopeNamesCache largeScopeNamesCache;
 
     bool init();
 

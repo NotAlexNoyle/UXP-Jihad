@@ -182,9 +182,64 @@ NameIsOnEnvironment(Scope* scope, JSAtom* name)
 }
 #endif
 
-/* static */ NameLocation
-EmitterScope::searchInEnclosingScope(JSAtom* name, Scope* scope, uint8_t hops)
+const LargeScopeNamesCache::Map*
+LargeScopeNamesCache::get(Scope* scope)
 {
+    for (Entry& e : entries) {
+        if (e.scope == scope)
+            return &e.map;
+    }
+    if (BindingIter(scope).namesLength() < MinNames)
+        return nullptr;
+
+    Entry& e = entries[next];
+    next = (next + 1) % mozilla::ArrayLength(entries);
+    e.scope = nullptr;
+    if (e.map.initialized())
+        e.map.clear();
+    else if (!e.map.init())
+        return nullptr;
+
+    // Of duplicate positional formal parameters the last one counts, as in the search below.
+    bool lastArgumentCounts = false;
+    if (scope->is<FunctionScope>()) {
+        JSScript* script = scope->as<FunctionScope>().script();
+        lastArgumentCounts = !script->strict() && !script->functionHasParameterExprs();
+    }
+    for (BindingIter bi(scope); bi; bi++) {
+        // Those that are not on the environment are not closed over, and nobody asks for them.
+        if (!bi.name() || bi.location().kind() != BindingLocation::Kind::Environment)
+            continue;
+        uint32_t value = bi.location().slot() << 4 | uint32_t(bi.kind());
+        Map::AddPtr p = e.map.lookupForAdd(bi.name());
+        if (p) {
+            if (lastArgumentCounts && bi.hasArgumentSlot())
+                p->value() = value;
+        } else if (!e.map.add(p, bi.name(), value)) {
+            e.map.clear();
+            return nullptr;
+        }
+    }
+    e.scope = scope;
+    return &e.map;
+}
+
+/* static */ NameLocation
+EmitterScope::searchInEnclosingScope(ExclusiveContext* cx, JSAtom* name, Scope* scope, uint8_t hops)
+{
+    LargeScopeNamesCache* const large = cx->isJSContext() ? &cx->asJSContext()->caches.largeScopeNamesCache : nullptr;
+    auto inLarge = [&](Scope* s, bool* known) {
+        Maybe<NameLocation> loc;
+        const LargeScopeNamesCache::Map* const names = large ? large->get(s) : nullptr;
+        *known = names;
+        if (names) {
+            if (auto p = names->lookup(name))
+                loc.emplace(NameLocation::EnvironmentCoordinate(BindingKind(p->value() & 15), hops, p->value() >> 4));
+        }
+        return loc;
+    };
+    bool known;
+
     for (ScopeIter si(scope); si; si++) {
         MOZ_ASSERT(NameIsOnEnvironment(si.scope(), name));
 
@@ -197,6 +252,10 @@ EmitterScope::searchInEnclosingScope(JSAtom* name, Scope* scope, uint8_t hops)
                 if (script->funHasExtensibleScope())
                     return NameLocation::Dynamic();
 
+                if (auto loc = inLarge(si.scope(), &known))
+                    return *loc;
+                if (known)
+                    break;
                 for (BindingIter bi(si.scope()); bi; bi++) {
                     if (bi.name() != name)
                         continue;
@@ -227,6 +286,10 @@ EmitterScope::searchInEnclosingScope(JSAtom* name, Scope* scope, uint8_t hops)
           case ScopeKind::SimpleCatch:
           case ScopeKind::Catch:
             if (hasEnv) {
+                if (auto loc = inLarge(si.scope(), &known))
+                    return *loc;
+                if (known)
+                    break;
                 for (BindingIter bi(si.scope()); bi; bi++) {
                     if (bi.name() != name)
                         continue;
@@ -318,7 +381,7 @@ EmitterScope::searchAndCache(BytecodeEmitter* bce, JSAtom* name)
     // chain encompassing the compilation.
     if (!loc) {
         inCurrentScript = false;
-        loc = Some(searchInEnclosingScope(name, bce->sc->compilationEnclosingScope(), hops));
+        loc = Some(searchInEnclosingScope(bce->cx, name, bce->sc->compilationEnclosingScope(), hops));
     }
 
     // Each script has its own frame. A free name that is accessed

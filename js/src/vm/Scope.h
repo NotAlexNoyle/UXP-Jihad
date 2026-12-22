@@ -1018,6 +1018,10 @@ class BindingIter
     uint32_t constStart_;
     uint32_t length_;
 
+  public:
+    uint32_t namesLength() const { return length_; }
+
+  protected:
     uint32_t index_;
 
     enum Flags : uint8_t {

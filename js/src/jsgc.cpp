@@ -3442,6 +3442,7 @@ GCRuntime::purgeRuntime(AutoLockForExclusiveAccess& lock)
     cx->caches.envCoordinateNameCache.purge();
     cx->caches.newObjectCache.purge();
     cx->caches.nativeIterCache.purge();
+    cx->caches.largeScopeNamesCache.purge();
     cx->caches.uncompressedSourceCache.purge();
     if (cx->caches.evalCache.initialized())
         cx->caches.evalCache.clear();
@@ -5205,6 +5206,7 @@ GCRuntime::compactPhase(JS::gcreason::Reason reason, SliceBudget& sliceBudget,
     JSContext* cx = rt->contextFromMainThread();
     cx->caches.newObjectCache.purge();
     cx->caches.nativeIterCache.purge();
+    cx->caches.largeScopeNamesCache.purge();
     if (cx->caches.evalCache.initialized())
         cx->caches.evalCache.clear();
 

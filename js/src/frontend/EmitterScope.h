@@ -75,7 +75,7 @@ class EmitterScope : public Nestable<EmitterScope>
 
     static bool nameCanBeFree(BytecodeEmitter* bce, JSAtom* name);
 
-    static NameLocation searchInEnclosingScope(JSAtom* name, Scope* scope, uint8_t hops);
+    static NameLocation searchInEnclosingScope(ExclusiveContext* cx, JSAtom* name, Scope* scope, uint8_t hops);
     NameLocation searchAndCache(BytecodeEmitter* bce, JSAtom* name);
 
     template <typename ScopeCreator>
