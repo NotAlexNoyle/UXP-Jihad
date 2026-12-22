@@ -148,8 +148,8 @@ class FunctionValidator
     }
 
     [[nodiscard]] bool readLinearMemoryAddress(uint32_t byteSize) {
-        uint8_t alignLog2;
-        if (!d_.readFixedU8(&alignLog2))
+        uint32_t alignLog2;   // a LEB128, which may be padded
+        if (!d_.readVarU32(&alignLog2))
             return fail("unable to read load alignment");
         uint32_t offset;
         if (!d_.readVarU32(&offset))

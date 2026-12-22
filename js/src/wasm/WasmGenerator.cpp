@@ -1096,8 +1096,9 @@ ModuleGenerator::finish(const ShareableBytes& bytecode)
     // Which compiler took the module's functions, for a test to read.
     static const bool trace = getenv("JIHAD_WASM_TRACE") != nullptr;
     if (trace) {
-        fprintf(stderr, "JihadWasm: %u functions, %u by the baseline compiler, %u bytes of code\n",
-                numIonFuncs_ + numBaselineFuncs_, numBaselineFuncs_, unsigned(masm_.bytesNeeded()));
+        fprintf(stderr, "JihadWasm: %s, %u bytes: %u functions, %u by the baseline compiler, %u bytes of code\n",
+                isAsmJS() ? "asm.js" : "wasm", unsigned(bytecode.bytes.length()), numIonFuncs_ + numBaselineFuncs_, numBaselineFuncs_,
+                unsigned(masm_.bytesNeeded()));
     }
 
     // Round up the code size to page size since this is eventually required by

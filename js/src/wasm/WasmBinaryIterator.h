@@ -1225,8 +1225,8 @@ template <typename Policy>
 inline bool
 OpIter<Policy>::readLinearMemoryAddress(uint32_t byteSize, LinearMemoryAddress<Value>* addr)
 {
-    uint8_t alignLog2;
-    if (!readFixedU8(&alignLog2))
+    uint32_t alignLog2;   // a LEB128, which may be padded
+    if (!readVarU32(&alignLog2))
         return fail("unable to read load alignment");
 
     uint32_t unusedOffset;
