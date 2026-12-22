@@ -8,6 +8,7 @@
 
 #include "GLDefs.h"
 #include "mozilla/LinkedList.h"
+#include "mozilla/UniquePtrExtensions.h"   // Jihad (T-667)
 #include "mozilla/UniquePtr.h"
 #include "nsWrapperCache.h"
 
@@ -96,6 +97,9 @@ public:
 
     const GLenum mGLName;
 
+    // Jihad (T-667), WebGLBuffer.cpp's end: true when the bytes are in the GL's buffer already
+    bool JihadSubData(GLenum target, size_t start, size_t len, const void* data);
+
     NS_INLINE_DECL_CYCLE_COLLECTING_NATIVE_REFCOUNTING(WebGLBuffer)
     NS_DECL_CYCLE_COLLECTION_SCRIPT_HOLDER_NATIVE_CLASS(WebGLBuffer)
 
@@ -108,6 +112,13 @@ protected:
     UniquePtr<WebGLElementArrayCache> mCache;
     size_t mTFBindCount;
     size_t mNonTFBindCount;
+
+    UniqueFreePtr<uint8_t> mJihadCopy;    // Jihad (T-667): what the GL's buffer holds
+    bool mJihadZeros = false;   // it holds zeros, and a copy can be made when it is wanted
+    uint32_t mJihadDraws = 0;   // the context's draws when the GL's buffer was last given as a whole
+    void JihadStored(const void* data);
+    bool JihadMakeCopy(const void* data);
+    void JihadDropCopy();
 };
 
 } // namespace mozilla

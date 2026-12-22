@@ -2003,6 +2003,7 @@ WebGLContext::ScopedDrawCallWrapper::ScopedDrawCallWrapper(WebGLContext& webgl)
     if (!mWebGL.mBoundDrawFramebuffer) {
         mWebGL.ClearBackbufferIfNeeded();
     }
+    mWebGL.mJihadDraws++;   // Jihad (T-667)
 
     if (mFakeNoAlpha) {
         mWebGL.gl->fColorMask(mWebGL.mColorWriteMask[0],

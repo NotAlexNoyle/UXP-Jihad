@@ -62,6 +62,7 @@ void
 WebGLBuffer::Delete()
 {
     mContext->MakeContextCurrent();
+    JihadDropCopy();   // Jihad (T-667)
     mContext->gl->fDeleteBuffers(1, &mGLName);
     mByteLength = 0;
     mCache = nullptr;
@@ -114,6 +115,7 @@ WebGLBuffer::BufferData(GLenum target, size_t size, const void* data, GLenum usa
     gl->MakeCurrent();
     const ScopedLazyBind lazyBind(gl, target, this);
     mContext->InvalidateBufferFetching();
+    JihadDropCopy();   // Jihad (T-667)
 
 #if defined(XP_MACOSX) || defined(MOZ_WIDGET_GTK)
     // bug 790879
@@ -143,6 +145,7 @@ WebGLBuffer::BufferData(GLenum target, size_t size, const void* data, GLenum usa
 
     mUsage = usage;
     mByteLength = size;
+    if (mContext->mJihadHeld) JihadStored(data);   // Jihad (T-667)
 
     // Warning: Possibly shared memory.  See bug 1225033.
     if (!ElementArrayCacheBufferData(data, size)) {
@@ -287,5 +290,59 @@ NS_IMPL_CYCLE_COLLECTION_WRAPPERCACHE_0(WebGLBuffer)
 
 NS_IMPL_CYCLE_COLLECTION_ROOT_NATIVE(WebGLBuffer, AddRef)
 NS_IMPL_CYCLE_COLLECTION_UNROOT_NATIVE(WebGLBuffer, Release)
+
+////////////////////////////////////////
+// Jihad (T-667): the Adreno 220's glBufferSubData of a part of a buffer that has been drawn from leaves the draws around
+// it with wrong vertices: of 425 letters uploaded one behind the other, each then drawn, some 300 are lost, with the
+// pointers named again, the buffer bound again, a flush or a glFinish before it all the same; with the whole buffer
+// given again by glBufferData none is, and it is faster (docs/rounds/eagler-2026-12-21, n8, n10-ways). So such a buffer's
+// contents are kept here too, and a part changed after a draw is uploaded as the whole. Only where it may be wanted:
+// buffers made without data, and those not STATIC_DRAW; up to a size each and for a context.
+
+static const size_t kJihadMaxCopy = 2 << 20, kJihadMaxCopies = 12 << 20;
+
+void
+WebGLBuffer::JihadDropCopy()
+{
+    if (mJihadCopy) mContext->mJihadCopies -= mByteLength;
+    mJihadCopy = nullptr;
+    mJihadZeros = false;
+}
+
+bool
+WebGLBuffer::JihadMakeCopy(const void* data)   // null: zeros
+{
+    if (!mByteLength || mByteLength > kJihadMaxCopy || mContext->mJihadCopies + mByteLength > kJihadMaxCopies) return false;
+    mJihadCopy.reset(static_cast<uint8_t*>(data ? malloc(mByteLength) : calloc(mByteLength, 1)));
+    if (!mJihadCopy) return false;
+    if (data) memcpy(mJihadCopy.get(), data, mByteLength);
+    mContext->mJihadCopies += mByteLength;
+    return true;
+}
+
+void
+WebGLBuffer::JihadStored(const void* data)
+{
+    mJihadDraws = mContext->mJihadDraws;
+    mJihadZeros = mContext->mJihadZeros || !data;
+    if (!mJihadZeros && mUsage != LOCAL_GL_STATIC_DRAW) JihadMakeCopy(data);
+}
+
+bool
+WebGLBuffer::JihadSubData(GLenum target, size_t start, size_t len, const void* data)
+{
+    if (!len) return false;
+    if (mJihadZeros) {
+        JihadMakeCopy(nullptr);
+        mJihadZeros = false;
+    }
+    if (mJihadCopy) memcpy(mJihadCopy.get() + start, data, len);
+    if (mJihadDraws == mContext->mJihadDraws) return false;   // not drawn from since
+    const bool whole = !start && len == mByteLength;
+    if (!mJihadCopy && !whole) return false;
+    mContext->gl->fBufferData(target, mByteLength, whole ? data : mJihadCopy.get(), mUsage);
+    mJihadDraws = mContext->mJihadDraws;
+    return true;
+}
 
 } // namespace mozilla

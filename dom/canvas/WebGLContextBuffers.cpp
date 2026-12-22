@@ -362,7 +362,9 @@ WebGLContext::BufferData(GLenum target, WebGLsizeiptr size, GLenum usage)
     if (!zeroBuffer)
         return ErrorOutOfMemory("%s: Failed to allocate zeros.", funcName);
 
+    mJihadZeros = true;   // Jihad (T-667)
     BufferDataImpl(target, size_t(size), (const uint8_t*)zeroBuffer.get(), usage);
+    mJihadZeros = false;
 }
 
 void
@@ -431,6 +433,7 @@ WebGLContext::BufferSubDataImpl(GLenum target, WebGLsizeiptr dstByteOffset,
     const ScopedLazyBind lazyBind(gl, target, buffer);
 
     // Warning: Possibly shared memory.  See bug 1225033.
+    if (!mJihadHeld || !buffer->JihadSubData(target, dstByteOffset, dataLen, data))   // Jihad (T-667)
     gl->fBufferSubData(target, dstByteOffset, glDataLen, data);
 
     // Warning: Possibly shared memory.  See bug 1225033.

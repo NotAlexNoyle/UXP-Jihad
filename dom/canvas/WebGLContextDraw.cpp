@@ -1355,7 +1355,7 @@ WebGLContext::FakeBlackTexture::~FakeBlackTexture()
 // Jihad (T-667): the Adreno 220 and a page that draws its text a letter at a time: bufferSubData of the letter's vertices
 // behind the last one's in one buffer, drawArrays, and again (EaglercraftX 1.8.8, some 425 times a frame). The driver
 // takes each upload into a buffer that a draw still waits to read as a change to the whole of it, and that costs more than
-// all the rest of the frame and, past some number, loses letters.
+// all the rest of the frame; and it loses letters (WebGLBuffer::JihadSubData, which gives the whole buffer again instead).
 //
 // So a run of such pairs is held: after a drawArrays, a small upload to the same buffer is kept here, and the next if it
 // begins where that one ended, and so is a drawArrays that reads nothing behind them. At the first use of the context for
@@ -1396,6 +1396,7 @@ WebGLContext::JihadContextUsed(void* arg)
 {
     const auto webgl = static_cast<WebGLContext*>(arg);
     auto& h = *webgl->mJihadHeld;
+    WebGLBuffer* const buffer = h.mBuffer;
     h.mBuffer = nullptr;   // first: whatever the calls below do, they do not come back here with something held
     if (h.mBytes.empty()) return;
 
@@ -1404,8 +1405,10 @@ WebGLContext::JihadContextUsed(void* arg)
     std::vector<uint8_t> bytes; bytes.swap(h.mBytes);
     std::vector<JihadHeldLetters::Draw> draws; draws.swap(h.mDraws);
     gl::GLContext* const gl = webgl->gl;
-    gl->fBufferSubData(LOCAL_GL_ARRAY_BUFFER, h.mStart, bytes.size(), bytes.data());
+    if (!buffer->JihadSubData(LOCAL_GL_ARRAY_BUFFER, h.mStart, bytes.size(), bytes.data()))
+        gl->fBufferSubData(LOCAL_GL_ARRAY_BUFFER, h.mStart, bytes.size(), bytes.data());
     for (const auto& d : draws) gl->fDrawArrays(d.mode, d.first, d.count);
+    if (!draws.empty()) webgl->mJihadDraws++;
     bytes.clear(); bytes.swap(h.mBytes);   // their room is used again
     draws.clear(); draws.swap(h.mDraws);
 }

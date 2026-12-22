@@ -1939,7 +1939,7 @@ protected:
     // Jihad (T-667): WebGLContextDraw.cpp's end
     struct JihadHeldLetters {
         // the buffer bound to ARRAY_BUFFER at the last drawArrays; null once the context is used for anything else
-        const WebGLBuffer* mBuffer = nullptr;
+        WebGLBuffer* mBuffer = nullptr;
         const WebGLProgram* mProgram = nullptr;   // useProgram(null) makes no call of GL, so nothing tells us of it
         uint64_t mStart = 0, mEnd = 0;            // of the held bytes in it
         struct Draw { GLenum mode; GLint first; GLsizei count; };
@@ -1947,6 +1947,9 @@ protected:
         std::vector<Draw> mDraws;                 // none without bytes before it
     };
     UniquePtr<JihadHeldLetters> mJihadHeld;
+    uint32_t mJihadDraws = 0;   // counted for WebGLBuffer::JihadSubData, as are the next two
+    size_t mJihadCopies = 0;
+    bool mJihadZeros = false;
     void JihadInitHeld();
     bool JihadHoldUpload(GLenum target, const WebGLBuffer* buffer, uint64_t start, size_t len, const uint8_t* data);
     bool JihadHoldDraw(GLenum mode, GLint first, GLsizei count);
