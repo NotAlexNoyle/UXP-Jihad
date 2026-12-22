@@ -265,7 +265,7 @@ WebGLContext::DestroyResourcesAndContext()
     ClearLinkedList(mSyncs);
     ClearLinkedList(mTextures);
     ClearLinkedList(mTransformFeedbacks);
-    ClearLinkedList(mVertexArrays);
+    ClearLinkedList(mVertexArrays); for (GLuint name : mJihadHeldPrograms) gl->fDeleteProgram(name); mJihadHeldPrograms.Clear();   // Jihad (T-666): WebGLProgram::JihadHoldDeleted
 
     //////
 

@@ -486,7 +486,7 @@ WebGLProgram::Delete()
     gl::GLContext* gl = mContext->GL();
 
     gl->MakeCurrent();
-    gl->fDeleteProgram(mGLName);
+    if (!JihadHoldDeleted()) gl->fDeleteProgram(mGLName);
 
     mVertShader = nullptr;
     mFragShader = nullptr;
@@ -1642,5 +1642,29 @@ NS_IMPL_CYCLE_COLLECTION_WRAPPERCACHE(WebGLProgram, mVertShader, mFragShader)
 
 NS_IMPL_CYCLE_COLLECTION_ROOT_NATIVE(WebGLProgram, AddRef)
 NS_IMPL_CYCLE_COLLECTION_UNROOT_NATIVE(WebGLProgram, Release)
+
+// Jihad (T-666): the Adreno 220's driver frees a program's code at glDeleteProgram while its own state still points at
+// it, whatever program is in use by then and however idle the GPU: the next draw, with a newly linked program, hangs the
+// GPU, and with it every card and the system's own interface, until the device is restarted. EaglercraftX 1.8.8 does
+// so once at its start; any page may (docs/rounds/eagler-2026-12-21). So a deleted program's name is kept there and
+// deleted with its context, after which nothing is drawn (WebGLContext::DestroyResourcesAndContext). Its shaders are let
+// go at once. Linking a program again is not touched by the fault. At the file's end, so the functions above keep their
+// source lines (PGO).
+bool
+WebGLProgram::JihadHoldDeleted()
+{
+    gl::GLContext* gl = mContext->GL();
+    if (!gl->WorkAroundDriverBugs() || gl->Renderer() != gl::GLRenderer::AdrenoTM220) {
+        return false;
+    }
+    if (mVertShader) {
+        gl->fDetachShader(mGLName, mVertShader->mGLName);
+    }
+    if (mFragShader) {
+        gl->fDetachShader(mGLName, mFragShader->mGLName);
+    }
+    mContext->mJihadHeldPrograms.AppendElement(mGLName);
+    return true;
+}
 
 } // namespace mozilla

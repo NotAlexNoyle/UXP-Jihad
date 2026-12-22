@@ -210,6 +210,8 @@ private:
 
     nsCString mLinkLog;
     RefPtr<const webgl::LinkedProgramInfo> mMostRecentLinkInfo;
+
+    bool JihadHoldDeleted();   // Jihad (T-666): true when the deleted program is kept for the driver (the Adreno 220)
 };
 
 } // namespace mozilla

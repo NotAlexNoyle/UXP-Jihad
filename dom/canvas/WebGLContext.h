@@ -2051,6 +2051,8 @@ public:
     friend class WebGLVertexArray;
     friend class WebGLVertexArrayFake;
     friend class WebGLVertexArrayGL;
+
+    nsTArray<GLuint> mJihadHeldPrograms;   // Jihad (T-666): deleted by the page, kept for the driver (WebGLProgram::JihadHoldDeleted)
 };
 
 // used by DOM bindings in conjunction with GetParentObject
