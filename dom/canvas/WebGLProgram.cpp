@@ -1643,13 +1643,14 @@ NS_IMPL_CYCLE_COLLECTION_WRAPPERCACHE(WebGLProgram, mVertShader, mFragShader)
 NS_IMPL_CYCLE_COLLECTION_ROOT_NATIVE(WebGLProgram, AddRef)
 NS_IMPL_CYCLE_COLLECTION_UNROOT_NATIVE(WebGLProgram, Release)
 
-// Jihad (T-666): the Adreno 220's driver frees a program's code at glDeleteProgram while its own state still points at
-// it, whatever program is in use by then and however idle the GPU: the next draw, with a newly linked program, hangs the
-// GPU, and with it every card and the system's own interface, until the device is restarted. EaglercraftX 1.8.8 does
-// so once at its start; any page may (docs/rounds/eagler-2026-12-21). So a deleted program's name is kept there and
-// deleted with its context, after which nothing is drawn (WebGLContext::DestroyResourcesAndContext). Its shaders are let
-// go at once. Linking a program again is not touched by the fault. At the file's end, so the functions above keep their
-// source lines (PGO).
+// Jihad (T-666): after glDeleteProgram of a program that has drawn, the Adreno 220 can hang at the next draw with another
+// program, and with it every card and the system's own interface, until the device is restarted. EaglercraftX 1.8.8 does
+// so once at its start; any page may. Seen when the deleted program made the context's last draw, whether or not
+// another was in use by then and the GPU idle; deletes further from their last draw did no harm in the same recording
+// (docs/rounds/eagler-2026-12-21/reading.md). So no program is deleted there while its context may draw: its name is
+// kept and deleted with the context (WebGLContext::DestroyResourcesAndContext), where a page that gave up 14 contexts
+// with their programs drew on in others without harm. Its shaders are let go at once. Linking a program again is not
+// touched by the fault. At the file's end, so the functions above keep their source lines (PGO).
 bool
 WebGLProgram::JihadHoldDeleted()
 {
@@ -1657,11 +1658,11 @@ WebGLProgram::JihadHoldDeleted()
     if (!gl->WorkAroundDriverBugs() || gl->Renderer() != gl::GLRenderer::AdrenoTM220) {
         return false;
     }
-    if (mVertShader) {
-        gl->fDetachShader(mGLName, mVertShader->mGLName);
-    }
-    if (mFragShader) {
-        gl->fDetachShader(mGLName, mFragShader->mGLName);
+    // asked of the driver: after a collection the members are null already
+    GLuint shaders[2]; GLsizei count = 0;
+    gl->fGetAttachedShaders(mGLName, 2, &count, shaders);
+    for (GLsizei i = 0; i < count; i++) {
+        gl->fDetachShader(mGLName, shaders[i]);
     }
     mContext->mJihadHeldPrograms.AppendElement(mGLName);
     return true;

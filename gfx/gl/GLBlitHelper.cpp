@@ -423,8 +423,8 @@ GLBlitHelper::InitTexQuadProgram(BlitType target)
     } while (false);
 
     if (!success) {
-        // Clean up:
-        DeleteTexBlitProgram();
+        // Clean up what failed, and only that: the others may have just drawn (Jihad, T-666: WebGLProgram::JihadHoldDeleted)
+        mGL->fDeleteProgram(program); program = 0; mGL->fDeleteShader(fragShader); fragShader = 0;
         return false;
     }
 

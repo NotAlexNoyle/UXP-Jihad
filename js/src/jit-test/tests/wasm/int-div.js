@@ -52,6 +52,10 @@ var g = wasmEvalText(`(module
     (drop (i64.div_u (i64.extend_u/i32 (get_local 0)) (i64.const 2)))
     (get_local 0)
     (select))
+  (func (export "converted") (param i32) (result f32)
+    (select (f32.const 1.5)
+            (f32.convert_s/i64 (i64.div_s (i64.extend_s/i32 (get_local 0)) (i64.const 2)))
+            (get_local 0)))
   (func (export "block") (param i32) (result i32)
     (block (drop (i64.rem_s (i64.extend_s/i32 (get_local 0)) (i64.const 5))))
     (i32.wrap/i64 (i64.add (i64.div_s (i64.extend_s/i32 (get_local 0)) (i64.const 5))
@@ -59,4 +63,6 @@ var g = wasmEvalText(`(module
 )`).exports;
 assertEq(g.select(1), 1.5);
 assertEq(g.select(0), 2.5);
+assertEq(g.converted(1), 1.5);
+assertEq(g.converted(0), 0);
 assertEq(g.block(23), 7);
