@@ -80,6 +80,8 @@ class MOZ_STACK_CLASS ModuleGenerator
 
     // Constant parameters
     bool                            alwaysBaseline_;
+    uint32_t                        numIonFuncs_;
+    uint32_t                        numBaselineFuncs_;
 
     // Data that is moved into the result of finish()
     Assumptions                     assumptions_;

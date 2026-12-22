@@ -4091,6 +4091,9 @@ class BaseCompiler
     void emitMultiplyI64();
     void emitMultiplyF32();
     void emitMultiplyF64();
+#ifdef JS_CODEGEN_ARM
+    [[nodiscard]] bool emitDivOrModI32Callout(IsUnsigned isUnsigned, bool isRemainder);
+#endif
     void emitQuotientI32();
     void emitQuotientU32();
     void emitRemainderI32();
@@ -4341,9 +4344,52 @@ BaseCompiler::emitMultiplyF64()
     pushF64(r0);
 }
 
+#ifdef JS_CODEGEN_ARM
+// For a CPU without SDIV and UDIV (Cortex-A8, Cortex-A9, Scorpion): the C
+// runtime's division, as Ion calls it. It takes the operands in r0 and r1 and
+// returns the quotient in r0 and the remainder in r1.
+bool
+BaseCompiler::emitDivOrModI32Callout(IsUnsigned isUnsigned, bool isRemainder)
+{
+    if (HasIDIV())
+        return false;
+
+    sync();
+
+    RegI32 srcDest(r0), rhs(r1);
+    need2xI32(srcDest, rhs);
+    popI32ToSpecific(rhs);
+    popI32ToSpecific(srcDest);
+    RegI32 temp = needI32();
+
+    Label done;
+    checkDivideByZeroI32(rhs, srcDest, &done);
+    if (!isUnsigned)
+        checkDivideSignedOverflowI32(rhs, srcDest, &done, ZeroOnOverflow(isRemainder));
+
+    masm.setupUnalignedABICall(temp.reg);
+    masm.passABIArg(srcDest.reg);
+    masm.passABIArg(rhs.reg);
+    masm.callWithABI(isUnsigned ? SymbolicAddress::aeabi_uidivmod : SymbolicAddress::aeabi_idivmod);
+    if (isRemainder)
+        masm.move32(rhs.reg, srcDest.reg);
+    masm.bind(&done);
+
+    freeI32(temp);
+    freeI32(rhs);
+    pushI32(srcDest);
+    return true;
+}
+#endif
+
 void
 BaseCompiler::emitQuotientI32()
 {
+#ifdef JS_CODEGEN_ARM
+    if (emitDivOrModI32Callout(IsUnsigned(false), false))
+        return;
+#endif
+
     // TODO / OPTIMIZE: Fast case if lhs >= 0 and rhs is power of two (Bug 1316803)
     RegI32 r0, r1;
     pop2xI32ForIntMulDiv(&r0, &r1);
@@ -4361,6 +4407,11 @@ BaseCompiler::emitQuotientI32()
 void
 BaseCompiler::emitQuotientU32()
 {
+#ifdef JS_CODEGEN_ARM
+    if (emitDivOrModI32Callout(IsUnsigned(true), false))
+        return;
+#endif
+
     // TODO / OPTIMIZE: Fast case if lhs >= 0 and rhs is power of two (Bug 1316803)
     RegI32 r0, r1;
     pop2xI32ForIntMulDiv(&r0, &r1);
@@ -4377,6 +4428,11 @@ BaseCompiler::emitQuotientU32()
 void
 BaseCompiler::emitRemainderI32()
 {
+#ifdef JS_CODEGEN_ARM
+    if (emitDivOrModI32Callout(IsUnsigned(false), true))
+        return;
+#endif
+
     // TODO / OPTIMIZE: Fast case if lhs >= 0 and rhs is power of two (Bug 1316803)
     RegI32 r0, r1;
     pop2xI32ForIntMulDiv(&r0, &r1);
@@ -4394,6 +4450,11 @@ BaseCompiler::emitRemainderI32()
 void
 BaseCompiler::emitRemainderU32()
 {
+#ifdef JS_CODEGEN_ARM
+    if (emitDivOrModI32Callout(IsUnsigned(true), true))
+        return;
+#endif
+
     // TODO / OPTIMIZE: Fast case if lhs >= 0 and rhs is power of two (Bug 1316803)
     RegI32 r0, r1;
     pop2xI32ForIntMulDiv(&r0, &r1);
@@ -6052,6 +6113,11 @@ bool
 BaseCompiler::emitDivOrModI64BuiltinCall(SymbolicAddress callee, ValType operandType)
 {
     MOZ_ASSERT(operandType == ValType::I64);
+
+    // The bytecode's own operand stack pops two and pushes one.
+    Nothing unused_a, unused_b;
+    if (!iter_.readBinary(operandType, &unused_a, &unused_b))
+        return false;
 
     if (deadCode_)
         return true;
@@ -7875,6 +7941,8 @@ BaseCompiler::emitFunction()
     beginFunction();
 
     UniquePooledLabel functionEnd(newLabel());
+    if (!functionEnd)
+        return false;
     if (!pushControl(&functionEnd))
         return false;
 
@@ -8080,17 +8148,6 @@ js::wasm::BaselineCanCompile(const FunctionGenerator* fg)
     // On all platforms we require signals for AsmJS/Wasm.
     // If we made it this far we must have signals.
     MOZ_RELEASE_ASSERT(wasm::HaveSignalHandlers());
-
-#if defined(JS_CODEGEN_ARM)
-    // Simplifying assumption: require SDIV and UDIV.
-    //
-    // I have no good data on ARM populations allowing me to say that
-    // X% of devices in the market implement SDIV and UDIV.  However,
-    // they are definitely implemented on the Cortex-A7 and Cortex-A15
-    // and on all ARMv8 systems.
-    if (!HasIDIV())
-        return false;
-#endif
 
 #if defined(JS_CODEGEN_X64) || defined(JS_CODEGEN_X86) || defined(JS_CODEGEN_ARM) || \
     defined(JS_CODEGEN_LOONGARCH64)

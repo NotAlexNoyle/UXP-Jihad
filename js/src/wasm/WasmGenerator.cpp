@@ -45,6 +45,8 @@ static const uint32_t BAD_CODE_RANGE = UINT32_MAX;
 
 ModuleGenerator::ModuleGenerator(ImportVector&& imports)
   : alwaysBaseline_(false),
+    numIonFuncs_(0),
+    numBaselineFuncs_(0),
     imports_(Move(imports)),
     numSigs_(0),
     numTables_(0),
@@ -939,6 +941,7 @@ ModuleGenerator::finishFuncDef(uint32_t funcIndex, FunctionGenerator* fg)
     auto mode = alwaysBaseline_ && BaselineCanCompile(fg)
                 ? IonCompileTask::CompileMode::Baseline
                 : IonCompileTask::CompileMode::Ion;
+    (mode == IonCompileTask::CompileMode::Baseline ? numBaselineFuncs_ : numIonFuncs_)++;
 
     fg->task_->init(Move(func), mode);
 
@@ -1089,6 +1092,13 @@ ModuleGenerator::finish(const ShareableBytes& bytecode)
 
     if (!finishCodegen())
         return nullptr;
+
+    // Which compiler took the module's functions, for a test to read.
+    static const bool trace = getenv("JIHAD_WASM_TRACE") != nullptr;
+    if (trace) {
+        fprintf(stderr, "JihadWasm: %u functions, %u by the baseline compiler, %u bytes of code\n",
+                numIonFuncs_ + numBaselineFuncs_, numBaselineFuncs_, unsigned(masm_.bytesNeeded()));
+    }
 
     // Round up the code size to page size since this is eventually required by
     // the executable-code allocator and for setting memory protection.
