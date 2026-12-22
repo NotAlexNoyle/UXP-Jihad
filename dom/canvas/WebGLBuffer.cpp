@@ -295,9 +295,10 @@ NS_IMPL_CYCLE_COLLECTION_UNROOT_NATIVE(WebGLBuffer, Release)
 // Jihad (T-667): the Adreno 220's glBufferSubData of a part of a buffer that has been drawn from leaves the draws around
 // it with wrong vertices: of 425 letters uploaded one behind the other, each then drawn, some 300 are lost, with the
 // pointers named again, the buffer bound again, a flush or a glFinish before it all the same; with the whole buffer
-// given again by glBufferData none is, and it is faster (docs/rounds/eagler-2026-12-21, n8, n10-ways). So such a buffer's
-// contents are kept here too, and a part changed after a draw is uploaded as the whole. Only where it may be wanted:
-// buffers made without data, and those not STATIC_DRAW; up to a size each and for a context.
+// given again by glBufferData, or just the vertices of the draw given to another buffer, none is (docs/rounds/eagler-2026-12-21,
+// n8, n10-ways). So such a buffer's contents are kept here too, and once it has been drawn from, a changed part goes only
+// into that copy; the next draw takes its vertices from there (WebGLContext::JihadDrawArrays). Only where it may be
+// wanted: buffers made without data, and those not STATIC_DRAW; up to a size each and for a context.
 
 static const size_t kJihadMaxCopy = 2 << 20, kJihadMaxCopies = 12 << 20;
 
@@ -306,7 +307,7 @@ WebGLBuffer::JihadDropCopy()
 {
     if (mJihadCopy) mContext->mJihadCopies -= mByteLength;
     mJihadCopy = nullptr;
-    mJihadZeros = false;
+    mJihadZeros = mJihadStale = false;
 }
 
 bool
@@ -337,12 +338,31 @@ WebGLBuffer::JihadSubData(GLenum target, size_t start, size_t len, const void* d
         mJihadZeros = false;
     }
     if (mJihadCopy) memcpy(mJihadCopy.get() + start, data, len);
+    if (mJihadStale) return true;
     if (mJihadDraws == mContext->mJihadDraws) return false;   // not drawn from since
-    const bool whole = !start && len == mByteLength;
-    if (!mJihadCopy && !whole) return false;
-    mContext->gl->fBufferData(target, mByteLength, whole ? data : mJihadCopy.get(), mUsage);
+    if (mJihadCopy) {
+        mJihadStale = true;
+        return true;
+    }
+    if (start || len != mByteLength) return false;
+    mContext->gl->fBufferData(target, mByteLength, data, mUsage);
     mJihadDraws = mContext->mJihadDraws;
     return true;
+}
+
+// The stale buffer, bound to target, as its copy. The driver keeps what a waiting draw still reads until the GPU is done
+// with it, so a page that makes it take much between two frames is made to wait: unbounded, it ended the browser (n12).
+void
+WebGLBuffer::JihadGiveWhole(GLenum target)
+{
+    mContext->mJihadGiven += mByteLength;
+    if (mContext->mJihadGiven > (16 << 20)) {
+        mContext->gl->fFinish();
+        mContext->mJihadGiven = mByteLength;
+    }
+    mContext->gl->fBufferData(target, mByteLength, mJihadCopy.get(), mUsage);
+    mJihadDraws = mContext->mJihadDraws;
+    mJihadStale = false;
 }
 
 } // namespace mozilla

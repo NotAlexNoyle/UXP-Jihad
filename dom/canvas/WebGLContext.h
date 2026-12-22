@@ -1949,11 +1949,16 @@ protected:
     UniquePtr<JihadHeldLetters> mJihadHeld;
     uint32_t mJihadDraws = 0;   // counted for WebGLBuffer::JihadSubData, as are the next two
     size_t mJihadCopies = 0;
+    size_t mJihadGiven = 0;
+    GLuint mJihadSide = 0;      // the buffer JihadDrawArrays gives a stale one's vertices to
     bool mJihadZeros = false;
     void JihadInitHeld();
     bool JihadHoldUpload(GLenum target, const WebGLBuffer* buffer, uint64_t start, size_t len, const uint8_t* data);
     bool JihadHoldDraw(GLenum mode, GLint first, GLsizei count);
     void JihadLetterDrawn();
+    void JihadDrawArrays(const JihadHeldLetters::Draw* draws, size_t count);
+    bool JihadDrawFromSide(const JihadHeldLetters::Draw* draws, size_t count);
+    void JihadFreshen();
     void JihadEndHeld();
     static void JihadContextUsed(void* webgl);
 

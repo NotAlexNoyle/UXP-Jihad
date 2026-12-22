@@ -657,6 +657,7 @@ WebGLContext::DrawArrays(GLenum mode, GLint first, GLsizei vertCount)
 
     {
         ScopedDrawCallWrapper wrapper(*this);
+        if (mJihadHeld) { const JihadHeldLetters::Draw d = { mode, first, vertCount }; JihadDrawArrays(&d, 1); } else   // Jihad (T-667)
         gl->fDrawArrays(mode, first, vertCount);
     }
 
@@ -703,6 +704,7 @@ WebGLContext::DrawArraysInstanced(GLenum mode, GLint first, GLsizei vertCount,
 
     {
         ScopedDrawCallWrapper wrapper(*this);
+        if (mJihadHeld) JihadFreshen();   // Jihad (T-667)
         gl->fDrawArraysInstanced(mode, first, vertCount, instanceCount);
     }
 
@@ -901,6 +903,7 @@ WebGLContext::DrawElements(GLenum mode, GLsizei vertCount, GLenum type,
                 errorScope.reset(new gl::GLContext::LocalErrorScope(*gl));
             }
 
+            if (mJihadHeld) JihadFreshen();   // Jihad (T-667)
             gl->fDrawElements(mode, vertCount, type,
                               reinterpret_cast<GLvoid*>(byteOffset));
 
@@ -954,6 +957,7 @@ WebGLContext::DrawElementsInstanced(GLenum mode, GLsizei vertCount, GLenum type,
                 errorScope.reset(new gl::GLContext::LocalErrorScope(*gl));
             }
 
+            if (mJihadHeld) JihadFreshen();   // Jihad (T-667)
             gl->fDrawElementsInstanced(mode, vertCount, type,
                                        reinterpret_cast<GLvoid*>(byteOffset),
                                        instanceCount);
@@ -1355,7 +1359,7 @@ WebGLContext::FakeBlackTexture::~FakeBlackTexture()
 // Jihad (T-667): the Adreno 220 and a page that draws its text a letter at a time: bufferSubData of the letter's vertices
 // behind the last one's in one buffer, drawArrays, and again (EaglercraftX 1.8.8, some 425 times a frame). The driver
 // takes each upload into a buffer that a draw still waits to read as a change to the whole of it, and that costs more than
-// all the rest of the frame; and it loses letters (WebGLBuffer::JihadSubData, which gives the whole buffer again instead).
+// all the rest of the frame; and it loses letters (WebGLBuffer::JihadSubData).
 //
 // So a run of such pairs is held: after a drawArrays, a small upload to the same buffer is kept here, and the next if it
 // begins where that one ended, and so is a drawArrays that reads nothing behind them. At the first use of the context for
@@ -1389,6 +1393,8 @@ WebGLContext::JihadEndHeld()   // the context has just been made current, so not
     egl->mJihadOnCurrent = nullptr;
     egl->mJihadOnCurrentArg = nullptr;
     mJihadHeld = nullptr;
+    if (mJihadSide) gl->fDeleteBuffers(1, &mJihadSide);
+    mJihadSide = 0;
 }
 
 /*static*/ void
@@ -1400,15 +1406,17 @@ WebGLContext::JihadContextUsed(void* arg)
     h.mBuffer = nullptr;   // first: whatever the calls below do, they do not come back here with something held
     if (h.mBytes.empty()) return;
 
-    // GL's own state is what it was at the run's first draw, whatever our copies of it say by now (some calls change those
-    // before they make the context current), so nothing here reads them.
+    // GL's own state is what it was at the run's first draw. Of our copies of it only the attributes, their buffers and
+    // ARRAY_BUFFER's are read below: what changes those makes the context current first. Others change ahead of it.
     std::vector<uint8_t> bytes; bytes.swap(h.mBytes);
     std::vector<JihadHeldLetters::Draw> draws; draws.swap(h.mDraws);
     gl::GLContext* const gl = webgl->gl;
     if (!buffer->JihadSubData(LOCAL_GL_ARRAY_BUFFER, h.mStart, bytes.size(), bytes.data()))
         gl->fBufferSubData(LOCAL_GL_ARRAY_BUFFER, h.mStart, bytes.size(), bytes.data());
-    for (const auto& d : draws) gl->fDrawArrays(d.mode, d.first, d.count);
-    if (!draws.empty()) webgl->mJihadDraws++;
+    if (!draws.empty()) {
+        webgl->mJihadDraws++;
+        webgl->JihadDrawArrays(draws.data(), draws.size());
+    }
     bytes.clear(); bytes.swap(h.mBytes);   // their room is used again
     draws.clear(); draws.swap(h.mDraws);
 }
@@ -1462,6 +1470,75 @@ WebGLContext::JihadLetterDrawn()
     if (!mBoundDrawFramebuffer && (mNeedsFakeNoAlpha || mNeedsFakeNoDepth || mNeedsFakeNoStencil)) return;
     h.mBuffer = mBoundArrayBuffer;
     h.mProgram = mCurrentProgram;
+}
+
+// drawArrays, one or a held run of them, whose buffers may be stale (WebGLBuffer::JihadSubData)
+void
+WebGLContext::JihadDrawArrays(const JihadHeldLetters::Draw* draws, size_t count)
+{
+    if (JihadDrawFromSide(draws, count)) return;
+    JihadFreshen();
+    for (size_t i = 0; i < count; i++) gl->fDrawArrays(draws[i].mode, draws[i].first, draws[i].count);
+}
+
+// The vertices of these draws alone, from the stale buffer's copy, in a buffer of their own: where all enabled attributes
+// come from that one buffer at one stride, and it is worth it. The page's pointers are put back.
+bool
+WebGLContext::JihadDrawFromSide(const JihadHeldLetters::Draw* draws, size_t count)
+{
+    const auto& attribs = mBoundVertexArray->mAttribs;
+    WebGLBuffer* buffer = nullptr;
+    uint64_t stride = 0, low = UINT64_MAX, high = 0;   // the bytes of one vertex: from low to high
+    for (const auto& a : attribs) {
+        if (!a.mEnabled) continue;
+        if (!a.mBuf || a.mDivisor || (buffer && (a.mBuf != buffer || a.ExplicitStride() != stride))) return false;
+        buffer = a.mBuf;
+        stride = a.ExplicitStride();
+        low = std::min(low, a.ByteOffset());
+        high = std::max(high, a.ByteOffset() + a.BytesPerVertex());
+    }
+    if (!buffer || !buffer->mJihadStale) return false;
+    low &= ~uint64_t(3);
+
+    int64_t first = INT32_MAX, end = 0;
+    for (size_t i = 0; i < count; i++) {
+        first = std::min(first, int64_t(draws[i].first));
+        end = std::max(end, int64_t(draws[i].first) + draws[i].count);
+    }
+    const uint64_t from = first * stride + low, to = (end - 1) * stride + high;
+    if (to > buffer->mByteLength || to - from > buffer->mByteLength / 2) return false;
+
+    if (!mJihadSide) gl->fGenBuffers(1, &mJihadSide);
+    gl->fBindBuffer(LOCAL_GL_ARRAY_BUFFER, mJihadSide);
+    gl->fBufferData(LOCAL_GL_ARRAY_BUFFER, to - from, buffer->mJihadCopy.get() + from, LOCAL_GL_STREAM_DRAW);
+    for (uint32_t i = 0; i < attribs.Length(); i++) {
+        const auto& a = attribs[i];
+        if (a.mEnabled) gl->fVertexAttribPointer(i, a.Size(), a.Type(), a.Normalized(), stride, reinterpret_cast<const void*>(uintptr_t(a.ByteOffset() - low)));
+    }
+    for (size_t i = 0; i < count; i++) gl->fDrawArrays(draws[i].mode, draws[i].first - first, draws[i].count);
+
+    gl->fBindBuffer(LOCAL_GL_ARRAY_BUFFER, buffer->mGLName);
+    for (uint32_t i = 0; i < attribs.Length(); i++) {
+        if (attribs[i].mEnabled) attribs[i].DoVertexAttribPointer(gl, i);
+    }
+    gl->fBindBuffer(LOCAL_GL_ARRAY_BUFFER, mBoundArrayBuffer ? mBoundArrayBuffer->mGLName : 0);
+    return true;
+}
+
+// before any other draw: the buffers it may read hold what the page gave them
+void
+WebGLContext::JihadFreshen()
+{
+    WebGLBuffer* const elements = mBoundVertexArray->mElementArrayBuffer;
+    if (elements && elements->mJihadStale) elements->JihadGiveWhole(LOCAL_GL_ELEMENT_ARRAY_BUFFER);
+    bool bound = false;
+    for (const auto& a : mBoundVertexArray->mAttribs) {
+        if (!a.mEnabled || !a.mBuf || !a.mBuf->mJihadStale) continue;
+        gl->fBindBuffer(LOCAL_GL_ARRAY_BUFFER, a.mBuf->mGLName);
+        a.mBuf->JihadGiveWhole(LOCAL_GL_ARRAY_BUFFER);
+        bound = true;
+    }
+    if (bound) gl->fBindBuffer(LOCAL_GL_ARRAY_BUFFER, mBoundArrayBuffer ? mBoundArrayBuffer->mGLName : 0);
 }
 
 } // namespace mozilla

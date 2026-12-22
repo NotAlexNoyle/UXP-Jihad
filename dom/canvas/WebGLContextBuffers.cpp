@@ -502,6 +502,7 @@ WebGLContext::DeleteBuffer(WebGLBuffer* buffer)
         }
     };
 
+    MakeContextCurrent();   // Jihad (T-667): held letters first, with the attributes they have
     InvalidateBufferFetching();   // Jihad (T-667): an enabled attribute may lose its buffer here, and the next draw must ask again
     fnClearIfBuffer(0, mBoundArrayBuffer);
     fnClearIfBuffer(0, mBoundVertexArray->mElementArrayBuffer);

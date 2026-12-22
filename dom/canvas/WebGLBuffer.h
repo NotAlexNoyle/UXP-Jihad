@@ -97,7 +97,7 @@ public:
 
     const GLenum mGLName;
 
-    // Jihad (T-667), WebGLBuffer.cpp's end: true when the bytes are in the GL's buffer already
+    // Jihad (T-667), WebGLBuffer.cpp's end: true when the bytes need no glBufferSubData
     bool JihadSubData(GLenum target, size_t start, size_t len, const void* data);
 
     NS_INLINE_DECL_CYCLE_COLLECTING_NATIVE_REFCOUNTING(WebGLBuffer)
@@ -116,9 +116,11 @@ protected:
     UniqueFreePtr<uint8_t> mJihadCopy;    // Jihad (T-667): what the GL's buffer holds
     bool mJihadZeros = false;   // it holds zeros, and a copy can be made when it is wanted
     uint32_t mJihadDraws = 0;   // the context's draws when the GL's buffer was last given as a whole
+    bool mJihadStale = false;   // the copy is newer than the GL's buffer: WebGLContext::JihadDrawArrays, JihadFreshen
     void JihadStored(const void* data);
     bool JihadMakeCopy(const void* data);
     void JihadDropCopy();
+    void JihadGiveWhole(GLenum target);
 };
 
 } // namespace mozilla

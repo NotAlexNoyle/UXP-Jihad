@@ -332,6 +332,7 @@ WebGLContext::VertexAttribDivisor(GLuint index, GLuint divisor)
 
     MOZ_ASSERT(mBoundVertexArray);
 
+    MakeContextCurrent();   // Jihad (T-667): held letters first
     WebGLVertexAttribData& vd = mBoundVertexArray->mAttribs[index];
     vd.mDivisor = divisor;
 
