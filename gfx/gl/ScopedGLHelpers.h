@@ -340,6 +340,7 @@ struct ScopedGLDrawState
     GLint viewport[4];
     GLint scissorBox[4];
     GLContext* const mGL;
+    GLuint boundVertexArray;   // Jihad (T-666)
 };
 
 struct ScopedPackState

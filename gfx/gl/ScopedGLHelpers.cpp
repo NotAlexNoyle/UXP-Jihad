@@ -434,7 +434,15 @@ ScopedGLDrawState::ScopedGLDrawState(GLContext* aGL)
     , scissor     (aGL, LOCAL_GL_SCISSOR_TEST,    false)
     , stencil     (aGL, LOCAL_GL_STENCIL_TEST,    false)
     , mGL(aGL)
+    , boundVertexArray(0)
 {
+    // Jihad (T-666): the page's vertex array is put aside, and everything below is the default one's. Attribute 0's
+    // pointer, put back at the end with no buffer bound, is INVALID_OPERATION while a vertex array is bound
+    // (OES_vertex_array_object), and the page then read that error as its own.
+    if (mGL->IsSupported(GLFeature::vertex_array_object)) {
+        mGL->GetUIntegerv(LOCAL_GL_VERTEX_ARRAY_BINDING, &boundVertexArray);
+        if (boundVertexArray) mGL->fBindVertexArray(0);
+    }
     mGL->GetUIntegerv(LOCAL_GL_CURRENT_PROGRAM, &boundProgram);
     mGL->GetUIntegerv(LOCAL_GL_ARRAY_BUFFER_BINDING, &boundBuffer);
     mGL->GetUIntegerv(LOCAL_GL_MAX_VERTEX_ATTRIBS, &maxAttrib);
@@ -490,6 +498,7 @@ ScopedGLDrawState::~ScopedGLDrawState()
     mGL->fBindBuffer(LOCAL_GL_ARRAY_BUFFER, boundBuffer);
 
     mGL->fUseProgram(boundProgram);
+    if (boundVertexArray) mGL->fBindVertexArray(boundVertexArray);   // Jihad (T-666)
 }
 
 ////////////////////////////////////////////////////////////////////////
