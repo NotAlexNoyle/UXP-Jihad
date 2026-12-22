@@ -1036,6 +1036,14 @@ ArrayBufferObject::BufferContents::wasmBuffer() const
 
 #define ROUND_UP(v, a) ((v) % (a) == 0 ? (v) : v + a - ((v) % (a)))
 
+// Jihad: a memory the system cannot give is a RangeError (the JavaScript API, "create a memory buffer"), which a page can
+// catch by its name and which settles WebAssembly.instantiate's promise; "out of memory" does neither.
+static void
+ReportNoWasmMemory(JSContext* cx)
+{
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_WASM_BAD_UINT32, "Memory", "initial size");
+}
+
 /* static */ ArrayBufferObject*
 ArrayBufferObject::createForWasm(JSContext* cx, uint32_t initialSize, Maybe<uint32_t> maxSize)
 {
@@ -1065,13 +1073,13 @@ ArrayBufferObject::createForWasm(JSContext* cx, uint32_t initialSize, Maybe<uint
     WasmArrayRawBuffer* wasmBuf = WasmArrayRawBuffer::Allocate(initialSize, maxSize);
     if (!wasmBuf) {
 #ifdef  WASM_HUGE_MEMORY
-        ReportOutOfMemory(cx);
+        ReportNoWasmMemory(cx);
         return nullptr;
 #else
         // If we fail, and have a maxSize, try to reserve the biggest chunk in
         // the range [initialSize, maxSize) using log backoff.
         if (!maxSize) {
-            ReportOutOfMemory(cx);
+            ReportNoWasmMemory(cx);
             return nullptr;
         }
 
@@ -1084,7 +1092,7 @@ ArrayBufferObject::createForWasm(JSContext* cx, uint32_t initialSize, Maybe<uint
         }
 
         if (!wasmBuf) {
-            ReportOutOfMemory(cx);
+            ReportNoWasmMemory(cx);
             return nullptr;
         }
 
