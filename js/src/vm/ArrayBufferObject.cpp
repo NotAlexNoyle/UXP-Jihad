@@ -400,8 +400,15 @@ static ArrayBufferObject::BufferContents
 AllocateArrayBufferContents(JSContext* cx, uint32_t nbytes)
 {
     uint8_t* p = cx->runtime()->pod_callocCanGC<uint8_t>(nbytes ? nbytes : 1);
-    if (!p)
+    if (!p) {
+        /* Jihad (T-666): the scripts that asked for it, three times at most: a large number is often a wrong one. */
+        static uint32_t told = 0;
+        if (told++ < 3) {
+            fprintf(stderr, "[jihad-bs] script: a buffer of %u bytes refused, asked for by:\n", nbytes);
+            js::DumpBacktrace(cx, stderr);
+        }
         ReportOutOfMemory(cx);
+    }
 
     return ArrayBufferObject::BufferContents::create<ArrayBufferObject::PLAIN>(p);
 }
