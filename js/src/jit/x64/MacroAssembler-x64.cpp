@@ -116,7 +116,7 @@ MacroAssemblerX64::convertUInt64ToDouble(Register64 input, FloatRegister output,
     zeroDouble(output);
 
     // If the input's sign bit is not set we use vcvtsq2sd directly.
-    // Else, we divide by 2, convert to double, and multiply the result by 2.
+    // Else, we divide by 2 (keeping the lost bit), convert to double, and multiply the result by 2.
     Label done;
     Label isSigned;
 
@@ -130,6 +130,12 @@ MacroAssemblerX64::convertUInt64ToDouble(Register64 input, FloatRegister output,
     ScratchRegisterScope scratch(asMasm());
     mov(input.reg, scratch);
     shrq(Imm32(1), scratch);
+    // Jihad: the bit shifted out decides a tie's rounding, so it stays in the lowest one ("round to odd").
+    Label even;
+    testq(Imm32(1), input.reg);
+    j(Assembler::Zero, &even);
+    orq(Imm32(1), scratch);
+    bind(&even);
     vcvtsq2sd(scratch, output, output);
     vaddsd(output, output, output);
 
@@ -145,7 +151,7 @@ MacroAssemblerX64::convertUInt64ToFloat32(Register64 input, FloatRegister output
     zeroFloat32(output);
 
     // If the input's sign bit is not set we use vcvtsq2ss directly.
-    // Else, we divide by 2, convert to float, and multiply the result by 2.
+    // Else, we divide by 2 (keeping the lost bit), convert to float, and multiply the result by 2.
     Label done;
     Label isSigned;
 
@@ -159,6 +165,12 @@ MacroAssemblerX64::convertUInt64ToFloat32(Register64 input, FloatRegister output
     ScratchRegisterScope scratch(asMasm());
     mov(input.reg, scratch);
     shrq(Imm32(1), scratch);
+    // Jihad: the bit shifted out decides a tie's rounding, so it stays in the lowest one ("round to odd").
+    Label even;
+    testq(Imm32(1), input.reg);
+    j(Assembler::Zero, &even);
+    orq(Imm32(1), scratch);
+    bind(&even);
     vcvtsq2ss(scratch, output, output);
     vaddss(output, output, output);
 
