@@ -509,6 +509,21 @@ MapMemory(size_t length, int prot = PROT_READ | PROT_WRITE,
     return region == MAP_FAILED ? nullptr : region;
 #else
     void* region = MozTaggedAnonymousMmap(nullptr, length, prot, flags, fd, offset, "js-gc-heap");
+#if defined(XP_LINUX) && defined(__arm__)
+    // Jihad (T-666): the kernel does not search the lower third of the address space unless asked by address (see
+    // pages_map_low in memory/mozjemalloc/jemalloc.c). Only once its own search has failed.
+    if (region == MAP_FAILED) {
+        for (uintptr_t hint = 0x02000000; hint + length <= 0x2a000000; hint += ChunkSize) {
+            region = mmap((void*)hint, length, prot, flags, fd, offset);
+            if (region == (void*)hint)
+                return region;
+            if (region != MAP_FAILED)
+                munmap(region, length);
+        }
+        errno = ENOMEM;
+        region = MAP_FAILED;
+    }
+#endif
     if (region == MAP_FAILED)
         return nullptr;
     return region;

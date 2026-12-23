@@ -1963,10 +1963,61 @@ pages_unmap(void *addr, size_t size)
 }
 #else
 
+#if defined(__linux__) && defined(__arm__)
+/*
+ * Jihad (T-666): 32-bit ARM kernels look for a free place only above a third of the address space
+ * (TASK_UNMAPPED_BASE; 0x2a555555 where a process has 2 GB of it, as on the HP TouchPad) and never below it
+ * unless asked for a place there by address. A page's 16 MB buffer was refused with 150 MB of memory free: the
+ * upper part was full and the lower 697 MB were empty. So large buffers go there first, and any chunk when the
+ * kernel's own search has failed. The address is a hint, never MAP_FIXED: what is mapped there stays.
+ * The two variables are only a memory of where to look: a race between threads costs a longer search.
+ */
+#define	LOW_START	((uintptr_t)0x02000000)
+#define	LOW_END		((uintptr_t)0x2a000000)
+#define	LOW_FIRST	((size_t)4 << 20)
+
+static volatile uintptr_t	low_next = LOW_START;
+static volatile size_t		low_refused = (size_t)-1; /* the smallest size that found no place since the last unmap there */
+
+static void *
+pages_map_low(size_t size)
+{
+	uintptr_t hint = low_next, step = chunksize;
+	size_t tried;
+
+	if (size == 0 || size >= low_refused || size > LOW_END - LOW_START)
+		return (NULL);
+	for (tried = 0; tried < LOW_END - LOW_START; tried += step, hint += step) {
+		void *ret;
+
+		if (hint < LOW_START || hint + size > LOW_END)
+			hint = LOW_START;
+		ret = mmap((void *)hint, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+		if (ret == (void *)hint) {
+			low_next = (hint + size + chunksize - 1) & ~(uintptr_t)(chunksize - 1);
+			return (ret);
+		}
+		if (ret != MAP_FAILED)
+			munmap(ret, size);
+	}
+	low_refused = size;
+	return (NULL);
+}
+#endif
+
 static void *
 pages_map(void *addr, size_t size)
 {
 	void *ret;
+#if defined(__linux__) && defined(__arm__)
+	if (addr == NULL && size >= LOW_FIRST) {
+		ret = pages_map_low(size);
+		if (ret != NULL) {
+			MozTagAnonymousMemory(ret, size, "jemalloc");
+			return (ret);
+		}
+	}
+#endif
 #if (defined(__sparc__) && defined(__arch64__) && defined(__linux__)) || (defined(__sun) && defined(__x86_64__))
         /*
          * The JS engine assumes that all allocated pointers have their high 17 bits clear,
@@ -2021,6 +2072,13 @@ pages_map(void *addr, size_t size)
 #endif
 	if (ret == MAP_FAILED) {
 		ret = NULL;
+#if defined(__linux__) && defined(__arm__)
+		if (addr == NULL) {
+			ret = pages_map_low(size);
+			if (ret == NULL)
+				errno = ENOMEM;
+		}
+#endif
 	}
 #if (defined(__sparc__) && defined(__arch64__) && defined(__linux__)) || (defined(__sun) && defined(__x86_64__))
         /*
@@ -2068,6 +2126,10 @@ pages_map(void *addr, size_t size)
 static void
 pages_unmap(void *addr, size_t size)
 {
+#if defined(__linux__) && defined(__arm__)
+	if ((uintptr_t)addr < LOW_END)
+		low_refused = (size_t)-1;
+#endif
 
 	if (munmap(addr, size) == -1) {
 		char buf[STRERROR_BUF];
