@@ -19,7 +19,9 @@
 #include <windows.h>
 #endif // defined(XP_DARWIN) || defined(XP_UNIX) || defined(XP_WIN)
 
+#include <errno.h>
 #include <locale.h>
+#include <stdio.h>
 #include <string.h>
 
 #ifdef JS_CAN_CHECK_THREADSAFE_ACCESSES
@@ -963,6 +965,29 @@ JSRuntime::onOutOfMemory(AllocFunction allocFunc, size_t nbytes, void* reallocPt
         }
         if (p)
             return p;
+
+        /*
+         * Jihad (T-666): how much was asked for, and whether it is the kernel's count of promised memory that is full
+         * (CommitLimit, Committed_AS) and not the memory: a page was refused with 208 MB free.
+         */
+        int err = errno;
+        static mozilla::Atomic<uint32_t> told(0);
+        if (told++ < 20) {
+            unsigned long limit = 0, promised = 0, left = 0;
+#ifdef XP_LINUX
+            if (FILE* f = fopen("/proc/meminfo", "r")) {
+                char line[128];
+                while (fgets(line, sizeof(line), f)) {
+                    sscanf(line, "CommitLimit: %lu", &limit);
+                    sscanf(line, "Committed_AS: %lu", &promised);
+                    sscanf(line, "MemFree: %lu", &left);
+                }
+                fclose(f);
+            }
+#endif
+            fprintf(stderr, "[jihad-bs] script: %u bytes refused (errno %d): %lu kB free, %lu of %lu kB promised\n",
+                    unsigned(nbytes), err, left, promised, limit);
+        }
     }
 
     if (maybecx)
