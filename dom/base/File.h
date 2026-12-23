@@ -582,7 +582,12 @@ public:
     DataOwner(void* aMemoryBuffer, uint64_t aLength)
       : mData(aMemoryBuffer)
       , mLength(aLength)
+      , mSpilled(false)
     {
+      if (aLength >= JIHAD_SPILL_MIN) {
+        JihadSpill();
+      }
+
       mozilla::StaticMutexAutoLock lock(sDataOwnerMutex);
 
       if (!sDataOwners) {
@@ -603,8 +608,21 @@ public:
         sDataOwners = nullptr;
       }
 
-      free(mData);
+      if (mSpilled) {
+        JihadUnmap();
+      } else {
+        free(mData);
+      }
     }
+
+    // Jihad (T-667): a large memory file is moved to an unlinked file in the
+    // folder JIHAD_SPILL_DIR names and mapped from there, so that the kernel
+    // can take its pages back; a page that keeps a blob: URL to its worker's
+    // 22 MB program keeps no memory for it. As before when there is no such
+    // folder, no room in it, or any step fails.
+    static const uint64_t JIHAD_SPILL_MIN = 4 * 1024 * 1024;
+    void JihadSpill();
+    void JihadUnmap();
 
   public:
     static void EnsureMemoryReporterRegistered();
@@ -618,6 +636,7 @@ public:
 
     void* mData;
     uint64_t mLength;
+    bool mSpilled;
   };
 
 private:

@@ -3,6 +3,15 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+#ifdef XP_LINUX
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+#endif
+
 #include "mozilla/dom/File.h"
 
 #include "MultipartBlobImpl.h"
@@ -1114,6 +1123,61 @@ BlobImplMemory::DataOwner::sMemoryReporterRegistered = false;
 
 MOZ_DEFINE_MALLOC_SIZE_OF(MemoryFileDataOwnerMallocSizeOf)
 
+void
+BlobImplMemory::DataOwner::JihadSpill()
+{
+#ifdef XP_LINUX
+  const char* dir = getenv("JIHAD_SPILL_DIR");
+  struct statvfs vfs;
+  // The room asked for is four times what is taken: the folder is the profile's.
+  if (!dir || !*dir || mLength > INT32_MAX || statvfs(dir, &vfs) != 0 ||
+      uint64_t(vfs.f_bavail) * vfs.f_frsize < 4 * mLength) {
+    return;
+  }
+
+  nsAutoCString path(dir);
+  path.AppendLiteral("/blob-XXXXXX");
+  int fd = mkstemp(path.BeginWriting());
+  if (fd < 0) {
+    return;
+  }
+  fcntl(fd, F_SETFD, FD_CLOEXEC);
+  unlink(path.get());
+
+  size_t done = 0;
+  while (done < mLength) {
+    ssize_t n = write(fd, static_cast<const char*>(mData) + done, size_t(mLength) - done);
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n <= 0) {
+      break;
+    }
+    done += n;
+  }
+
+  void* map = done == mLength
+            ? mmap(nullptr, size_t(mLength), PROT_READ, MAP_SHARED, fd, 0)
+            : MAP_FAILED;
+  close(fd);
+  if (map == MAP_FAILED) {
+    return;
+  }
+
+  free(mData);
+  mData = map;
+  mSpilled = true;
+#endif
+}
+
+void
+BlobImplMemory::DataOwner::JihadUnmap()
+{
+#ifdef XP_LINUX
+  munmap(mData, size_t(mLength));
+#endif
+}
+
 class BlobImplMemoryDataOwnerMemoryReporter final
   : public nsIMemoryReporter
 {
@@ -1139,6 +1203,10 @@ public:
     for (DataOwner *owner = DataOwner::sDataOwners->getFirst();
          owner; owner = owner->getNext()) {
 
+      // One in a file is no heap block: the allocator must not be asked for it.
+      if (owner->mSpilled) {
+        continue;
+      }
       size_t size = MemoryFileDataOwnerMallocSizeOf(owner->mData);
 
       if (size < LARGE_OBJECT_MIN_SIZE) {
