@@ -22,6 +22,7 @@
 # include <valgrind/memcheck.h>
 #endif
 
+#include "gc/Memory.h"
 #include "vm/SharedMem.h"
 #include "vm/TypedArrayCommon.h"
 #include "wasm/AsmJS.h"
@@ -43,6 +44,10 @@ MapMemory(size_t length, bool commit)
 #else
     int prot = (commit ? (PROT_READ | PROT_WRITE) : PROT_NONE);
     void* p = mmap(nullptr, length, prot, MAP_PRIVATE | MAP_ANON, -1, 0);
+#if defined(XP_LINUX) && defined(__arm__)
+    if (p == MAP_FAILED)
+        return gc::MapLowPages(length, prot, MAP_PRIVATE | MAP_ANON);
+#endif
     if (p == MAP_FAILED)
         return nullptr;
     return p;

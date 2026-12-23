@@ -21,6 +21,11 @@ size_t SystemPageSize();
 void* MapAlignedPages(size_t size, size_t alignment);
 void UnmapPages(void* p, size_t size);
 
+#if defined(XP_LINUX) && defined(__arm__)
+// Jihad: pages below a third of the address space, where the kernel puts nothing unasked; nullptr when none are free.
+void* MapLowPages(size_t length, int prot, int flags);
+#endif
+
 // Tell the OS that the given pages are not in use, so they should not be
 // written to a paging file. This may be a no-op on some platforms.
 bool MarkPagesUnused(void* p, size_t size);

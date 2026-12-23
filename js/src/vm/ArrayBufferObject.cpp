@@ -991,6 +991,13 @@ WasmArrayRawBuffer::Allocate(uint32_t numBytes, Maybe<uint32_t> maxSize)
                                         PROT_NONE,
 #endif
                                         MAP_PRIVATE | MAP_ANON, -1, 0, "wasm-reserved");
+#  if defined(XP_LINUX) && defined(__arm__)
+    if (data == MAP_FAILED) {
+        data = gc::MapLowPages((size_t) mappedSizeWithHeader, PROT_NONE, MAP_PRIVATE | MAP_ANON);
+        if (!data)
+            data = MAP_FAILED;
+    }
+#  endif
     if (data == MAP_FAILED)
         return nullptr;
 

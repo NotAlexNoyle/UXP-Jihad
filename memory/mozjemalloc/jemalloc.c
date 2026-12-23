@@ -1970,7 +1970,10 @@ pages_unmap(void *addr, size_t size)
  * unless asked for a place there by address. A page's 16 MB buffer was refused with 150 MB of memory free: the
  * upper part was full and the lower 697 MB were empty. So large buffers go there first, and any chunk when the
  * kernel's own search has failed. The address is a hint, never MAP_FIXED: what is mapped there stays.
- * The two variables are only a memory of where to look: a race between threads costs a longer search.
+ * Chunks below LOW_FIRST stay with the kernel's search while it finds places: what cannot be placed by address
+ * (thread stacks, libraries, the graphics driver) lost little to them once stacks are a megabyte.
+ * The variables are a memory of where to look and of what found no place. A refusal is remembered only when nothing
+ * was unmapped there while it searched, and tried again now and then: the script engine unmaps there as well.
  */
 #define	LOW_START	((uintptr_t)0x02000000)
 #define	LOW_END		((uintptr_t)0x2a000000)
@@ -1978,16 +1981,20 @@ pages_unmap(void *addr, size_t size)
 
 static volatile uintptr_t	low_next = LOW_START;
 static volatile size_t		low_refused = (size_t)-1; /* the smallest size that found no place since the last unmap there */
+static volatile unsigned	low_unmaps = 0, low_skipped = 0;
 
 static void *
 pages_map_low(size_t size)
 {
 	uintptr_t hint = low_next, step = chunksize;
+	unsigned unmaps = low_unmaps;
 	size_t tried;
 
-	if (size == 0 || size >= low_refused || size > LOW_END - LOW_START)
+	if (size == 0 || size > LOW_END - LOW_START)
 		return (NULL);
-	for (tried = 0; tried < LOW_END - LOW_START; tried += step, hint += step) {
+	if (size >= low_refused && ++low_skipped % 32 != 0)
+		return (NULL);
+	for (tried = 0; tried <= LOW_END - LOW_START - size; tried += step, hint += step) {
 		void *ret;
 
 		if (hint < LOW_START || hint + size > LOW_END)
@@ -2000,7 +2007,8 @@ pages_map_low(size_t size)
 		if (ret != MAP_FAILED)
 			munmap(ret, size);
 	}
-	low_refused = size;
+	if (unmaps == low_unmaps)
+		low_refused = size;
 	return (NULL);
 }
 #endif
@@ -2126,10 +2134,6 @@ pages_map(void *addr, size_t size)
 static void
 pages_unmap(void *addr, size_t size)
 {
-#if defined(__linux__) && defined(__arm__)
-	if ((uintptr_t)addr < LOW_END)
-		low_refused = (size_t)-1;
-#endif
 
 	if (munmap(addr, size) == -1) {
 		char buf[STRERROR_BUF];
@@ -2141,6 +2145,12 @@ pages_unmap(void *addr, size_t size)
 		if (opt_abort)
 			abort();
 	}
+#if defined(__linux__) && defined(__arm__)
+	if ((uintptr_t)addr < LOW_END) {
+		low_unmaps++;
+		low_refused = (size_t)-1;
+	}
+#endif
 }
 #endif
 

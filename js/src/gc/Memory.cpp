@@ -411,6 +411,40 @@ InitMemorySubsystem()
         pageSize = allocGranularity = size_t(sysconf(_SC_PAGESIZE));
 }
 
+#if defined(XP_LINUX) && defined(__arm__)
+// Jihad (T-666): a 32-bit ARM kernel does not search the lower third of the address space unless asked by address (see
+// pages_map_low in memory/mozjemalloc/jemalloc.c). For mappings that its own search has refused.
+void*
+MapLowPages(size_t length, int prot, int flags)
+{
+    const uintptr_t start = 0x02000000, end = 0x2a000000, step = 1024 * 1024;
+    // Where the last one was placed, and the smallest length that found no place, tried again now and then: only a
+    // memory, so a race between threads costs a longer search.
+    static mozilla::Atomic<uintptr_t, mozilla::Relaxed> next(start);
+    static mozilla::Atomic<uintptr_t, mozilla::Relaxed> refused(UINTPTR_MAX);
+    static mozilla::Atomic<uint32_t, mozilla::Relaxed> skipped(0);
+
+    if (length && length <= end - start && (length < refused || ++skipped % 8 == 0)) {
+        uintptr_t hint = next;
+        for (uintptr_t tried = 0; tried <= end - start - length; tried += step, hint += step) {
+            if (hint < start || hint + length > end)
+                hint = start;
+            void* region = mmap((void*)hint, length, prot, flags, -1, 0);
+            if (region == (void*)hint) {
+                next = (hint + length + step - 1) & ~(step - 1);
+                refused = UINTPTR_MAX;
+                return region;
+            }
+            if (region != MAP_FAILED)
+                munmap(region, length);
+        }
+        refused = length;
+    }
+    errno = ENOMEM;
+    return nullptr;
+}
+#endif
+
 static inline void*
 MapMemoryAt(void* desired, size_t length, int prot = PROT_READ | PROT_WRITE,
             int flags = MAP_PRIVATE | MAP_ANON, int fd = -1, off_t offset = 0)
@@ -510,18 +544,10 @@ MapMemory(size_t length, int prot = PROT_READ | PROT_WRITE,
 #else
     void* region = MozTaggedAnonymousMmap(nullptr, length, prot, flags, fd, offset, "js-gc-heap");
 #if defined(XP_LINUX) && defined(__arm__)
-    // Jihad (T-666): the kernel does not search the lower third of the address space unless asked by address (see
-    // pages_map_low in memory/mozjemalloc/jemalloc.c). Only once its own search has failed.
     if (region == MAP_FAILED) {
-        for (uintptr_t hint = 0x02000000; hint + length <= 0x2a000000; hint += ChunkSize) {
-            region = mmap((void*)hint, length, prot, flags, fd, offset);
-            if (region == (void*)hint)
-                return region;
-            if (region != MAP_FAILED)
-                munmap(region, length);
-        }
-        errno = ENOMEM;
-        region = MAP_FAILED;
+        region = MapLowPages(length, prot, flags);
+        if (!region)
+            region = MAP_FAILED;
     }
 #endif
     if (region == MAP_FAILED)

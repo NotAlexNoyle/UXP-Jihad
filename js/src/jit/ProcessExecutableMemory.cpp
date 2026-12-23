@@ -276,9 +276,9 @@ ComputeRandomAllocationAddress()
     rand += 512 * 1024 * 1024;
 #  if defined(XP_LINUX) && defined(__arm__)
     // Jihad (T-666): below a third of the address space, where the kernel puts nothing unasked (0x2a555555 with
-    // 2 GB a process, the TouchPad): these 128 MB stay out of the part that everything else shares. A megabyte's
-    // start in [32MiB, 512MiB).
-    rand = (32 + rand % 480) << 20;
+    // 2 GB a process, the TouchPad): these 128 MB stay out of the part that everything else shares, and at the
+    // end of theirs, so that what lies below stays whole. A megabyte's start from 512MiB to 544MiB; it ends by 672MiB.
+    rand = (512 + rand % 33) << 20;
 #  endif
 # endif
 
