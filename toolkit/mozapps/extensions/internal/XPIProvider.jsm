@@ -6103,6 +6103,10 @@ function UpdateChecker(aAddon, aListener, aReason, aAppVersion, aPlatformVersion
   let url = escapeAddonURI(aAddon, updateURL, aReason, aAppVersion);
   this._parser = AddonUpdateChecker.checkForUpdates(aAddon.id, aAddon.updateKey,
                                                     url, this);
+  // Jihad: a person waits for this answer (an add-on not made for this version is being installed): with the site down
+  // nothing was said for the checker's own 60 seconds. (The reason's low bits; the types are or'ed on above.)
+  if ((aReason & 31) == AddonManager.UPDATE_WHEN_ADDON_INSTALLED && this._parser.request)
+    this._parser.request.timeout = 15000;
 }
 
 UpdateChecker.prototype = {
