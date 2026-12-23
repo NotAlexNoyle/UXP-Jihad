@@ -650,9 +650,14 @@ AddContainerDependent(nsIFrame* aContainerFrame, Element* aElement,
                                  dependents);
     dependents->mGeneration = generation;
   } else if (dependents->mGeneration != generation) {
-    // First evaluation on this container in a new pass: rebuild from scratch
-    // so elements that stopped depending on us fall out.
-    dependents->mElements.Clear();
+    // First evaluation on this container in a new pass: elements that left the
+    // document fall out.  The others stay, though this pass may not come to
+    // them: one that restyles a single dependent (its cqw width alone, say)
+    // would leave the list without the rest, and the container's next change
+    // of size would restyle that one only.
+    dependents->mElements.RemoveElementsBy([](const RefPtr<Element>& aDependent) {
+      return !aDependent->IsInComposedDoc();
+    });
     dependents->mGeneration = generation;
   }
   if (!dependents->mElements.Contains(aElement)) {
@@ -1128,21 +1133,7 @@ FindQueryContainerForStyleContext(nsStyleContext* aStyleContext, bool aBlockAxis
     aSize.mHeight = QueryableExtent(sc, rect, basis, false, vertical, blockQueryable);
 
     if (dependent && frame) {
-      auto* dependents = static_cast<ContainerQueryDependents*>(
-          frame->GetProperty(nsIFrame::ContainerQueryDependentsProperty()));
-      const uint32_t generation = aPresContext->ContainerQueryGeneration();
-      if (!dependents) {
-        dependents = new ContainerQueryDependents();
-        frame->SetProperty(nsIFrame::ContainerQueryDependentsProperty(),
-                           dependents);
-        dependents->mGeneration = generation;
-      } else if (dependents->mGeneration != generation) {
-        dependents->mElements.Clear();
-        dependents->mGeneration = generation;
-      }
-      if (!dependents->mElements.Contains(dependent)) {
-        dependents->mElements.AppendElement(dependent);
-      }
+      AddContainerDependent(frame, dependent, aPresContext);
     }
 
     return true;
