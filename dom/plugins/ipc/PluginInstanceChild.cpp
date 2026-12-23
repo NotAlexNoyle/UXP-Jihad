@@ -4471,6 +4471,7 @@ PluginInstanceChild::JihadDrainPen()
         mJihadPenQueue.RemoveElementAt(0);
         int16_t handled = 0;
         AnswerNPP_HandleEvent(next, &handled);
+#if defined(XP_UNIX) && defined(MOZ_WIDGET_HEADLESS)   // webOS's events; the desktop's are X11's
         const int et = next.event.eventType;
         if (et == npPalmSystemEvent) {
             continue;   // T-584: the element's gain-focus, in order with the pen; nobody reads its answer
@@ -4482,6 +4483,7 @@ PluginInstanceChild::JihadDrainPen()
             mJihadPenToldHandled[kind] = h;
             SendJihadPenHandled(kind, h);
         }
+#endif
     }
     mJihadPenDraining = false;
 }
