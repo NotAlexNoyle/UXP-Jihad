@@ -62,6 +62,9 @@
 #include "GeckoProfiler.h"
 #include "nsIXULRuntime.h"
 #include "nsJSPrincipals.h"
+#ifdef MOZ_MEMORY
+#include "mozmemory.h"
+#endif
 
 #if defined(XP_LINUX) || defined(XP_SOLARIS)
 // For getrlimit and min/max.
@@ -1271,6 +1274,28 @@ jihad_js_stop_scripts()
 // 1.8.8's start: 266 MB to 489 MB in 40 s, then stopped). jihad_js_request_gc() may be called from any thread: the
 // next interrupt callback runs a full collection in place, at the same kind of point where the engine runs a
 // collection it asked for itself (gcIfRequested, just before the callback). What is live stays; what is garbage goes.
+// What the process holds, for the line each such collection writes: its resident memory and, of that, malloc's blocks in
+// use, malloc's free pages kept, and the collector's heap
+struct JihadHeld
+{
+    long resident, mallocUsed, mallocKept, gcHeap;
+    explicit JihadHeld(JSContext* cx) : resident(0), mallocUsed(0), mallocKept(0), gcHeap(0) {
+        if (FILE* f = fopen("/proc/self/statm", "r")) {
+            long size;
+            if (fscanf(f, "%ld %ld", &size, &resident) != 2) resident = 0;
+            fclose(f);
+            resident *= sysconf(_SC_PAGESIZE) / 1024;
+        }
+#ifdef MOZ_MEMORY
+        jemalloc_stats_t st;
+        jemalloc_stats(&st);
+        mallocUsed = long(st.allocated / 1024);
+        mallocKept = long((st.page_cache + st.bin_unused) / 1024);
+#endif
+        gcHeap = long(JS_GetGCParameter(cx, JSGC_BYTES) / 1024);
+    }
+};
+
 static mozilla::Atomic<bool> sJihadGcRequested(false);
 static mozilla::Atomic<bool> sJihadGcBusy(false);      // asked for and not ended
 static mozilla::Atomic<bool> sJihadGcIsLast(false);    // the last before a stop: compiled code goes too
@@ -1301,6 +1326,7 @@ XPCJSContext::InterruptCallback(JSContext* cx)
 
     // Jihad: a full collection the embedder's memory guard asked for (jihad_js_request_gc, above)
     if (sJihadGcRequested.compareExchange(true, false)) {
+        const JihadHeld before(cx);
         const int64_t t0 = JihadNowMs();
         // The running page keeps its compiled code, as an animated one does: the 1.8.8 client's load had it thrown away and
         // made again 73 times (docs/rounds/eagler-2026-12-21, n12).
@@ -1308,9 +1334,17 @@ XPCJSContext::InterruptCallback(JSContext* cx)
         if (global && !sJihadGcIsLast) js::NotifyAnimationActivity(global);
         JS::PrepareForFullGC(cx);
         JS::GCForReason(cx, GC_NORMAL, JS::gcreason::MEM_PRESSURE);
+        // The blocks a collection frees leave free pages in malloc's hands; the guard reads what the process holds
+        const JihadHeld after(cx);
+#ifdef MOZ_MEMORY
+        jemalloc_free_dirty_pages();
+#endif
         sJihadGcBusy = false;
-        fprintf(stderr, "[jihad-bs] memory guard: a full collection in the running script took %lld ms\n",
-                (long long)(JihadNowMs() - t0));
+        const JihadHeld purged(cx);
+        fprintf(stderr, "[jihad-bs] memory guard: a full collection in the running script took %lld ms: resident %ld to %ld kB, "
+                "%ld once malloc's free pages went back; malloc %ld to %ld kB (free pages %ld to %ld), JS heap %ld to %ld kB\n",
+                (long long)(JihadNowMs() - t0), before.resident, after.resident, purged.resident, before.mallocUsed,
+                after.mallocUsed, before.mallocKept, purged.mallocKept, before.gcHeap, after.gcHeap);
     }
 
     // Only a script that has run for 2 s or more in this task: the guard is after a long task, and a script that has
