@@ -15,6 +15,9 @@
 #include "mozilla/dom/File.h"
 
 #include "MultipartBlobImpl.h"
+#include "mozilla/Atomics.h"
+#include "mozilla/TimeStamp.h"
+#include <algorithm>
 #include "nsCExternalHandlerService.h"
 #include "nsContentCID.h"
 #include "nsContentUtils.h"
@@ -1123,50 +1126,78 @@ BlobImplMemory::DataOwner::sMemoryReporterRegistered = false;
 
 MOZ_DEFINE_MALLOC_SIZE_OF(MemoryFileDataOwnerMallocSizeOf)
 
+// What all the files together hold, at most: the folder is on the device's
+// flash, and a page can make blobs without end.
+static const uint64_t kJihadSpillMax = 64 * 1024 * 1024;
+static mozilla::Atomic<uint64_t> sJihadSpilled(0);
+
 void
 BlobImplMemory::DataOwner::JihadSpill()
 {
 #ifdef XP_LINUX
   const char* dir = getenv("JIHAD_SPILL_DIR");
+  if (!dir || !*dir) {
+    return;
+  }
+
+  mozilla::TimeStamp begun = mozilla::TimeStamp::Now();
+  const char* why = nullptr;
+  int fd = -1;
+  void* map = MAP_FAILED;
   struct statvfs vfs;
-  // The room asked for is four times what is taken: the folder is the profile's.
-  if (!dir || !*dir || mLength > INT32_MAX || statvfs(dir, &vfs) != 0 ||
-      uint64_t(vfs.f_bavail) * vfs.f_frsize < 4 * mLength) {
-    return;
-  }
-
-  nsAutoCString path(dir);
-  path.AppendLiteral("/blob-XXXXXX");
-  int fd = mkstemp(path.BeginWriting());
-  if (fd < 0) {
-    return;
-  }
-  fcntl(fd, F_SETFD, FD_CLOEXEC);
-  unlink(path.get());
-
-  size_t done = 0;
-  while (done < mLength) {
-    ssize_t n = write(fd, static_cast<const char*>(mData) + done, size_t(mLength) - done);
-    if (n < 0 && errno == EINTR) {
-      continue;
+  if ((sJihadSpilled += mLength) > kJihadSpillMax) {
+    why = "the files hold enough";
+  } else if (statvfs(dir, &vfs) != 0 ||
+             uint64_t(vfs.f_bavail) * vfs.f_frsize < 4 * mLength) {
+    why = "little room in the folder";
+  } else {
+    nsAutoCString path(dir);
+    path.AppendLiteral("/blob-XXXXXX");
+    fd = mkostemp(path.BeginWriting(), O_CLOEXEC);
+    if (fd < 0) {
+      why = "no file";
+    } else {
+      unlink(path.get());
     }
-    if (n <= 0) {
-      break;
-    }
-    done += n;
   }
 
-  void* map = done == mLength
-            ? mmap(nullptr, size_t(mLength), PROT_READ, MAP_SHARED, fd, 0)
-            : MAP_FAILED;
-  close(fd);
+  if (fd >= 0) {
+    // In pieces, each handed out of memory again: the heap's copy is still
+    // there, and the file's beside it is what memory has no room for.
+    const size_t kPiece = 4 * 1024 * 1024;
+    size_t done = 0;
+    while (done < mLength) {
+      ssize_t n = write(fd, static_cast<const char*>(mData) + done,
+                        std::min(kPiece, size_t(mLength) - done));
+      if (n < 0 && errno == EINTR) {
+        continue;
+      }
+      if (n <= 0) {
+        break;
+      }
+      done += n;
+      posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+    }
+    if (done == mLength) {
+      map = mmap(nullptr, size_t(mLength), PROT_READ, MAP_SHARED, fd, 0);
+    }
+    close(fd);
+    if (map == MAP_FAILED) {
+      why = "not written or not mapped";
+    }
+  }
+
   if (map == MAP_FAILED) {
-    return;
+    sJihadSpilled -= mLength;
+  } else {
+    free(mData);
+    mData = map;
+    mSpilled = true;
   }
-
-  free(mData);
-  mData = map;
-  mSpilled = true;
+  fprintf(stderr, "[jihad-blob] %llu bytes %s%s, %d ms\n",
+          (unsigned long long)mLength, why ? "stay in memory: " : "kept in a file",
+          why ? why : "",
+          int((mozilla::TimeStamp::Now() - begun).ToMilliseconds()));
 #endif
 }
 
@@ -1175,6 +1206,7 @@ BlobImplMemory::DataOwner::JihadUnmap()
 {
 #ifdef XP_LINUX
   munmap(mData, size_t(mLength));
+  sJihadSpilled -= mLength;
 #endif
 }
 
