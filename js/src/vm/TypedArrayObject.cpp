@@ -464,7 +464,7 @@ class TypedArrayObjectTemplate : public TypedArrayObject
     }
 
     static TypedArrayObject*
-    makeTypedInstance(JSContext* cx, uint32_t len, gc::AllocKind allocKind)
+    makeTypedInstance(JSContext* cx, uint32_t len, gc::AllocKind allocKind, bool bySite)
     {
         const Class* clasp = instanceClass();
         if (len * sizeof(NativeType) >= TypedArrayObject::SINGLETON_BYTE_LENGTH) {
@@ -472,6 +472,13 @@ class TypedArrayObjectTemplate : public TypedArrayObject
             if (!obj)
                 return nullptr;
             return &obj->as<TypedArrayObject>();
+        }
+
+        // Jihad: the views subarray() makes have the class's own group: the
+        // site would be the caller's, or the self-hosted code's.
+        if (!bySite) {
+            JSObject* obj = NewBuiltinClassInstance(cx, clasp, allocKind);
+            return obj ? &obj->as<TypedArrayObject>() : nullptr;
         }
 
         jsbytecode* pc;
@@ -495,7 +502,7 @@ class TypedArrayObjectTemplate : public TypedArrayObject
     static TypedArrayObject*
     makeInstance(JSContext* cx, Handle<ArrayBufferObjectMaybeShared*> buffer,
                  uint32_t byteOffset, uint32_t len, HandleObject proto,
-                 bool lengthTracking = false)
+                 bool lengthTracking = false, bool bySite = true)
     {
         MOZ_ASSERT_IF(!buffer, byteOffset == 0);
 
@@ -515,7 +522,7 @@ class TypedArrayObjectTemplate : public TypedArrayObject
         if (proto && proto != checkProto)
             obj = makeProtoInstance(cx, proto, allocKind);
         else
-            obj = makeTypedInstance(cx, len, allocKind);
+            obj = makeTypedInstance(cx, len, allocKind, bySite);
         if (!obj)
             return nullptr;
 
@@ -1636,7 +1643,7 @@ TypedArrayObject::set(JSContext* cx, unsigned argc, Value* vp)
 
 /* static */ const JSFunctionSpec
 TypedArrayObject::protoFunctions[] = {
-    JS_SELF_HOSTED_FN("subarray", "TypedArraySubarray", 2, 0),
+    JS_FN("subarray", TypedArrayObject::subarray, 2, 0),
 #if 0 /* disabled until perf-testing is completed */
     JS_SELF_HOSTED_FN("set", "TypedArraySet", 2, 0),
 #else
@@ -3679,4 +3686,126 @@ JS_NewDataView(JSContext* cx, HandleObject arrayBuffer, uint32_t byteOffset, int
     if (!Construct(cx, fun, cargs, fun, &obj))
         return nullptr;
     return obj;
+}
+
+/*** TypedArray.prototype.subarray (Jihad) ********************************************************/
+
+/* static */ bool
+TypedArraySpeciesLookup::fill(JSContext* cx, TypedArrayObject* tarray, Entry* entry)
+{
+    entry->proto = nullptr;
+
+    JSProtoKey key = JSCLASS_CACHED_PROTO_KEY(tarray->getClass());
+    JSObject* proto = tarray->staticPrototype();
+    if (!proto || cx->global()->getPrototype(key) != ObjectValue(*proto))
+        return false;
+
+    const Value& ctorValue = cx->global()->getConstructor(key);
+    if (!ctorValue.isObject() || !ctorValue.toObject().is<JSFunction>())
+        return false;
+    NativeObject* nproto = &proto->as<NativeObject>();
+    NativeObject* ctor = &ctorValue.toObject().as<NativeObject>();
+
+    Shape* shape = nproto->lookupPure(cx->names().constructor);
+    if (!shape || !shape->hasSlot() || !shape->hasDefaultGetter() || nproto->getSlot(shape->slot()) != ctorValue)
+        return false;
+
+    jsid species = SYMBOL_TO_JSID(cx->wellKnownSymbols().species);
+    if (ctor->lookupPure(species) || !ctor->staticPrototype() || !ctor->staticPrototype()->is<JSFunction>())
+        return false;
+    NativeObject* base = &ctor->staticPrototype()->as<NativeObject>();
+    Shape* getter = base->lookupPure(species);
+    JSFunction* fun;
+    if (!getter || !getter->hasGetterValue() || !IsFunctionObject(getter->getterValue(), &fun) ||
+        !IsSelfHostedFunctionWithName(fun, cx->names().TypedArraySpecies))
+    {
+        return false;
+    }
+
+    // Raw pointers, as in ArraySpeciesLookup: all of these are tenured.
+    MOZ_ASSERT(!IsInsideNursery(nproto) && !IsInsideNursery(ctor) && !IsInsideNursery(base));
+    entry->protoShape = nproto->lastProperty();
+    entry->constructorSlot = shape->slot();
+    entry->constructor = ctor;
+    entry->constructorShape = ctor->lastProperty();
+    entry->base = base;
+    entry->baseShape = base->lastProperty();
+    entry->proto = nproto;
+    return true;
+}
+
+bool
+TypedArraySpeciesLookup::isBuiltin(JSContext* cx, TypedArrayObject* tarray)
+{
+    // No property of the array's own, so none named |constructor|.
+    if (!tarray->lastProperty()->isEmptyShape())
+        return false;
+
+    Entry* e = &entries_[tarray->type()];
+    if (e->proto && e->proto == tarray->staticPrototype() &&
+        e->proto->lastProperty() == e->protoShape &&
+        e->proto->getSlot(e->constructorSlot) == ObjectValue(*e->constructor) &&
+        e->constructor->lastProperty() == e->constructorShape &&
+        e->constructor->staticPrototype() == e->base &&
+        e->base->lastProperty() == e->baseShape)
+    {
+        return true;
+    }
+    return fill(cx, tarray, e);
+}
+
+/*
+ * A Java program compiled to script copies a few bytes with
+ * |to.set(from.subarray(i, j), k)|, millions of times while it unpacks its
+ * files. The self-hosted function looked the species up, called the
+ * constructor and looked its site's group up for each. It is still what runs
+ * when a page has changed any of what those steps look at, and for all but
+ * whole numbers and plain, attached buffers.
+ */
+/* static */ bool
+TypedArrayObject::subarray(JSContext* cx, unsigned argc, Value* vp)
+{
+    CallArgs args = CallArgsFromVp(argc, vp);
+
+    if (TypedArrayObject::is(args.thisv()) && (args.get(0).isInt32() || args.get(0).isUndefined()) &&
+        (args.get(1).isInt32() || args.get(1).isUndefined()))
+    {
+        Rooted<TypedArrayObject*> tarray(cx, &args.thisv().toObject().as<TypedArrayObject>());
+        if (!tarray->isSharedMemory() && !tarray->hasResizableOrGrowableBuffer() && !tarray->hasDetachedBuffer() &&
+            cx->compartment()->typedArraySpeciesLookup.isBuiltin(cx, tarray))
+        {
+            if (!ensureHasBuffer(cx, tarray))
+                return false;
+
+            int64_t length = tarray->length();
+            int64_t begin = args.get(0).isInt32() ? args[0].toInt32() : 0;
+            int64_t end = args.get(1).isInt32() ? args[1].toInt32() : length;
+            begin = begin < 0 ? Max(length + begin, int64_t(0)) : Min(begin, length);
+            end = end < 0 ? Max(length + end, int64_t(0)) : Min(end, length);
+            uint32_t count = uint32_t(Max(end - begin, int64_t(0)));
+            uint32_t offset = tarray->byteOffset() + uint32_t(begin) * uint32_t(tarray->bytesPerElement());
+
+            Rooted<ArrayBufferObjectMaybeShared*> buffer(cx, tarray->bufferUnshared());
+            JSObject* view = nullptr;
+            switch (tarray->type()) {
+#define MAKE_VIEW(T, N) \
+              case Scalar::N: \
+                view = TypedArrayObjectTemplate<T>::makeInstance(cx, buffer, offset, count, nullptr, false, false); \
+                break;
+JS_FOR_EACH_TYPED_ARRAY(MAKE_VIEW)
+#undef MAKE_VIEW
+              default:
+                MOZ_CRASH("a typed array of no type");
+            }
+            if (!view)
+                return false;
+            args.rval().setObject(*view);
+            return true;
+        }
+    }
+
+    FixedInvokeArgs<2> slow(cx);
+    slow[0].set(args.get(0));
+    slow[1].set(args.get(1));
+    return CallSelfHostedFunction(cx, "TypedArraySubarray", args.thisv(), slow, args.rval());
 }

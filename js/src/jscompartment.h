@@ -448,6 +448,7 @@ struct JSCompartment
     js::RegExpCompartment        regExps;
 
     js::ArraySpeciesLookup       arraySpeciesLookup;
+    js::TypedArraySpeciesLookup  typedArraySpeciesLookup;
 
     /*
      * For generational GC, record whether a write barrier has added this

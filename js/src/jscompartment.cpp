@@ -965,6 +965,7 @@ JSCompartment::purge()
     dtoaCache.purge();
     promiseLookup.purge();
     arraySpeciesLookup.purge();
+    typedArraySpeciesLookup.purge();
     lastCachedNativeIterator = nullptr;
 }
 

@@ -11,6 +11,8 @@
 #include "jsobj.h"
 #include "jspubtd.h"
 
+#include "jsfriendapi.h"
+
 #include "vm/ArrayObject.h"
 
 namespace js {
@@ -296,6 +298,37 @@ class MOZ_NON_TEMPORARY_CLASS ArraySpeciesLookup final
         if (state_ == State::Initialized)
             reset();
     }
+};
+
+class TypedArrayObject;
+
+/*
+ * Jihad: whether what TypedArraySpeciesCreate would find for an array is the
+ * constructor the engine made: the prototype's |constructor|, no @@species on
+ * it, and %TypedArray%'s own getter. Held by shape, as ArraySpeciesLookup
+ * does for arrays; purged by a major collection.
+ */
+class TypedArraySpeciesLookup final
+{
+    struct Entry {
+        NativeObject* proto;
+        Shape* protoShape;
+        uint32_t constructorSlot;
+        NativeObject* constructor;
+        Shape* constructorShape;
+        NativeObject* base;
+        Shape* baseShape;
+    };
+    Entry entries_[Scalar::MaxTypedArrayViewType];
+
+    static bool fill(JSContext* cx, TypedArrayObject* tarray, Entry* entry);
+
+  public:
+    TypedArraySpeciesLookup() { purge(); }
+
+    bool isBuiltin(JSContext* cx, TypedArrayObject* tarray);
+
+    void purge() { mozilla::PodArrayZero(entries_); }
 };
 
 } /* namespace js */

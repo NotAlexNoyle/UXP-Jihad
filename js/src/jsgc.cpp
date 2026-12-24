@@ -4764,6 +4764,9 @@ GCRuntime::beginSweepingZoneGroup(AutoLockForExclusiveAccess& lock)
             for (GCCompartmentGroupIter c(rt); !c.done(); c.next()) {
                 c->sweepGlobalObject(&fop);
                 c->sweepDebugEnvironments();
+                // Jihad: the species lookups hold cells by address, and scripts
+                // that ran between marking slices may have filled them again.
+                c->purge();
                 c->sweepJitCompartment(&fop);
                 c->sweepTemplateObjects();
             }
@@ -5304,6 +5307,8 @@ GCRuntime::compactPhase(JS::gcreason::Reason reason, SliceBudget& sliceBudget,
     cx->caches.largeScopeNamesCache.purge();
     if (cx->caches.evalCache.initialized())
         cx->caches.evalCache.clear();
+    for (CompartmentsIter c(rt, SkipAtoms); !c.done(); c.next())
+        c->purge();
 
 #ifdef DEBUG
     CheckHashTablesAfterMovingGC(rt);
