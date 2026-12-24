@@ -3714,6 +3714,8 @@ TypedArraySpeciesLookup::fill(JSContext* cx, TypedArrayObject* tarray, Entry* en
     if (ctor->lookupPure(species) || !ctor->staticPrototype() || !ctor->staticPrototype()->is<JSFunction>())
         return false;
     NativeObject* base = &ctor->staticPrototype()->as<NativeObject>();
+    if (cx->global()->getConstructor(JSProto_TypedArray) != ObjectValue(*base))
+        return false;
     Shape* getter = base->lookupPure(species);
     JSFunction* fun;
     if (!getter || !getter->hasGetterValue() || !IsFunctionObject(getter->getterValue(), &fun) ||
@@ -3722,7 +3724,7 @@ TypedArraySpeciesLookup::fill(JSContext* cx, TypedArrayObject* tarray, Entry* en
         return false;
     }
 
-    // Raw pointers, as in ArraySpeciesLookup: all of these are tenured.
+    // Raw pointers, as in ArraySpeciesLookup: all three are the global's own, so tenured.
     MOZ_ASSERT(!IsInsideNursery(nproto) && !IsInsideNursery(ctor) && !IsInsideNursery(base));
     entry->protoShape = nproto->lastProperty();
     entry->constructorSlot = shape->slot();
@@ -3737,8 +3739,7 @@ TypedArraySpeciesLookup::fill(JSContext* cx, TypedArrayObject* tarray, Entry* en
 bool
 TypedArraySpeciesLookup::isBuiltin(JSContext* cx, TypedArrayObject* tarray)
 {
-    // No property of the array's own, so none named |constructor|.
-    if (!tarray->lastProperty()->isEmptyShape())
+    if (!tarray->lastProperty()->isEmptyShape() && tarray->lookupPure(cx->names().constructor))
         return false;
 
     Entry* e = &entries_[tarray->type()];
@@ -3754,6 +3755,21 @@ TypedArraySpeciesLookup::isBuiltin(JSContext* cx, TypedArrayObject* tarray)
     return fill(cx, tarray, e);
 }
 
+/* A start or end given as a number or left out, as the place in 0..length it stands for. */
+static int64_t
+RelativeIndex(const Value& v, int64_t missing, int64_t length)
+{
+    MOZ_ASSERT(v.isNumber() || v.isUndefined());
+    if (v.isUndefined())
+        return missing;
+    if (v.isInt32()) {
+        int64_t i = v.toInt32();
+        return i < 0 ? Max(length + i, int64_t(0)) : Min(i, length);
+    }
+    double d = JS::ToInteger(v.toDouble());
+    return d < 0 ? int64_t(Max(double(length) + d, 0.0)) : int64_t(Min(d, double(length)));
+}
+
 /*
  * A Java program compiled to script copies a few bytes with
  * |to.set(from.subarray(i, j), k)|, millions of times while it unpacks its
@@ -3767,25 +3783,23 @@ TypedArrayObject::subarray(JSContext* cx, unsigned argc, Value* vp)
 {
     CallArgs args = CallArgsFromVp(argc, vp);
 
-    if (TypedArrayObject::is(args.thisv()) && (args.get(0).isInt32() || args.get(0).isUndefined()) &&
-        (args.get(1).isInt32() || args.get(1).isUndefined()))
+    if (TypedArrayObject::is(args.thisv()) && (args.get(0).isNumber() || args.get(0).isUndefined()) &&
+        (args.get(1).isNumber() || args.get(1).isUndefined()))
     {
         Rooted<TypedArrayObject*> tarray(cx, &args.thisv().toObject().as<TypedArrayObject>());
-        if (!tarray->isSharedMemory() && !tarray->hasResizableOrGrowableBuffer() && !tarray->hasDetachedBuffer() &&
+        if (!tarray->hasResizableOrGrowableBuffer() && !tarray->hasDetachedBuffer() &&
             cx->compartment()->typedArraySpeciesLookup.isBuiltin(cx, tarray))
         {
             if (!ensureHasBuffer(cx, tarray))
                 return false;
 
             int64_t length = tarray->length();
-            int64_t begin = args.get(0).isInt32() ? args[0].toInt32() : 0;
-            int64_t end = args.get(1).isInt32() ? args[1].toInt32() : length;
-            begin = begin < 0 ? Max(length + begin, int64_t(0)) : Min(begin, length);
-            end = end < 0 ? Max(length + end, int64_t(0)) : Min(end, length);
+            int64_t begin = RelativeIndex(args.get(0), 0, length);
+            int64_t end = RelativeIndex(args.get(1), length, length);
             uint32_t count = uint32_t(Max(end - begin, int64_t(0)));
             uint32_t offset = tarray->byteOffset() + uint32_t(begin) * uint32_t(tarray->bytesPerElement());
 
-            Rooted<ArrayBufferObjectMaybeShared*> buffer(cx, tarray->bufferUnshared());
+            Rooted<ArrayBufferObjectMaybeShared*> buffer(cx, tarray->bufferEither());
             JSObject* view = nullptr;
             switch (tarray->type()) {
 #define MAKE_VIEW(T, N) \
@@ -3804,8 +3818,17 @@ JS_FOR_EACH_TYPED_ARRAY(MAKE_VIEW)
         }
     }
 
+    // The self-hosted function would name itself for one that is no typed array, seen through a wrapper or not.
+    if (!args.thisv().isObject() ||
+        (!args.thisv().toObject().is<TypedArrayObject>() && !IsWrapper(&args.thisv().toObject())))
+    {
+        JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_INCOMPATIBLE_METHOD,
+                                  "subarray", "method", InformalValueTypeName(args.thisv()));
+        return false;
+    }
+
     FixedInvokeArgs<2> slow(cx);
     slow[0].set(args.get(0));
     slow[1].set(args.get(1));
-    return CallSelfHostedFunction(cx, "TypedArraySubarray", args.thisv(), slow, args.rval());
+    return CallSelfHostedFunction(cx, cx->names().TypedArraySubarray, args.thisv(), slow, args.rval());
 }

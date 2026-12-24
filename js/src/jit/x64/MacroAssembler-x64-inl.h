@@ -427,6 +427,8 @@ MacroAssembler::rotateRight64(Register count, Register64 src, Register64 dest, R
 void
 MacroAssembler::rotateLeft64(Imm32 count, Register64 src, Register64 dest)
 {
+    if (src.reg != dest.reg)
+        movq(src.reg, dest.reg);
     rolq(count, dest.reg);
 }
 
@@ -440,6 +442,8 @@ MacroAssembler::rotateLeft64(Imm32 count, Register64 src, Register64 dest, Regis
 void
 MacroAssembler::rotateRight64(Imm32 count, Register64 src, Register64 dest)
 {
+    if (src.reg != dest.reg)
+        movq(src.reg, dest.reg);
     rorq(count, dest.reg);
 }
 
