@@ -2530,6 +2530,13 @@ WebSocket::Send(nsIInputStream* aMsgStream,
     }
   }
 
+  // The connection has ended and this page is not told yet (its close event waits behind the script that runs): what is
+  // sent goes nowhere, as after the close event. By the standard only a connection still being made throws. A game
+  // dropped by its server came down on the exception instead of saying so.
+  if (rv == NS_ERROR_NOT_CONNECTED || rv == NS_ERROR_UNEXPECTED) {
+    return;
+  }
+
   if (NS_FAILED(rv)) {
     aRv.Throw(rv);
     return;
