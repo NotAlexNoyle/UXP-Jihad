@@ -6,11 +6,14 @@
 #include "JihadOmxCore.h"
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "mozilla/Atomics.h"
 
@@ -34,6 +37,13 @@ static uint32_t sOpenFailuresInARow = 0;
 static const uint32_t kMaxFailedContainers = 32;
 static const void* sFailedContainers[kMaxFailedContainers];
 static uint32_t sFailedContainerCount = 0;
+
+// The node kept open (KeepReady), under sKeepLock.
+static const char kDevicePath[] = "/dev/msm_vidc_dec";
+static pthread_mutex_t sKeepLock = PTHREAD_MUTEX_INITIALIZER;
+static int sKeepFd = -1;
+static int64_t sKeepUntilMs = 0;
+static bool sKeepThread = false;
 
 int64_t
 NowMs()
@@ -104,6 +114,73 @@ LoadCore()
   return core;
 }
 
+// Closes the node once its time is over, then ends.
+static void*
+KeepThread(void*)
+{
+  for (;;) {
+    pthread_mutex_lock(&sKeepLock);
+    const int64_t left = sKeepUntilMs - NowMs();
+    if (sKeepFd < 0 || left <= 0) {
+      if (sKeepFd >= 0) {
+        close(sKeepFd);
+        sKeepFd = -1;
+        Log("ready: the video core let go");
+      }
+      sKeepThread = false;
+      pthread_mutex_unlock(&sKeepLock);
+      return nullptr;
+    }
+    pthread_mutex_unlock(&sKeepLock);
+    usleep(left < 1000 ? useconds_t(left) * 1000 : 1000000);
+  }
+}
+
+void
+KeepReady(uint32_t aMs)
+{
+  if (!aMs) {
+    DropReady();
+    return;
+  }
+  pthread_mutex_lock(&sKeepLock);
+  sKeepUntilMs = NowMs() + aMs;
+  if (sKeepFd < 0) {
+    sKeepFd = open(kDevicePath, O_RDWR | O_CLOEXEC);
+    if (sKeepFd < 0) {
+      Log("ready: %s not opened: errno %d", kDevicePath, errno);
+    }
+  }
+  if (sKeepFd >= 0 && !sKeepThread) {
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 64 * 1024);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    const int r = pthread_create(&thread, &attr, KeepThread, nullptr);
+    pthread_attr_destroy(&attr);
+    if (r == 0) {
+      sKeepThread = true;
+    } else {
+      close(sKeepFd);
+      sKeepFd = -1;
+    }
+  }
+  pthread_mutex_unlock(&sKeepLock);
+}
+
+void
+DropReady()
+{
+  pthread_mutex_lock(&sKeepLock);
+  if (sKeepFd >= 0) {
+    close(sKeepFd);
+    sKeepFd = -1;
+    Log("ready: the video core let go at once");
+  }
+  pthread_mutex_unlock(&sKeepLock);
+}
+
 bool
 TakeToken()
 {
@@ -152,6 +229,7 @@ DeclineAfterOpenFailure()
   pthread_mutex_unlock(&sDeclineLock);
   const int64_t ms = failures <= 1 ? 2000 : failures == 2 ? 10000 : 60000;
   Log("the hardware could not be opened, %u time(s) in a row", failures);
+  DropReady();
   DeclineFor(ms, "the hardware could not be opened");
 }
 

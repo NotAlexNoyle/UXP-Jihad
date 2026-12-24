@@ -9,6 +9,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "MediaPrefs.h"
+
 namespace mozilla {
 namespace jihadomx {
 
@@ -627,6 +629,7 @@ Session::Close()
   }
   const int64_t t0 = NowMs();
   bool walked = !mBroken;
+  const bool ran = mPhase == 2;
   OMX_ERRORTYPE r;
 
   // The way down, as long as the component answers: both ports flushed (the
@@ -685,6 +688,11 @@ Session::Close()
     }
   }
   const int64_t walkMs = NowMs() - t0;
+  if (walked && ran) {
+    KeepReady(MediaPrefs::PDMJihadOmxKeepReadyMs());
+  } else {
+    DropReady();
+  }
   {
     Busy busy(this, "OMX_FreeHandle");
     r = mCore->mFreeHandle(mHandle);
