@@ -1308,6 +1308,8 @@ static void
 JihadCollect(JSContext* cx, const char* where)
 {
     const JihadHeld before(cx);
+    char jobs[200];
+    js::JihadSayIonJobs(cx, jobs, sizeof(jobs));
     const int64_t t0 = JihadNowMs();
     // The running page keeps its compiled code, as an animated one does: the 1.8.8 client's load had it thrown away and
     // made again 73 times (docs/rounds/eagler-2026-12-21, n12).
@@ -1327,9 +1329,9 @@ JihadCollect(JSContext* cx, const char* where)
     const JihadHeld purged(cx);
     fprintf(stderr, "[jihad-bs] memory guard: a full collection %s took %lld ms: resident %ld to %ld kB, "
             "%ld once malloc's free pages went back; malloc %ld to %ld kB (free pages %ld to %ld), JS heap %ld to %ld kB, "
-            "blobs in files %ld kB\n",
+            "blobs in files %ld kB; before it %s\n",
             where, (long long)(JihadNowMs() - t0), before.resident, after.resident, purged.resident, before.mallocUsed,
-            after.mallocUsed, before.mallocKept, purged.mallocKept, before.gcHeap, after.gcHeap, blobs);
+            after.mallocUsed, before.mallocKept, purged.mallocKept, before.gcHeap, after.gcHeap, blobs, jobs);
 }
 
 // A page whose garbage is a worker's may run no script of its own, and then no interrupt comes. A second is left for one:

@@ -404,6 +404,31 @@ StartOffThreadIonCompile(JSContext* cx, jit::IonBuilder* builder);
 /*
  * Schedule deletion of Ion compilation data.
  */
+/*
+ * Jihad (T-668): the optimising compiler's jobs and the memory they hold: waiting for a helper, with one, done, and done
+ * and waiting for their function's next call. A slow device makes them faster than it compiles, no memory report names
+ * them, and every full collection throws them all away.
+ */
+struct JihadIonJobs
+{
+    size_t waiting, running, done, toLink;                      // how many
+    size_t waitingBytes, runningBytes, doneBytes, toLinkBytes;
+};
+void
+JihadCountIonJobs(JSRuntime* rt, JihadIonJobs* jobs);
+
+/* What the waiting ones, and those to be linked, may each hold: JIHAD_JS_ION_HELD_KB, 0 for no bound. */
+size_t
+JihadIonHeldMax();
+
+/*
+ * The longest function, in bytes of bytecode, the optimising compiler takes: JIHAD_JS_ION_MAX_SCRIPT, 0 for no bound.
+ * A job holds about 1.3 kB for each byte: a game's function of 81 kB took 101 MB, was thrown away by each full
+ * collection before a slow device had finished it, and was begun again.
+ */
+size_t
+JihadIonMaxScript();
+
 bool
 StartOffThreadIonFree(jit::IonBuilder* builder, const AutoLockHelperThreadState& lock);
 

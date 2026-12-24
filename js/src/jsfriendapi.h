@@ -672,6 +672,10 @@ inline void AssertSameCompartment(JSObject* objA, JSObject* objB) {}
 JS_FRIEND_API(void)
 NotifyAnimationActivity(JSObject* obj);
 
+/* Jihad (T-668): the optimising compiler's jobs in hand, in words, for the memory guard's line. */
+extern JS_FRIEND_API(void)
+JihadSayIonJobs(JSContext* cx, char* buffer, size_t size);
+
 /*
  * Jihad (T-755): called on the context whose page or worker compiled a WebAssembly module of 1024 bytes or more that was
  * refused for a feature this engine lacks. It must run no script. Set once, before any script runs.

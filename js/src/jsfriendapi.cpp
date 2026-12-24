@@ -385,6 +385,16 @@ js::AssertSameCompartment(JSObject* objA, JSObject* objB)
 #endif
 
 JS_FRIEND_API(void)
+js::JihadSayIonJobs(JSContext* cx, char* buffer, size_t size)
+{
+    JihadIonJobs jobs;
+    JihadCountIonJobs(cx->runtime(), &jobs);
+    snprintf(buffer, size, "compile jobs: %u wait %u kB, %u run %u kB, %u done %u kB, %u to link %u kB",
+             unsigned(jobs.waiting), unsigned(jobs.waitingBytes / 1024), unsigned(jobs.running), unsigned(jobs.runningBytes / 1024),
+             unsigned(jobs.done), unsigned(jobs.doneBytes / 1024), unsigned(jobs.toLink), unsigned(jobs.toLinkBytes / 1024));
+}
+
+JS_FRIEND_API(void)
 js::NotifyAnimationActivity(JSObject* obj)
 {
     int64_t timeNow = PRMJ_Now();

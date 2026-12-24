@@ -2025,6 +2025,30 @@ GetFinishedBuilder(JSContext* cx, GlobalHelperThreadState::IonBuilderVector& fin
     return nullptr;
 }
 
+// Jihad (T-668): see JihadIonJobs, vm/HelperThreads.h
+static bool
+JihadTooMuchToLink(JSRuntime* rt)
+{
+    const size_t max = JihadIonHeldMax();
+    if (!max)
+        return false;
+    size_t bytes = 0;
+    for (IonBuilder* builder = rt->ionLazyLinkList().getFirst(); builder; builder = builder->getNext())
+        bytes += builder->alloc().lifoAlloc()->curSize();
+    return bytes > max;
+}
+
+static bool
+JihadTooMuchWaits(JSContext* cx)
+{
+    const size_t max = JihadIonHeldMax();
+    if (!max || !OffThreadCompilationAvailable(cx))
+        return false;
+    JihadIonJobs jobs;
+    JihadCountIonJobs(cx->runtime(), &jobs);
+    return jobs.waitingBytes > max;
+}
+
 void
 AttachFinishedCompilations(JSContext* cx)
 {
@@ -2052,7 +2076,10 @@ AttachFinishedCompilations(JSContext* cx)
 
             // Don't keep more than 100 lazy link builders.
             // Link the oldest ones immediately.
-            while (cx->runtime()->ionLazyLinkListSize() > 100) {
+            // Jihad (T-668): nor more than the bound's memory in them; the newest stays.
+            while (cx->runtime()->ionLazyLinkListSize() > 100 ||
+                   (cx->runtime()->ionLazyLinkListSize() > 1 && JihadTooMuchToLink(cx->runtime())))
+            {
                 jit::IonBuilder* builder = cx->runtime()->ionLazyLinkList().getLast();
                 RootedScript script(cx, builder->script());
 
@@ -2381,6 +2408,12 @@ CheckScriptSize(JSContext* cx, JSScript* script)
 
     uint32_t numLocalsAndArgs = NumLocalsAndArgs(script);
 
+    // Jihad (T-668): it stays in the baseline compiler's code.
+    if (JihadIonMaxScript() && script->length() > JihadIonMaxScript()) {
+        TrackIonAbort(cx, script, script->code(), "too large");
+        return Method_CantCompile;
+    }
+
     if (script->length() > MAX_MAIN_THREAD_SCRIPT_SIZE ||
         numLocalsAndArgs > MAX_MAIN_THREAD_LOCALS_AND_ARGS)
     {
@@ -2473,6 +2506,12 @@ Compile(JSContext* cx, HandleScript script, BaselineFrame* osrFrame, jsbytecode*
             return Method_Compiled;
 
         recompile = true;
+    }
+
+    // Jihad (T-668): with enough waiting already the function warms up once more, in the code it has.
+    if (JihadTooMuchWaits(cx)) {
+        script->resetWarmUpCounter();
+        return Method_Skipped;
     }
 
     AbortReason reason = IonCompile(cx, script, osrFrame, osrPc, recompile, optimizationLevel);

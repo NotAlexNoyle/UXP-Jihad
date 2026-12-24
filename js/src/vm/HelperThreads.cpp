@@ -146,6 +146,62 @@ js::StartOffThreadIonCompile(JSContext* cx, jit::IonBuilder* builder)
     return true;
 }
 
+static size_t
+JihadIonBytes(jit::IonBuilder* builder)
+{
+    return builder->alloc().lifoAlloc()->curSize();
+}
+
+void
+js::JihadCountIonJobs(JSRuntime* rt, JihadIonJobs* jobs)
+{
+    mozilla::PodZero(jobs);
+    AutoLockHelperThreadState lock;
+    for (auto builder : HelperThreadState().ionWorklist(lock)) {
+        jobs->waiting++;
+        jobs->waitingBytes += JihadIonBytes(builder);
+    }
+    for (auto builder : HelperThreadState().ionFinishedList(lock)) {
+        jobs->done++;
+        jobs->doneBytes += JihadIonBytes(builder);
+    }
+    if (HelperThreadState().threads) {
+        for (auto& helper : *HelperThreadState().threads) {
+            // a figure its thread is changing: near enough
+            if (auto builder = helper.ionBuilder()) {
+                jobs->running++;
+                jobs->runningBytes += JihadIonBytes(builder);
+            }
+        }
+    }
+    for (jit::IonBuilder* builder = rt->ionLazyLinkList().getFirst(); builder; builder = builder->getNext()) {
+        jobs->toLink++;
+        jobs->toLinkBytes += JihadIonBytes(builder);
+    }
+}
+
+size_t
+js::JihadIonHeldMax()
+{
+#ifdef JS_CODEGEN_ARM
+    static const size_t max = JihadEnvCount("JIHAD_JS_ION_HELD_KB", 8192, 0) * 1024;
+#else
+    static const size_t max = JihadEnvCount("JIHAD_JS_ION_HELD_KB", 0, 0) * 1024;
+#endif
+    return max;
+}
+
+size_t
+js::JihadIonMaxScript()
+{
+#ifdef JS_CODEGEN_ARM
+    static const size_t max = JihadEnvCount("JIHAD_JS_ION_MAX_SCRIPT", 30000, 0);
+#else
+    static const size_t max = JihadEnvCount("JIHAD_JS_ION_MAX_SCRIPT", 0, 0);
+#endif
+    return max;
+}
+
 bool
 js::StartOffThreadIonFree(jit::IonBuilder* builder, const AutoLockHelperThreadState& lock)
 {
@@ -1558,7 +1614,18 @@ HelperThread::handleIonWorkload(AutoLockHelperThreadState& locked)
         jit::JitContext jctx(jit::CompileRuntime::get(rt),
                              jit::CompileCompartment::get(builder->script()->compartment()),
                              &builder->alloc());
+        // Jihad (T-668): JIHAD_JS_ION_LOG=1 writes what each job of 1 MB or more took
+        static const bool log = JihadEnvCount("JIHAD_JS_ION_LOG", 0, 0) != 0;
+        const size_t built = JihadIonBytes(builder);
+        const int64_t begun = PRMJ_Now();
         builder->setBackgroundCodegen(jit::CompileBackEnd(builder));
+        if (log && JihadIonBytes(builder) >= 1024 * 1024) {
+            fprintf(stderr, "[jihad-ion] %s:%u, %u bytes of code, %u locals: %u kB built, %u kB at its end, %d ms%s\n",
+                    builder->script()->filename(), unsigned(builder->script()->lineno()),
+                    unsigned(builder->script()->length()), unsigned(builder->script()->nfixed()), unsigned(built / 1024),
+                    unsigned(JihadIonBytes(builder) / 1024), int((PRMJ_Now() - begun) / 1000),
+                    builder->shouldCancel("log") ? ", cancelled" : "");
+        }
     }
 
     FinishOffThreadIonCompile(builder, locked);

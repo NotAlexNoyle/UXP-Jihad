@@ -410,6 +410,8 @@ class LifoAlloc
             latest->resetBump();
     }
 
+    size_t curSize() const { return curSize_; }   // Jihad (T-668): the chunks' bytes
+
     // Get the total "used" (occupied bytes) count for the arena chunks.
     size_t used() const {
         size_t accum = 0;
