@@ -178,6 +178,7 @@ public:
   void Drain();
   void Flush();
   void Shutdown();
+  void SetSeekThreshold(int64_t aTime);
 
 private:
   ~Worker();
@@ -249,6 +250,9 @@ private:
   bool mDrainRequested = false;
   bool mFlushRequested = false;
   uint32_t mFlushesDone = 0;
+  // A seek's target in microseconds, -1 when there is none: the pictures that end before it are decoded only for the ones
+  // after them. The reader sets it after a flush and before the next input.
+  int64_t mSeekThreshold = -1;
   bool mQuit = false;
   // 0: opening. 1: open. -1: the open failed.
   int mOpenState = 0;
@@ -490,6 +494,7 @@ Worker::Flush()
   mInputs.Clear();
   mUnanswered = 0;
   mDrainRequested = false;
+  mSeekThreshold = -1;
   if (mGaveUp || mExited) {
     mSession.Unlock();
     return;
@@ -507,6 +512,14 @@ Worker::Flush()
   if (!done) {
     ReaderGivesUp("the worker did not answer a flush in 2000 ms");
   }
+}
+
+void
+Worker::SetSeekThreshold(int64_t aTime)
+{
+  mSession.Lock();
+  mSeekThreshold = aTime;
+  mSession.Unlock();
 }
 
 void
@@ -1439,6 +1452,27 @@ Worker::DeliverPicture(OMX_BUFFERHEADERTYPE* aBuffer)
         "in tiles: the layout may not be this stream's (logged once)", filled,
         mWidth, mHeight, mLayout.mBytesNeeded);
   }
+
+  // A picture before a seek's target is never shown. The reader is told only that it was decoded (NullData), and its bytes,
+  // slow to read, stay where they are.
+  mSession.Lock();
+  const bool unseen =
+    mSeekThreshold >= 0 && time + sample.mDuration < mSeekThreshold;
+  if (!unseen) {
+    mSeekThreshold = -1;
+  }
+  mSession.Unlock();
+  if (unseen) {
+    mPicturesOut++;
+    mSamplesSincePicture = 0;
+    mNoPictureSinceMs = 0;
+    NoteProgress();
+    RefPtr<MediaData> nothing =
+      new NullData(sample.mOffset, time, sample.mDuration);
+    CallOutput(nothing);
+    return true;
+  }
+
   const uint8_t* tiles = aBuffer->pBuffer + aBuffer->nOffset;
   const gfx::IntRect pictureRect = mInfo.ScaledImageRect(mWidth, mHeight);
   const uint32_t chromaWidth = (mWidth + 1) / 2;
@@ -1716,6 +1750,13 @@ void
 JihadOmxVideoDecoder::Drain()
 {
   mWorker->Drain();
+}
+
+void
+JihadOmxVideoDecoder::SetSeekThreshold(const media::TimeUnit& aTime)
+{
+  mWorker->SetSeekThreshold(aTime.IsValid() && !aTime.IsInfinite()
+                              ? aTime.ToMicroseconds() : -1);
 }
 
 void

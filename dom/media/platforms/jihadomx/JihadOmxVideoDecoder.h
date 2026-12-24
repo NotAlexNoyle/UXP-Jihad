@@ -37,6 +37,7 @@ public:
   void Flush() override;
   void Drain() override;
   void Shutdown() override;
+  void SetSeekThreshold(const media::TimeUnit& aTime) override;
   bool IsHardwareAccelerated(nsACString& aFailureReason) const override
   {
     return true;
