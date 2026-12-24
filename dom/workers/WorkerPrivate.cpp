@@ -1467,6 +1467,11 @@ private:
   }
 };
 
+// Jihad (T-667): the collections asked of the workers and not yet run. A
+// worker that compiles for a minute answers none meanwhile, and the memory
+// guard asks every ten seconds.
+Atomic<int32_t> sJihadGcsWaiting(0);
+
 class GarbageCollectRunnable final : public WorkerControlRunnable
 {
   bool mShrinking;
@@ -1477,9 +1482,20 @@ public:
                          bool aCollectChildren)
   : WorkerControlRunnable(aWorkerPrivate, WorkerThreadUnchangedBusyCount),
     mShrinking(aShrinking), mCollectChildren(aCollectChildren)
-  { }
+  {
+    if (mCollectChildren) {
+      sJihadGcsWaiting++;
+    }
+  }
 
 private:
+  ~GarbageCollectRunnable()
+  {
+    if (mCollectChildren) {
+      sJihadGcsWaiting--;
+    }
+  }
+
   virtual bool
   PreDispatch(WorkerPrivate* aWorkerPrivate) override
   {
@@ -1498,7 +1514,15 @@ private:
   virtual bool
   WorkerRun(JSContext* aCx, WorkerPrivate* aWorkerPrivate) override
   {
+    const TimeStamp begun = TimeStamp::Now();
+    const uint32_t before = JS_GetGCParameter(aCx, JSGC_BYTES);
     aWorkerPrivate->GarbageCollectInternal(aCx, mShrinking, mCollectChildren);
+    // Jihad (T-667): where the embedder's memory guard runs, what it freed
+    if (mCollectChildren && getenv("JIHAD_STATE_DIR")) {
+      fprintf(stderr, "[jihad-bs] memory guard: a worker's collection took %d ms: its JS heap %u to %u kB\n",
+              int((TimeStamp::Now() - begun).ToMilliseconds()), before / 1024,
+              JS_GetGCParameter(aCx, JSGC_BYTES) / 1024);
+    }
     return true;
   }
 };
@@ -6893,6 +6917,12 @@ EventTarget::IsOnCurrentThread(bool* aIsOnCurrentThread)
 }
 
 BEGIN_WORKERS_NAMESPACE
+
+bool
+JihadWorkerGcsWaiting()
+{
+  return sJihadGcsWaiting > 0;
+}
 
 WorkerCrossThreadDispatcher*
 GetWorkerCrossThreadDispatcher(JSContext* aCx, const JS::Value& aWorker)

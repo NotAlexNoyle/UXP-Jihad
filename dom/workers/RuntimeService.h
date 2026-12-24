@@ -269,6 +269,12 @@ private:
                                  SharedWorker** aSharedWorker);
 };
 
+void
+JihadCollectWorkers();      // RuntimeService.cpp
+
+bool
+JihadWorkerGcsWaiting();    // WorkerPrivate.cpp
+
 END_WORKERS_NAMESPACE
 
 #endif /* mozilla_dom_workers_runtimeservice_h__ */

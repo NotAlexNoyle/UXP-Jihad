@@ -2599,6 +2599,18 @@ RuntimeService::GarbageCollectAllWorkers(bool aShrinking)
   BROADCAST_ALL_WORKERS(GarbageCollect, aShrinking);
 }
 
+// Jihad (T-667): the memory guard's collection (XPCJSContext.cpp) reaches the
+// workers' own heaps too; a game's server lives in one. Main thread only.
+void
+mozilla::dom::workers::JihadCollectWorkers()
+{
+  AssertIsOnMainThread();
+  RuntimeService* runtime = RuntimeService::GetService();
+  if (runtime && !JihadWorkerGcsWaiting()) {
+    runtime->GarbageCollectAllWorkers(/* shrinking = */ false);
+  }
+}
+
 void
 RuntimeService::CycleCollectAllWorkers()
 {

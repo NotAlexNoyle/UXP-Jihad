@@ -48,6 +48,7 @@
 #include "mozilla/jsipc/CrossProcessObjectWrappers.h"
 #include "mozilla/Atomics.h"
 #include <stdio.h>     // Jihad: the memory guard's stop line
+#include "mozilla/dom/workers/RuntimeService.h"   // Jihad: JihadCollectWorkers
 #include <time.h>      // Jihad: clock_gettime (jihad_js_stop_scripts)
 #include "mozilla/Attributes.h"
 #include "mozilla/Preferences.h"
@@ -1340,6 +1341,7 @@ XPCJSContext::InterruptCallback(JSContext* cx)
         jemalloc_free_dirty_pages();
 #endif
         sJihadGcBusy = false;
+        mozilla::dom::workers::JihadCollectWorkers();
         const JihadHeld purged(cx);
         fprintf(stderr, "[jihad-bs] memory guard: a full collection in the running script took %lld ms: resident %ld to %ld kB, "
                 "%ld once malloc's free pages went back; malloc %ld to %ld kB (free pages %ld to %ld), JS heap %ld to %ld kB\n",
