@@ -1589,4 +1589,15 @@ js::SetElement(JSContext* cx, HandleObject obj, uint32_t index, HandleValue v,
     return NativeSetElement(cx, obj.as<NativeObject>(), index, v, receiver, result);
 }
 
+namespace js {
+
+/*
+ * Jihad: |obj.id = v| at a site whose inline cache is full. The same as SetProperty with |obj| for receiver; an addition
+ * that one before it made to an object of the same shape and group is made from AddPropertyCache.
+ */
+extern bool
+SetPropertyMegamorphic(JSContext* cx, HandleObject obj, HandleId id, HandleValue v, ObjectOpResult& result);
+
+} // namespace js
+
 #endif /* vm_NativeObject_h */

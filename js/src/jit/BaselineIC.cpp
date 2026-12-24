@@ -4591,8 +4591,13 @@ DoSetPropFallback(JSContext* cx, BaselineFrame* frame, ICSetProp_Fallback* stub_
     } else {
         MOZ_ASSERT(op == JSOP_SETPROP || op == JSOP_STRICTSETPROP);
 
+        // A primitive's own wrapper is not the receiver; and the sites with
+        // room for a stub get one below.
+        bool megamorphic = lhs.isObject() &&
+                           stub->numOptimizedStubs() >= ICSetProp_Fallback::MAX_OPTIMIZED_STUBS;
         ObjectOpResult result;
-        if (!SetProperty(cx, obj, id, rhs, lhs, result) ||
+        if (!(megamorphic ? SetPropertyMegamorphic(cx, obj, id, rhs, result)
+                          : SetProperty(cx, obj, id, rhs, lhs, result)) ||
             !result.checkStrictErrorOrWarning(cx, obj, id, op == JSOP_STRICTSETPROP))
         {
             return false;

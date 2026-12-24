@@ -2602,3 +2602,110 @@ js::NativeDeleteProperty(JSContext* cx, HandleNativeObject obj, HandleId id,
 
     return SuppressDeletedProperty(cx, obj, id);
 }
+
+/*** Additions at megamorphic sites (Jihad) *******************************************************/
+
+/* Whether |entry| still tells what adding |id| to |obj| does: the prototypes are walked, and none has changed. */
+static MOZ_ALWAYS_INLINE bool
+AddPropertyEntryHolds(const AddPropertyCache::Entry* entry, PlainObject* obj, jsid id)
+{
+    if (!entry->newShape || entry->oldShape != obj->lastProperty() || entry->group != obj->groupRaw() ||
+        entry->newShape->propid() != id)
+    {
+        return false;
+    }
+
+    JSObject* proto = entry->group->proto().toObjectOrNull();
+    for (uint32_t i = 0; i < entry->numProtos; i++) {
+        if (!proto || proto->maybeShape() != entry->protos[i])
+            return false;
+        proto = proto->staticPrototype();
+    }
+    return !proto;
+}
+
+/* Make |entry| from an addition just made; an entry left alone is one that did not qualify. */
+static void
+FillAddPropertyEntry(JSContext* cx, AddPropertyCache::Entry* entry, PlainObject* obj, jsid id,
+                     Shape* oldShape, ObjectGroup* oldGroup)
+{
+    // An object that is a prototype itself may shadow a property others were
+    // found to have; and a dictionary's shapes are its own.
+    Shape* shape = obj->lastProperty();
+    if (shape == oldShape || shape->inDictionary() || shape->previous() != oldShape ||
+        shape->propid() != id || oldShape->hasAllObjectFlags(BaseShape::DELEGATE))
+    {
+        return;
+    }
+    if (!shape->hasSlot() || !shape->hasDefaultGetter() || !shape->hasDefaultSetter() || !shape->writable() ||
+        !shape->configurable() || !shape->enumerable() || !obj->nonProxyIsExtensible())
+    {
+        return;
+    }
+
+    // The analysis of what a constructor adds may yet change the group.
+    if (oldGroup->newScript() && !oldGroup->newScript()->analyzed())
+        return;
+    if (oldGroup->maybePreliminaryObjects())
+        return;
+
+    MOZ_ASSERT(!obj->getClass()->getAddProperty());
+    MOZ_ASSERT(!ClassMayResolveId(cx->names(), obj->getClass(), id, obj));
+
+    AddPropertyCache::Entry e;
+    e.group = oldGroup;
+    e.oldShape = oldShape;
+    e.newShape = shape;
+    e.numProtos = 0;
+    if (oldGroup->proto().isDynamic())
+        return;
+    for (JSObject* proto = oldGroup->proto().toObjectOrNull(); proto; proto = proto->staticPrototype()) {
+        if (!proto->isNative() || proto->hasDynamicPrototype() || e.numProtos == AddPropertyCache::MaxProtos ||
+            ClassMayResolveId(cx->names(), proto->getClass(), id, proto))
+        {
+            return;
+        }
+        Shape* found = proto->as<NativeObject>().lookupPure(id);
+        if (found && (!found->hasDefaultSetter() || !found->writable()))
+            return;
+        e.protos[e.numProtos++] = proto->as<NativeObject>().lastProperty();
+    }
+    *entry = e;
+}
+
+bool
+js::SetPropertyMegamorphic(JSContext* cx, HandleObject obj, HandleId id, HandleValue v, ObjectOpResult& result)
+{
+    RootedValue receiver(cx, ObjectValue(*obj));
+    if (!obj->is<PlainObject>() || obj->hasLazyGroup() || obj->as<PlainObject>().inDictionaryMode())
+        return SetProperty(cx, obj, id, v, receiver, result);
+
+    PlainObject* plain = &obj->as<PlainObject>();
+    AddPropertyCache::Entry* entry =
+        cx->caches.addPropertyCache.entryFor(plain->groupRaw(), plain->lastProperty(), id);
+    if (entry && AddPropertyEntryHolds(entry, plain, id)) {
+        // As UpdateShapeTypeAndValue does after a new shape was found. No
+        // collection can run in here: the slots are malloc'd or the nursery's.
+        Shape* shape = entry->newShape;
+        if (!plain->setLastProperty(cx, shape))
+            return false;
+        plain->setSlotWithType(cx, shape, v, /* overwriting = */ false);
+        if (TypeNewScript* newScript = plain->groupRaw()->newScript()) {
+            if (newScript->initializedShape() == shape)
+                plain->setGroup(newScript->initializedGroup());
+        }
+        return result.succeed();
+    }
+
+    RootedShape oldShape(cx, plain->lastProperty());
+    RootedObjectGroup oldGroup(cx, plain->groupRaw());
+    if (!SetProperty(cx, obj, id, v, receiver, result))
+        return false;
+
+    // A setter may have run, and a collection with it: the entry is looked for again.
+    if (result && obj->is<PlainObject>() && obj->as<PlainObject>().lastProperty() != oldShape) {
+        if ((entry = cx->caches.addPropertyCache.entryFor(oldGroup, oldShape, id)))
+            FillAddPropertyEntry(cx, entry, &obj->as<PlainObject>(), id, oldShape, oldGroup);
+    }
+    return true;
+}

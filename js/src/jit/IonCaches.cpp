@@ -3760,6 +3760,13 @@ SetPropertyIC::update(JSContext* cx, HandleScript outerScript, size_t cacheIndex
             return false;
     } else {
         RootedPropertyName name(cx, idval.toString()->asAtom().asPropertyName());
+        JSOp op = JSOp(*cache.pc());
+        if (!cache.canAttachStub() && (op == JSOP_SETPROP || op == JSOP_STRICTSETPROP)) {
+            RootedId nameId(cx, NameToId(name));
+            ObjectOpResult result;
+            return SetPropertyMegamorphic(cx, obj, nameId, value, result) &&
+                   result.checkStrictErrorOrWarning(cx, obj, nameId, cache.strict());
+        }
         if (!SetProperty(cx, obj, name, value, cache.strict(), cache.pc()))
             return false;
     }

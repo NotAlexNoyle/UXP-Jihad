@@ -319,6 +319,49 @@ struct LargeScopeNamesCache {
     }
 };
 
+/*
+ * Jihad: what adding a property did to objects of a shape and group, for the sites that see more of them than an inline
+ * cache holds. The constructor of a base class is one: a Java program compiled to script runs its |this.id = 0| for each
+ * object it makes, of thousands of classes, and each went through every step of a property set, a fifth of a game
+ * client's start. Purged by a major collection, so that no entry outlives what it points to.
+ */
+class AddPropertyCache
+{
+  public:
+    static const size_t MaxProtos = 6;
+
+    struct Entry {
+        ObjectGroup* group;
+        Shape* oldShape;
+        Shape* newShape;            // its propid() is the property's
+        uint32_t numProtos;
+        Shape* protos[MaxProtos];   // the shapes of the prototypes, nearest first, to the chain's end
+    };
+
+  private:
+    static const size_t NumEntries = 1024;
+    mozilla::UniquePtr<Entry[], JS::FreePolicy> entries_;
+
+  public:
+    AddPropertyCache() {}
+
+    /* Null when there is no memory for the table, which the first call makes. */
+    Entry* entryFor(ObjectGroup* group, Shape* oldShape, jsid id) {
+        if (!entries_) {
+            entries_.reset(js_pod_calloc<Entry>(NumEntries));
+            if (!entries_)
+                return nullptr;
+        }
+        HashNumber h = mozilla::HashGeneric(group, oldShape, JSID_BITS(id));
+        return &entries_[(h ^ (h >> 16)) & (NumEntries - 1)];
+    }
+
+    void purge() {
+        if (entries_)
+            mozilla::PodZero(entries_.get(), NumEntries);
+    }
+};
+
 class ContextCaches
 {
     UniquePtr<js::MathCache> mathCache_;
@@ -334,6 +377,7 @@ class ContextCaches
     js::EvalCache evalCache;
     js::LazyScriptCache lazyScriptCache;
     js::LargeScopeNamesCache largeScopeNamesCache;
+    js::AddPropertyCache addPropertyCache;
 
     bool init();
 
