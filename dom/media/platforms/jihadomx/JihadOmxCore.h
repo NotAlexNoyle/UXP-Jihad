@@ -51,10 +51,12 @@ const Core* LoadCore();
 // decoder's worker. Nothing is kept when DropReady was called since the
 // component's open (aGeneration: ReadyGeneration as that open began).
 // DropReady, from any thread, waits for nothing: after a failure (DeclineFor)
-// and when the display goes off.
+// and when the display goes off (DisplayOn), and then nothing is kept until
+// it is on again. aMs 0 drops what is kept.
 uint32_t ReadyGeneration();
 void KeepReady(uint32_t aMs, uint32_t aGeneration);
 void DropReady();
+void DisplayOn(bool aOn);
 
 // The single holder. TakeToken returns false when a decoder of this process
 // has it. A decoder has it only while its component is open (or is being

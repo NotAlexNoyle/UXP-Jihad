@@ -49,6 +49,8 @@ static bool sKeepDrop = false;
 static bool sKeepThread = false;
 // Counts what lets go of the node; see ReadyGeneration.
 static uint32_t sKeepGeneration = 0;
+// The display is off: the device may sleep, and nothing is kept.
+static bool sKeepDisplayOff = false;
 // The end of its time by the clock that stands still while the device sleeps
 // and by the one that does not (seconds).
 static int64_t sKeepUntilMs = 0;
@@ -171,11 +173,16 @@ void
 KeepReady(uint32_t aMs, uint32_t aGeneration)
 {
   if (!aMs) {
+    DropReady();
     return;
   }
   pthread_mutex_lock(&sKeepLock);
   const bool have = sKeepFd >= 0 && !sKeepDrop;
+  const bool wanted = aGeneration == sKeepGeneration && !sKeepDisplayOff;
   pthread_mutex_unlock(&sKeepLock);
+  if (!wanted) {
+    return;
+  }
   int fd = -1;
   if (!have) {
     fd = open(kDevicePath, O_RDWR | O_CLOEXEC);
@@ -196,7 +203,7 @@ KeepReady(uint32_t aMs, uint32_t aGeneration)
     pthread_attr_destroy(&attr);
     sKeepThread = threadError == 0;
   }
-  if (sKeepThread && aGeneration == sKeepGeneration) {
+  if (sKeepThread && aGeneration == sKeepGeneration && !sKeepDisplayOff) {
     if (sKeepFd < 0) {
       sKeepFd = fd;
       fd = -1;
@@ -212,6 +219,17 @@ KeepReady(uint32_t aMs, uint32_t aGeneration)
   if (threadError) {
     Log("ready: no thread for it (error %d): the node is not kept",
         threadError);
+  }
+}
+
+void
+DisplayOn(bool aOn)
+{
+  pthread_mutex_lock(&sKeepLock);
+  sKeepDisplayOff = !aOn;
+  pthread_mutex_unlock(&sKeepLock);
+  if (!aOn) {
+    DropReady();
   }
 }
 
@@ -335,10 +353,11 @@ IsFailedContainer(const void* aContainer)
 } // namespace jihadomx
 } // namespace mozilla
 
-// The embedder's word that the display went off: the device may sleep now, and
-// no client of the video core is left open in it.
+// The embedder's word that the display went off or came on: while it is off
+// the device may sleep, and no client of the video core is left open in it,
+// also not by a video that ends meanwhile.
 extern "C" MOZ_EXPORT void
-jihad_omx_let_go()
+jihad_omx_display(int aOn)
 {
-  mozilla::jihadomx::DropReady();
+  mozilla::jihadomx::DisplayOn(aOn != 0);
 }
