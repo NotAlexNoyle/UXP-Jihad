@@ -315,6 +315,28 @@ js::Nursery::allocateBuffer(JSObject* obj, size_t nbytes)
 }
 
 void*
+js::Nursery::allocateZeroedBuffer(JSObject* obj, size_t nbytes)
+{
+    MOZ_ASSERT(obj);
+    MOZ_ASSERT(nbytes > 0);
+
+    const bool inside = IsInsideNursery(obj);
+    if (inside && nbytes <= MaxNurseryBufferSize) {
+        if (void* buffer = allocate(nbytes)) {
+            memset(buffer, 0, nbytes);
+            return buffer;
+        }
+    }
+
+    void* buffer = obj->zone()->pod_calloc<uint8_t>(nbytes);
+    if (buffer && inside && !mallocedBuffers.putNew(buffer)) {
+        js_free(buffer);
+        return nullptr;
+    }
+    return buffer;
+}
+
+void*
 js::Nursery::reallocateBuffer(JSObject* obj, void* oldBuffer,
                               size_t oldBytes, size_t newBytes)
 {

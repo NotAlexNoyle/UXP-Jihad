@@ -988,11 +988,9 @@ JS_FOR_EACH_TYPED_ARRAY(CREATE_TYPED_ARRAY)
 
     nbytes = JS_ROUNDUP(nbytes, sizeof(Value));
     Nursery& nursery = cx->runtime()->gc.nursery;
-    void* buf = nursery.allocateBuffer(obj, nbytes);
-    if (buf) {
+    void* buf = nursery.allocateZeroedBuffer(obj, nbytes);   // Jihad (T-667)
+    if (buf)
         obj->initPrivate(buf);
-        memset(buf, 0, nbytes);
-    }
 }
 
 void

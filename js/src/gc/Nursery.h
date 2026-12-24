@@ -180,6 +180,12 @@ class Nursery
      */
     void* allocateBuffer(JSObject* obj, size_t nbytes);
 
+    /*
+     * Jihad (T-667): the same, all zero. One outside the nursery comes from calloc, which writes nothing to a large
+     * block fresh from the system: a page's new Int32Array(1 << 22) took 16 MB of real memory, however little it used.
+     */
+    void* allocateZeroedBuffer(JSObject* obj, size_t nbytes);
+
     /* Resize an existing object buffer. */
     void* reallocateBuffer(JSObject* obj, void* oldBuffer,
                            size_t oldBytes, size_t newBytes);

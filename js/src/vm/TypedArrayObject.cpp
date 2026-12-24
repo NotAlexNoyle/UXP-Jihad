@@ -714,13 +714,11 @@ class TypedArrayObjectTemplate : public TypedArrayObject
 
         ScopedJSFreePtr<void> buf;
         if (!fitsInline && len > 0) {
-            buf = cx->zone()->pod_malloc<uint8_t>(nbytes);
+            buf = cx->zone()->pod_calloc<uint8_t>(nbytes);   // Jihad (T-667): see Nursery::allocateZeroedBuffer
             if (!buf) {
                 ReportOutOfMemory(cx);
                 return nullptr;
             }
-
-            memset(buf, 0, nbytes);
          }
 
         RootedObject tmp(cx, NewObjectWithGroup<TypedArrayObject>(cx, group, allocKind, newKind));
