@@ -1414,6 +1414,10 @@ MediaFormatReader::Update(TrackType aTrack)
 
   while (decoder.mOutput.Length() && decoder.mOutput[0]->mType == MediaData::NULL_DATA) {
     LOGV("Dropping null data. Time: %lld", decoder.mOutput[0]->mTime);
+    // Jihad (T-695): decoded all the same: a decoder replaced now goes on from here, not from the next key picture
+    decoder.mLastDecodedSampleTime =
+      Some(TimeInterval(TimeUnit::FromMicroseconds(decoder.mOutput[0]->mTime),
+                        TimeUnit::FromMicroseconds(decoder.mOutput[0]->GetEndTime())));
     decoder.mOutput.RemoveElementAt(0);
     decoder.mSizeOfQueue -= 1;
   }
@@ -2156,7 +2160,10 @@ MediaFormatReader::SetVideoDecodeThreshold()
 
     // If the key frame is invalid/infinite, it means the target position is
     // closing to end of stream. We don't want to skip any frame at this point.
-    if (!keyframe.IsValid() || keyframe.IsInfinite()) {
+    // Jihad (T-695): nor in a fast seek, which shows the key picture it lands on and has its sound begin there. A threshold
+    // set before for another target goes.
+    if (!keyframe.IsValid() || keyframe.IsInfinite() || mOriginalSeekTarget.IsFast()) {
+      mVideo.mDecoder->SetSeekThreshold(TimeUnit::Invalid());
       return;
     }
     threshold = mOriginalSeekTarget.GetTime();
