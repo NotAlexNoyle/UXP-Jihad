@@ -834,7 +834,7 @@ MacroAssembler::rotateLeft(Register count, Register input, Register dest)
 void
 MacroAssembler::rotateLeft64(Imm32 count, Register64 input, Register64 dest, Register temp)
 {
-    MOZ_ASSERT(temp == InvalidReg);
+    // |temp| is for x86, which has no scratch register.
     MOZ_ASSERT(input.low != dest.high && input.high != dest.low);
 
     int32_t amount = count.value & 0x3f;
@@ -851,10 +851,11 @@ MacroAssembler::rotateLeft64(Imm32 count, Register64 input, Register64 dest, Reg
             ma_mov(scratch, dest.high);
         } else {
             MOZ_ASSERT(0 < amount && amount < 32);
-            ma_mov(dest.high, scratch);
-            as_mov(dest.high, lsl(dest.high, amount));
-            as_orr(dest.high, dest.high, lsr(dest.low, 32 - amount));
-            as_mov(dest.low, lsl(dest.low, amount));
+            // Jihad: from |input|, which is not always |dest| (Math.random).
+            ma_mov(input.high, scratch);
+            as_mov(dest.high, lsl(input.high, amount));
+            as_orr(dest.high, dest.high, lsr(input.low, 32 - amount));
+            as_mov(dest.low, lsl(input.low, amount));
             as_orr(dest.low, dest.low, lsr(scratch, 32 - amount));
         }
     }
@@ -924,7 +925,7 @@ MacroAssembler::rotateRight(Register count, Register input, Register dest)
 void
 MacroAssembler::rotateRight64(Imm32 count, Register64 input, Register64 dest, Register temp)
 {
-    MOZ_ASSERT(temp == InvalidReg);
+    // |temp| is for x86, which has no scratch register.
     MOZ_ASSERT(input.low != dest.high && input.high != dest.low);
 
     int32_t amount = count.value & 0x3f;
@@ -941,10 +942,11 @@ MacroAssembler::rotateRight64(Imm32 count, Register64 input, Register64 dest, Re
             ma_mov(scratch, dest.high);
         } else {
             MOZ_ASSERT(0 < amount && amount < 32);
-            ma_mov(dest.high, scratch);
-            as_mov(dest.high, lsr(dest.high, amount));
-            as_orr(dest.high, dest.high, lsl(dest.low, 32 - amount));
-            as_mov(dest.low, lsr(dest.low, amount));
+            // Jihad: from |input|, as above.
+            ma_mov(input.high, scratch);
+            as_mov(dest.high, lsr(input.high, amount));
+            as_orr(dest.high, dest.high, lsl(input.low, 32 - amount));
+            as_mov(dest.low, lsr(input.low, amount));
             as_orr(dest.low, dest.low, lsl(scratch, 32 - amount));
         }
     }
