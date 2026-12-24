@@ -1243,6 +1243,8 @@ XPCJSContext::ActivityCallback(void* arg, bool active)
     self->mWatchdogManager->RecordContextActivity(active);
 }
 
+namespace mozilla { namespace dom { size_t JihadDropBlobPages(); } }   // Jihad: dom/base/File.cpp
+
 // Jihad (T-672, cavekit-eaglercraft.md R6): the embedder's memory guard stops a content script that is running the
 // device out of memory. A page whose one task grew the daemon past half the RAM while free memory fell under 40 MB
 // hung the Adreno 220 for good (EaglercraftX 1.8.8's start, round t666-2026-11-18): the guard ran only between tasks
@@ -1301,6 +1303,54 @@ static mozilla::Atomic<bool> sJihadGcRequested(false);
 static mozilla::Atomic<bool> sJihadGcBusy(false);      // asked for and not ended
 static mozilla::Atomic<bool> sJihadGcIsLast(false);    // the last before a stop: compiled code goes too
 
+// The collection itself, on the main thread: in the running script (InterruptCallback, below) or between two tasks
+static void
+JihadCollect(JSContext* cx, const char* where)
+{
+    const JihadHeld before(cx);
+    const int64_t t0 = JihadNowMs();
+    // The running page keeps its compiled code, as an animated one does: the 1.8.8 client's load had it thrown away and
+    // made again 73 times (docs/rounds/eagler-2026-12-21, n12).
+    JSObject* const global = JS::CurrentGlobalOrNull(cx);
+    if (global && !sJihadGcIsLast) js::NotifyAnimationActivity(global);
+    JS::PrepareForFullGC(cx);
+    JS::GCForReason(cx, GC_NORMAL, JS::gcreason::MEM_PRESSURE);
+    // The blocks a collection frees leave free pages in malloc's hands; the guard reads what the process holds
+    const JihadHeld after(cx);
+#ifdef MOZ_MEMORY
+    jemalloc_free_dirty_pages();
+#endif
+    // before the guard may look again: the workers' own collections are asked for, and count as this one's
+    mozilla::dom::workers::JihadCollectWorkers();
+    sJihadGcBusy = false;
+    const long blobs = long(mozilla::dom::JihadDropBlobPages() / 1024);
+    const JihadHeld purged(cx);
+    fprintf(stderr, "[jihad-bs] memory guard: a full collection %s took %lld ms: resident %ld to %ld kB, "
+            "%ld once malloc's free pages went back; malloc %ld to %ld kB (free pages %ld to %ld), JS heap %ld to %ld kB, "
+            "blobs in files %ld kB\n",
+            where, (long long)(JihadNowMs() - t0), before.resident, after.resident, purged.resident, before.mallocUsed,
+            after.mallocUsed, before.mallocKept, purged.mallocKept, before.gcHeap, after.gcHeap, blobs);
+}
+
+// A page whose garbage is a worker's may run no script of its own, and then no interrupt comes. A second is left for one:
+// in the running script the page's compiled code is kept.
+class JihadCollectLater final : public mozilla::Runnable
+{
+    bool mWaited;
+public:
+    JihadCollectLater() : mWaited(false) {}
+    NS_IMETHOD Run() override {
+        if (!sJihadGcRequested) return NS_OK;
+        if (!mWaited) {
+            mWaited = true;
+            return NS_DelayedDispatchToCurrentThread(do_AddRef(this), 1000);
+        }
+        JSContext* cx = sJihadMainCx;
+        if (cx && sJihadGcRequested.compareExchange(true, false)) JihadCollect(cx, "between two tasks");
+        return NS_OK;
+    }
+};
+
 extern "C" MOZ_EXPORT void
 jihad_js_request_gc(int last)
 {
@@ -1308,15 +1358,17 @@ jihad_js_request_gc(int last)
     sJihadGcBusy = true;
     sJihadGcRequested = true;
     JSContext* cx = sJihadMainCx;
-    if (cx)
+    if (cx) {
         JS_RequestInterruptCallback(cx);
+        NS_DispatchToMainThread(new JihadCollectLater());
+    }
 }
 
 // A collection asked for has not ended yet: what the process holds says nothing of what it would free
 extern "C" MOZ_EXPORT int
 jihad_js_gc_busy()
 {
-    return sJihadGcBusy;
+    return sJihadGcBusy || mozilla::dom::workers::JihadWorkerGcsWaiting();
 }
 
 // static
@@ -1327,26 +1379,7 @@ XPCJSContext::InterruptCallback(JSContext* cx)
 
     // Jihad: a full collection the embedder's memory guard asked for (jihad_js_request_gc, above)
     if (sJihadGcRequested.compareExchange(true, false)) {
-        const JihadHeld before(cx);
-        const int64_t t0 = JihadNowMs();
-        // The running page keeps its compiled code, as an animated one does: the 1.8.8 client's load had it thrown away and
-        // made again 73 times (docs/rounds/eagler-2026-12-21, n12).
-        JSObject* const global = JS::CurrentGlobalOrNull(cx);
-        if (global && !sJihadGcIsLast) js::NotifyAnimationActivity(global);
-        JS::PrepareForFullGC(cx);
-        JS::GCForReason(cx, GC_NORMAL, JS::gcreason::MEM_PRESSURE);
-        // The blocks a collection frees leave free pages in malloc's hands; the guard reads what the process holds
-        const JihadHeld after(cx);
-#ifdef MOZ_MEMORY
-        jemalloc_free_dirty_pages();
-#endif
-        sJihadGcBusy = false;
-        mozilla::dom::workers::JihadCollectWorkers();
-        const JihadHeld purged(cx);
-        fprintf(stderr, "[jihad-bs] memory guard: a full collection in the running script took %lld ms: resident %ld to %ld kB, "
-                "%ld once malloc's free pages went back; malloc %ld to %ld kB (free pages %ld to %ld), JS heap %ld to %ld kB\n",
-                (long long)(JihadNowMs() - t0), before.resident, after.resident, purged.resident, before.mallocUsed,
-                after.mallocUsed, before.mallocKept, purged.mallocKept, before.gcHeap, after.gcHeap);
+        JihadCollect(cx, "in the running script");
     }
 
     // Only a script that has run for 2 s or more in this task: the guard is after a long task, and a script that has

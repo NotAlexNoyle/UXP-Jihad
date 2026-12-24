@@ -555,10 +555,11 @@ public:
     NS_ASSERTION(mDataOwner && mDataOwner->mData, "must have data");
   }
 
+  // Jihad: aMaySpill, see JihadSpill below
   BlobImplMemory(void* aMemoryBuffer, uint64_t aLength,
-                 const nsAString& aContentType)
+                 const nsAString& aContentType, bool aMaySpill = true)
     : BlobImplBase(aContentType, aLength)
-    , mDataOwner(new DataOwner(aMemoryBuffer, aLength))
+    , mDataOwner(new DataOwner(aMemoryBuffer, aLength, aMaySpill))
   {
     NS_ASSERTION(mDataOwner && mDataOwner->mData, "must have data");
   }
@@ -579,12 +580,12 @@ public:
   {
   public:
     NS_INLINE_DECL_THREADSAFE_REFCOUNTING(DataOwner)
-    DataOwner(void* aMemoryBuffer, uint64_t aLength)
+    DataOwner(void* aMemoryBuffer, uint64_t aLength, bool aMaySpill = true)
       : mData(aMemoryBuffer)
       , mLength(aLength)
       , mSpilled(false)
     {
-      if (aLength >= JIHAD_SPILL_MIN) {
+      if (aMaySpill && aLength >= JIHAD_SPILL_MIN) {
         JihadSpill();
       }
 
@@ -619,7 +620,8 @@ public:
     // folder JIHAD_SPILL_DIR names and mapped from there, so that the kernel
     // can take its pages back; a page that keeps a blob: URL to its worker's
     // 22 MB program keeps no memory for it. As before when there is no such
-    // folder, no room in it, or any step fails.
+    // folder, no room in it, or any step fails; and never for a blob whose
+    // maker says it stays in memory (a private window's response).
     static const uint64_t JIHAD_SPILL_MIN = 4 * 1024 * 1024;
     void JihadSpill();
     void JihadUnmap();

@@ -2605,8 +2605,14 @@ void
 mozilla::dom::workers::JihadCollectWorkers()
 {
   AssertIsOnMainThread();
+  // One that never answers (a worker ended before it began keeps its share of
+  // the count) does not hold the others back for good.
+  static TimeStamp sAsked;
+  const TimeStamp now = TimeStamp::Now();
   RuntimeService* runtime = RuntimeService::GetService();
-  if (runtime && !JihadWorkerGcsWaiting()) {
+  if (runtime && (!JihadWorkerGcsWaiting() || sAsked.IsNull() ||
+                  (now - sAsked).ToSeconds() > 30)) {
+    sAsked = now;
     runtime->GarbageCollectAllWorkers(/* shrinking = */ false);
   }
 }

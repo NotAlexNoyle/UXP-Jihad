@@ -418,7 +418,8 @@ MutableBlobStorage::GetBlobWhenReady(nsISupports* aParent,
 
   if (mData) {
     blobImpl = new BlobImplMemory(mData, mDataLen,
-                                  NS_ConvertUTF8toUTF16(aContentType));
+                                  NS_ConvertUTF8toUTF16(aContentType),
+                                  previousState != eKeepInMemory);   // Jihad
 
     mData = nullptr; // The BlobImplMemory takes ownership of the buffer
     mDataLen = 0;

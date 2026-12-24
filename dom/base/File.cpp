@@ -1130,6 +1130,11 @@ MOZ_DEFINE_MALLOC_SIZE_OF(MemoryFileDataOwnerMallocSizeOf)
 // flash, and a page can make blobs without end.
 static const uint64_t kJihadSpillMax = 64 * 1024 * 1024;
 static mozilla::Atomic<uint64_t> sJihadSpilled(0);
+// And what is written in a minute, whatever becomes of it: 128 MB.
+static const uint64_t kJihadSpillMinute = 128 * 1024 * 1024;
+static mozilla::Atomic<uint64_t> sJihadWritten(0);
+static mozilla::Atomic<int64_t> sJihadMinute(0);
+static mozilla::Atomic<bool> sJihadNoMap(false);
 
 void
 BlobImplMemory::DataOwner::JihadSpill()
@@ -1142,11 +1147,21 @@ BlobImplMemory::DataOwner::JihadSpill()
 
   mozilla::TimeStamp begun = mozilla::TimeStamp::Now();
   const char* why = nullptr;
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  const int64_t minute = ts.tv_sec / 60 + 1;
+  if (sJihadMinute.exchange(minute) != minute) {
+    sJihadWritten = 0;
+  }
   int fd = -1;
   void* map = MAP_FAILED;
   struct statvfs vfs;
   if ((sJihadSpilled += mLength) > kJihadSpillMax) {
     why = "the files hold enough";
+  } else if (sJihadNoMap) {
+    why = "files cannot be mapped there";
+  } else if (sJihadWritten + mLength > kJihadSpillMinute) {
+    why = "enough written for this minute";
   } else if (statvfs(dir, &vfs) != 0 ||
              uint64_t(vfs.f_bavail) * vfs.f_frsize < 4 * mLength) {
     why = "little room in the folder";
@@ -1176,10 +1191,15 @@ BlobImplMemory::DataOwner::JihadSpill()
         break;
       }
       done += n;
+      sJihadWritten += n;
       posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
     }
     if (done == mLength) {
       map = mmap(nullptr, size_t(mLength), PROT_READ, MAP_SHARED, fd, 0);
+      // no more is written for nothing, unless it was the addresses that ran out
+      if (map == MAP_FAILED && errno != ENOMEM) {
+        sJihadNoMap = true;
+      }
     }
     close(fd);
     if (map == MAP_FAILED) {
@@ -1208,6 +1228,28 @@ BlobImplMemory::DataOwner::JihadUnmap()
   munmap(mData, size_t(mLength));
   sJihadSpilled -= mLength;
 #endif
+}
+
+// Jihad: the pages of those files that a read has brought in, out of this
+// process again (the next read brings them back): what they are is then the
+// kernel's to drop. The memory guard's collection asks (XPCJSContext.cpp).
+// Returns what the files hold.
+size_t
+JihadDropBlobPages()
+{
+  size_t all = 0;
+#ifdef XP_LINUX
+  StaticMutexAutoLock lock(BlobImplMemory::DataOwner::sDataOwnerMutex);
+  if (BlobImplMemory::DataOwner::sDataOwners) {
+    for (BlobImplMemory::DataOwner* o = BlobImplMemory::DataOwner::sDataOwners->getFirst(); o; o = o->getNext()) {
+      if (o->mSpilled) {
+        madvise(o->mData, size_t(o->mLength), MADV_DONTNEED);
+        all += size_t(o->mLength);
+      }
+    }
+  }
+#endif
+  return all;
 }
 
 class BlobImplMemoryDataOwnerMemoryReporter final
