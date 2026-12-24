@@ -3456,6 +3456,26 @@ GCRuntime::purgeRuntime(AutoLockForExclusiveAccess& lock)
     rt->promiseTasksToDestroy.lock()->clear();
 }
 
+// Jihad (T-670): how recent a compartment's last frame, or the runtime's last collection, must be for its compiled code to
+// outlive this one. Upstream keeps it for a second after a frame, and a game that draws one a second on a TouchPad began
+// again in the interpreter at every other collection. JIHAD_JS_KEEP_CODE_MS sets both; without it, 10 s on ARM, and elsewhere
+// upstream's second after a frame alone.
+static int64_t
+JihadKeepCodeUsec(JS::gcreason::Reason reason, bool aAfterCollection)
+{
+    if (reason == JS::gcreason::MEM_PRESSURE)   // memory is wanted: upstream's rule
+        return aAfterCollection ? 0 : PRMJ_USEC_PER_SEC;
+    static const char* env = getenv("JIHAD_JS_KEEP_CODE_MS");
+    static const int64_t set = env && *env ? int64_t(strtol(env, nullptr, 10)) * PRMJ_USEC_PER_MSEC : -1;
+    if (set >= 0)
+        return set;
+#ifdef JS_CODEGEN_ARM
+    return 10 * PRMJ_USEC_PER_SEC;
+#else
+    return aAfterCollection ? 0 : PRMJ_USEC_PER_SEC;
+#endif
+}
+
 bool
 GCRuntime::shouldPreserveJITCode(JSCompartment* comp, int64_t currentTime,
                                  JS::gcreason::Reason reason, bool canAllocateMoreCode)
@@ -3471,7 +3491,8 @@ GCRuntime::shouldPreserveJITCode(JSCompartment* comp, int64_t currentTime,
         return true;
     // Jihad (T-666): not once half of the code's own space is taken. Kept without end it fills, and the page is then
     // out of memory at the next stub or function.
-    if (comp->lastAnimationTime + PRMJ_USEC_PER_SEC >= currentTime &&
+    if ((comp->lastAnimationTime + JihadKeepCodeUsec(reason, false) >= currentTime ||
+         lastGCTime + JihadKeepCodeUsec(reason, true) > currentTime) &&
         jit::ExecutableMemoryInUse() < jit::ExecutableMemoryLimit() / 2)
     {
         return true;
