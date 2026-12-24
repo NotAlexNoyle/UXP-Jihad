@@ -1118,6 +1118,7 @@ ArrayBufferObject::createForWasm(JSContext* cx, uint32_t initialSize, Maybe<uint
 
     auto contents = BufferContents::create<WASM>(wasmBuf->dataPointer());
     buffer->initialize(initialSize, contents, OwnsData);
+    cx->runtime()->gc.noteMappedForGC(wasmBuf->mappedSize());
     cx->zone()->updateMallocCounter(wasmBuf->mappedSize());
     return buffer;
 }
@@ -1163,6 +1164,7 @@ ArrayBufferObject::prepareForAsmJS(JSContext* cx, Handle<ArrayBufferObject*> buf
         buffer->changeContents(cx, BufferContents::create<WASM>(data), OwnsData);
         buffer->setIsPreparedForAsmJS();
         MOZ_ASSERT(data == buffer->dataPointer());
+        cx->runtime()->gc.noteMappedForGC(wasmBuf->mappedSize());
         cx->zone()->updateMallocCounter(wasmBuf->mappedSize());
         return true;
     }
@@ -1429,6 +1431,8 @@ ArrayBufferObject::create(JSContext* cx, uint32_t nbytes, BufferContents content
                 nAllocated = JS_ROUNDUP(nbytes, js::gc::SystemPageSize());
             else if (contents.kind() == WASM)
                 nAllocated = contents.wasmBuffer()->allocatedBytes();
+            if (contents.kind() == MAPPED || contents.kind() == WASM)
+                cx->runtime()->gc.noteMappedForGC(nAllocated);
             cx->zone()->updateMallocCounter(nAllocated);
         }
     } else {

@@ -907,7 +907,8 @@ GCRuntime::GCRuntime(JSRuntime* rt) :
     mallocBytesUntilGC(0),
     mallocGCTriggered(false),
     mallocHeapAfterGC(0),
-    mallocGCsLeftOut(0),
+    mappedSinceGC(0),
+    mallocGCEndedTime(0),
     alwaysPreserveCode(false),
     inUnsafeRegion(0),
 #ifdef DEBUG
@@ -1492,6 +1493,7 @@ GCRuntime::mallocGCWorthwhile(size_t aLimit)
     if (!CurrentThreadCanAccessRuntime(rt) || rt->isHeapBusy())
         return true;
 
+    const int64_t asked = PRMJ_Now();
     size_t before = mallocHeapAfterGC;
     size_t now = before ? MallocHeapBytes() : 0;
     if (!now)
@@ -1499,14 +1501,17 @@ GCRuntime::mallocGCWorthwhile(size_t aLimit)
     if (now < before)
         mallocHeapAfterGC = before = now;
 
-    bool worthwhile = now - before >= aLimit / 4 || mallocGCsLeftOut >= 4;
-    mallocGCsLeftOut = worthwhile ? 0 : mallocGCsLeftOut + 1;
+    const size_t mapped = mappedSinceGC;
+    const int64_t since = asked - mallocGCEndedTime;
+    const bool worthwhile = now - before >= aLimit / 2 || mapped >= aLimit / 2 ||
+                            since >= 60 * int64_t(PRMJ_USEC_PER_SEC);
 
     static const bool trace = !!getenv("JIHAD_GC_TRACE");
     if (trace) {
-        fprintf(stderr, "[jihad-gc] %zu MB malloc'd since the last collection, malloc's heap %zu MB then "
-                "and %zu MB now: %s\n", aLimit >> 20, before >> 20, now >> 20,
-                worthwhile ? "a collection" : "none");
+        fprintf(stderr, "[jihad-gc] %zu MB counted, %d s after the last collection, malloc's heap %zu MB then "
+                "and %zu MB now, %zu MB mapped, read in %d us: %s\n", aLimit >> 20,
+                int(since / PRMJ_USEC_PER_SEC), before >> 20, now >> 20, mapped >> 20,
+                int(PRMJ_Now() - asked), worthwhile ? "a collection" : "none");
     }
     return worthwhile;
 }
@@ -5929,8 +5934,11 @@ GCRuntime::gcCycle(bool nonincrementalByAPI, SliceBudget& budget, JS::gcreason::
 
     resetMallocBytes();
 
-    if (!isIncrementalGCInProgress())
+    if (!isIncrementalGCInProgress()) {
         noteMallocHeapAfterGC();
+        mappedSinceGC = 0;
+        mallocGCEndedTime = PRMJ_Now();
+    }
 
     TraceMajorGCEnd();
 

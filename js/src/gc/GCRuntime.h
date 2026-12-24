@@ -768,11 +768,14 @@ class GCRuntime
      * worth its time (three seconds, on a TouchPad, for a heap of 150 MB). The
      * counters only count what was allocated since the last one, also what was
      * freed again without a collection. What a collection could free is no
-     * more than what malloc's heap has grown by since the last one ended: under
-     * a quarter of aLimit there is nothing to run for. Four times in a row at
-     * most, for what is counted and not malloc'd (mapped, or in the GPU).
+     * more than what malloc's heap has grown by since the last one ended, and
+     * what was mapped for buffers meanwhile (noteMappedForGC): under half of
+     * aLimit there is nothing to run for. For a minute at most: another zone's
+     * collection starts the count again for all, and the growth of one part
+     * hides behind what another freed.
      */
     bool mallocGCWorthwhile(size_t aLimit);
+    void noteMappedForGC(size_t aBytes) { mappedSinceGC += aBytes; }
     void noteMallocHeapAfterGC();
 
     void setGCCallback(JSGCCallback callback, void* data);
@@ -1294,7 +1297,8 @@ class GCRuntime
 
     /* Jihad: see mallocGCWorthwhile. Bytes; 0: not known. */
     mozilla::Atomic<size_t, mozilla::ReleaseAcquire> mallocHeapAfterGC;
-    unsigned mallocGCsLeftOut;
+    mozilla::Atomic<size_t, mozilla::ReleaseAcquire> mappedSinceGC;
+    int64_t mallocGCEndedTime;
 
     /*
      * The trace operations to trace embedding-specific GC roots. One is for
