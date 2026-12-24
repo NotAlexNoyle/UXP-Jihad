@@ -15,6 +15,7 @@
 #include "blink/HRTFPanner.h"
 #include "blink/HRTFDatabaseLoader.h"
 #include "nsAutoPtr.h"
+#include "mozilla/Preferences.h"
 
 using WebCore::HRTFDatabaseLoader;
 using WebCore::HRTFPanner;
@@ -364,13 +365,21 @@ PannerNode::Create(AudioContext& aAudioContext,
 void PannerNode::SetPanningModel(PanningModelType aPanningModel)
 {
   mPanningModel = aPanningModel;
-  if (mPanningModel == PanningModelType::HRTF) {
+  // Jihad: the database of head responses is 10 MB for as long as a panner that
+  // asks for it lives, and each such panner is two convolutions. Where the pref
+  // says so, the engine pans by equal power; the page still reads what it set.
+  PanningModelType engineModel = mPanningModel;
+  if (engineModel == PanningModelType::HRTF &&
+      !Preferences::GetBool("jihad.webaudio.hrtf", true)) {
+    engineModel = PanningModelType::Equalpower;
+  }
+  if (engineModel == PanningModelType::HRTF) {
     // We can set the engine's `mHRTFPanner` member here from the main thread,
     // because the engine will not touch it from the MediaStreamGraph
     // thread until the PANNING_MODEL message sent below is received.
     static_cast<PannerNodeEngine*>(mStream->Engine())->CreateHRTFPanner();
   }
-  SendInt32ParameterToStream(PANNING_MODEL, int32_t(mPanningModel));
+  SendInt32ParameterToStream(PANNING_MODEL, int32_t(engineModel));
 }
 
 size_t
