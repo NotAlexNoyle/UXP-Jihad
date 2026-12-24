@@ -86,6 +86,9 @@ public:
     mTestOpenFail = aOpenFail;
     mTestOpenHangMs = aOpenHangMs;
   }
+  // How long the core is kept ready after a Close in good order (KeepReady).
+  // Given once: a worker left behind may close after the prefs are gone.
+  void SetKeepReadyMs(uint32_t aMs) { mKeepReadyMs = aMs; }
   // The component's error event (OMX_ErrorHardware) as the component would
   // send it: through the callback and its table. Does nothing when not open.
   void TestRaiseError();
@@ -184,6 +187,8 @@ private:
   // 0: Loaded. 1: Idle asked for. 2: Executing.
   int mPhase = 0;
   bool mBroken = false;
+  uint32_t mKeepReadyMs = 0;
+  uint32_t mReadyGeneration = 0;
   bool mTestOpenFail = false;
   uint32_t mTestOpenHangMs = 0;
   uint32_t mInBufferSize = 0;

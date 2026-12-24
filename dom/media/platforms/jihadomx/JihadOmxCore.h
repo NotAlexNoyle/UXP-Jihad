@@ -44,13 +44,16 @@ struct Core
 // or OMX_Init failed. A failure is tried again at the next call. Any thread.
 const Core* LoadCore();
 
-// The video core kept powered up for aMs after the last component is freed
-// (T-696). Each open from cold costs 180 to 450 ms in OMX_GetHandle, the
-// kernel's start of the core; while anyone holds its device node open it
-// costs 2 ms (docs/rounds/t695-2026-12-19/k5.txt). Called before
-// OMX_FreeHandle. DropReady lets go at once: a core that failed is started
-// from cold.
-void KeepReady(uint32_t aMs);
+// The video core kept ready for aMs after the last component is freed (T-696),
+// by its device node held open. Each open from cold costs 180 to 450 ms in
+// OMX_GetHandle; while anyone holds the node it costs 2 ms
+// (docs/rounds/t695-2026-12-19/k5.txt). Called before OMX_FreeHandle, on the
+// decoder's worker. Nothing is kept when DropReady was called since the
+// component's open (aGeneration: ReadyGeneration as that open began).
+// DropReady, from any thread, waits for nothing: after a failure (DeclineFor)
+// and when the display goes off.
+uint32_t ReadyGeneration();
+void KeepReady(uint32_t aMs, uint32_t aGeneration);
 void DropReady();
 
 // The single holder. TakeToken returns false when a decoder of this process

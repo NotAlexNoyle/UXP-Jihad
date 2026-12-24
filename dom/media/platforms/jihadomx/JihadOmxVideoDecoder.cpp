@@ -94,6 +94,8 @@ struct Settings
   // media.jihad-omx.split-headers: the parameter sets that lead the first
   // sample go in a buffer of their own.
   bool mSplitHeaders = true;
+  // media.jihad-omx.keep-ready-ms: see Session::SetKeepReadyMs.
+  uint32_t mKeepReadyMs = 0;
 };
 
 // What is kept of a sample while its picture is in the decoder.
@@ -354,6 +356,7 @@ Worker::Worker(const VideoInfo& aInfo, MediaDataDecoderCallback* aCallback,
 {
   pthread_mutex_init(&mCallbackLock, nullptr);
   mFallbackWhy[0] = 0;
+  mSession.SetKeepReadyMs(mSettings.mKeepReadyMs);
   TiledNv12Layout(mWidth, mHeight, &mLayout);
 }
 
@@ -1713,6 +1716,7 @@ JihadOmxVideoDecoder::Create(const CreateDecoderParams& aParams)
   settings.mSwapChroma = MediaPrefs::PDMJihadOmxSwapChroma();
   settings.mFlushMode = MediaPrefs::PDMJihadOmxFlushMode();
   settings.mSplitHeaders = MediaPrefs::PDMJihadOmxSplitHeaders();
+  settings.mKeepReadyMs = MediaPrefs::PDMJihadOmxKeepReadyMs();
 
   // The colour space and range FFmpeg's decoder would set for this stream
   // (FFmpegVideoDecoder::CreateImage), read from the stream's headers.

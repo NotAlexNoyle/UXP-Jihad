@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "mozilla/Atomics.h"
+#include "mozilla/Types.h"
 
 namespace mozilla {
 namespace jihadomx {
@@ -38,12 +39,20 @@ static const uint32_t kMaxFailedContainers = 32;
 static const void* sFailedContainers[kMaxFailedContainers];
 static uint32_t sFailedContainerCount = 0;
 
-// The node kept open (KeepReady), under sKeepLock.
+// The node kept open (KeepReady), under sKeepLock. Only KeepThread closes
+// it, with the lock let go: no caller waits on the driver's release.
 static const char kDevicePath[] = "/dev/msm_vidc_dec";
 static pthread_mutex_t sKeepLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t sKeepCond = PTHREAD_COND_INITIALIZER;
 static int sKeepFd = -1;
-static int64_t sKeepUntilMs = 0;
+static bool sKeepDrop = false;
 static bool sKeepThread = false;
+// Counts what lets go of the node; see ReadyGeneration.
+static uint32_t sKeepGeneration = 0;
+// The end of its time by the clock that stands still while the device sleeps
+// and by the one that does not (seconds).
+static int64_t sKeepUntilMs = 0;
+static time_t sKeepUntilWall = 0;
 
 int64_t
 NowMs()
@@ -114,70 +123,105 @@ LoadCore()
   return core;
 }
 
-// Closes the node once its time is over, then ends.
 static void*
 KeepThread(void*)
 {
+  pthread_mutex_lock(&sKeepLock);
   for (;;) {
-    pthread_mutex_lock(&sKeepLock);
-    const int64_t left = sKeepUntilMs - NowMs();
-    if (sKeepFd < 0 || left <= 0) {
-      if (sKeepFd >= 0) {
-        close(sKeepFd);
-        sKeepFd = -1;
-        Log("ready: the video core let go");
-      }
-      sKeepThread = false;
-      pthread_mutex_unlock(&sKeepLock);
-      return nullptr;
+    if (sKeepFd < 0) {
+      sKeepDrop = false;
+      pthread_cond_wait(&sKeepCond, &sKeepLock);
+      continue;
     }
-    pthread_mutex_unlock(&sKeepLock);
-    usleep(left < 1000 ? useconds_t(left) * 1000 : 1000000);
+    const int64_t left = sKeepUntilMs - NowMs();
+    const time_t wall = time(nullptr);
+    if (sKeepDrop || left <= 0 || wall >= sKeepUntilWall) {
+      const int fd = sKeepFd;
+      const bool dropped = sKeepDrop;
+      sKeepFd = -1;
+      sKeepDrop = false;
+      pthread_mutex_unlock(&sKeepLock);
+      const int64_t t0 = NowMs();
+      close(fd);
+      Log("ready: the device node let go%s, %lld ms",
+          dropped ? " at once" : ", its time is over",
+          (long long)(NowMs() - t0));
+      pthread_mutex_lock(&sKeepLock);
+      continue;
+    }
+    // A minute at most, should the wall clock be set back meanwhile.
+    struct timespec until;
+    until.tv_sec = sKeepUntilWall < wall + 60 ? sKeepUntilWall : wall + 60;
+    until.tv_nsec = 0;
+    pthread_cond_timedwait(&sKeepCond, &sKeepLock, &until);
   }
+  return nullptr;
+}
+
+uint32_t
+ReadyGeneration()
+{
+  pthread_mutex_lock(&sKeepLock);
+  const uint32_t generation = sKeepGeneration;
+  pthread_mutex_unlock(&sKeepLock);
+  return generation;
 }
 
 void
-KeepReady(uint32_t aMs)
+KeepReady(uint32_t aMs, uint32_t aGeneration)
 {
   if (!aMs) {
-    DropReady();
     return;
   }
   pthread_mutex_lock(&sKeepLock);
-  sKeepUntilMs = NowMs() + aMs;
-  if (sKeepFd < 0) {
-    sKeepFd = open(kDevicePath, O_RDWR | O_CLOEXEC);
-    if (sKeepFd < 0) {
+  const bool have = sKeepFd >= 0 && !sKeepDrop;
+  pthread_mutex_unlock(&sKeepLock);
+  int fd = -1;
+  if (!have) {
+    fd = open(kDevicePath, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
       Log("ready: %s not opened: errno %d", kDevicePath, errno);
+      return;
     }
   }
-  if (sKeepFd >= 0 && !sKeepThread) {
+  int threadError = 0;
+  pthread_mutex_lock(&sKeepLock);
+  if (!sKeepThread) {
     pthread_t thread;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 64 * 1024);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    const int r = pthread_create(&thread, &attr, KeepThread, nullptr);
+    threadError = pthread_create(&thread, &attr, KeepThread, nullptr);
     pthread_attr_destroy(&attr);
-    if (r == 0) {
-      sKeepThread = true;
-    } else {
-      close(sKeepFd);
-      sKeepFd = -1;
+    sKeepThread = threadError == 0;
+  }
+  if (sKeepThread && aGeneration == sKeepGeneration) {
+    if (sKeepFd < 0) {
+      sKeepFd = fd;
+      fd = -1;
     }
+    sKeepUntilMs = NowMs() + aMs;
+    sKeepUntilWall = time(nullptr) + time_t(aMs / 1000) + 1;
+    pthread_cond_signal(&sKeepCond);
   }
   pthread_mutex_unlock(&sKeepLock);
+  if (fd >= 0) {
+    close(fd);
+  }
+  if (threadError) {
+    Log("ready: no thread for it (error %d): the node is not kept",
+        threadError);
+  }
 }
 
 void
 DropReady()
 {
   pthread_mutex_lock(&sKeepLock);
-  if (sKeepFd >= 0) {
-    close(sKeepFd);
-    sKeepFd = -1;
-    Log("ready: the video core let go at once");
-  }
+  sKeepGeneration++;
+  sKeepDrop = sKeepFd >= 0;
+  pthread_cond_signal(&sKeepCond);
   pthread_mutex_unlock(&sKeepLock);
 }
 
@@ -210,6 +254,9 @@ DeclineFor(int64_t aMs, const char* aWhy)
   }
   pthread_mutex_unlock(&sDeclineLock);
   Log("no hardware decoding for the next %lld ms: %s", (long long)aMs, aWhy);
+  // Every failure comes through here: the next open is a cold one, which may
+  // cure the core, and a worker that comes back later does not keep it.
+  DropReady();
 }
 
 bool
@@ -229,7 +276,6 @@ DeclineAfterOpenFailure()
   pthread_mutex_unlock(&sDeclineLock);
   const int64_t ms = failures <= 1 ? 2000 : failures == 2 ? 10000 : 60000;
   Log("the hardware could not be opened, %u time(s) in a row", failures);
-  DropReady();
   DeclineFor(ms, "the hardware could not be opened");
 }
 
@@ -288,3 +334,11 @@ IsFailedContainer(const void* aContainer)
 
 } // namespace jihadomx
 } // namespace mozilla
+
+// The embedder's word that the display went off: the device may sleep now, and
+// no client of the video core is left open in it.
+extern "C" MOZ_EXPORT void
+jihad_omx_let_go()
+{
+  mozilla::jihadomx::DropReady();
+}

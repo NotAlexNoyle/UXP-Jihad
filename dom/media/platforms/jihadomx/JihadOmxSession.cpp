@@ -9,8 +9,6 @@
 #include <string.h>
 #include <time.h>
 
-#include "MediaPrefs.h"
-
 namespace mozilla {
 namespace jihadomx {
 
@@ -408,6 +406,7 @@ Session::Open(uint32_t aWidth, uint32_t aHeight, int aBudgetMs)
   }
   const int64_t t0 = NowMs();
   const int64_t deadline = t0 + aBudgetMs;
+  mReadyGeneration = ReadyGeneration();
   mCore = LoadCore();
   if (!mCore) {
     return false;
@@ -688,10 +687,10 @@ Session::Close()
     }
   }
   const int64_t walkMs = NowMs() - t0;
-  if (walked && ran) {
-    KeepReady(MediaPrefs::PDMJihadOmxKeepReadyMs());
-  } else {
+  if (!walked) {
     DropReady();
+  } else if (ran) {
+    KeepReady(mKeepReadyMs, mReadyGeneration);
   }
   {
     Busy busy(this, "OMX_FreeHandle");

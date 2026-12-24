@@ -131,7 +131,7 @@ private:
   // the close's 0.6 s stay under the five seconds the decoder may be held, and a pause
   // shorter than that does not pay for a new open.
   DECL_MEDIA_PREF("media.jihad-omx.give-back-ms",             PDMJihadOmxGiveBackMs, AtomicUint32, 4000);
-  // Jihad (T-696): keep-ready-ms: how long the video core stays powered up after a decoder is closed (the next one
+  // Jihad (T-696): keep-ready-ms: how long the video core is kept ready after a decoder is closed (the next one
   // opens some 250 ms sooner); 0 lets it go with the decoder.
   DECL_MEDIA_PREF("media.jihad-omx.keep-ready-ms",            PDMJihadOmxKeepReadyMs, AtomicUint32, 300000);
   // Test only, all off by default, read each time they are used so that a script can set
