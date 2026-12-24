@@ -235,6 +235,12 @@
 #include "vm/TraceLogging.h"
 #include "vm/WrapperObject.h"
 
+#ifdef MOZ_MEMORY
+#include "mozmemory.h"
+#elif defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 #include "jsobjinlines.h"
 #include "jsscriptinlines.h"
 
@@ -900,6 +906,8 @@ GCRuntime::GCRuntime(JSRuntime* rt) :
     fullCompartmentChecks(false),
     mallocBytesUntilGC(0),
     mallocGCTriggered(false),
+    mallocHeapAfterGC(0),
+    mallocGCsLeftOut(0),
     alwaysPreserveCode(false),
     inUnsafeRegion(0),
 #ifdef DEBUG
@@ -1452,8 +1460,61 @@ GCRuntime::updateMallocCounter(JS::Zone* zone, size_t nbytes)
 void
 GCRuntime::onTooMuchMalloc()
 {
-    if (!mallocGCTriggered)
+    if (!mallocGCTriggered) {
+        if (!mallocGCWorthwhile(maxMallocBytes)) {
+            resetMallocBytes();
+            return;
+        }
         mallocGCTriggered = triggerGC(JS::gcreason::TOO_MUCH_MALLOC);
+    }
+}
+
+// Bytes in malloc's blocks in use, or 0 where the allocator does not say.
+static size_t
+MallocHeapBytes()
+{
+#ifdef MOZ_MEMORY
+    jemalloc_stats_t stats;
+    jemalloc_stats(&stats);
+    return stats.allocated;
+#elif defined(__GLIBC__)
+    struct mallinfo info = mallinfo();   // wrong past 4 GB; a build with glibc's malloc is a test's
+    return size_t(unsigned(info.uordblks)) + unsigned(info.hblkhd);
+#else
+    return 0;
+#endif
+}
+
+bool
+GCRuntime::mallocGCWorthwhile(size_t aLimit)
+{
+    // Another thread's trigger does nothing (triggerGC), as before.
+    if (!CurrentThreadCanAccessRuntime(rt) || rt->isHeapBusy())
+        return true;
+
+    size_t before = mallocHeapAfterGC;
+    size_t now = before ? MallocHeapBytes() : 0;
+    if (!now)
+        return true;
+    if (now < before)
+        mallocHeapAfterGC = before = now;
+
+    bool worthwhile = now - before >= aLimit / 4 || mallocGCsLeftOut >= 4;
+    mallocGCsLeftOut = worthwhile ? 0 : mallocGCsLeftOut + 1;
+
+    static const bool trace = !!getenv("JIHAD_GC_TRACE");
+    if (trace) {
+        fprintf(stderr, "[jihad-gc] %zu MB malloc'd since the last collection, malloc's heap %zu MB then "
+                "and %zu MB now: %s\n", aLimit >> 20, before >> 20, now >> 20,
+                worthwhile ? "a collection" : "none");
+    }
+    return worthwhile;
+}
+
+void
+GCRuntime::noteMallocHeapAfterGC()
+{
+    mallocHeapAfterGC = MallocHeapBytes();
 }
 
 double
@@ -3233,6 +3294,8 @@ GCHelperState::doSweep(AutoLockGC& lock)
 
             AutoUnlockGC unlock(lock);
             rt->gc.sweepBackgroundThings(zones, freeLifoAlloc);
+            // Jihad: buffers were freed here, after the collection's own end.
+            rt->gc.noteMallocHeapAfterGC();
         }
     } while (!rt->gc.backgroundSweepZones.isEmpty());
 }
@@ -5865,6 +5928,9 @@ GCRuntime::gcCycle(bool nonincrementalByAPI, SliceBudget& budget, JS::gcreason::
         zone->resetGCMallocBytes();
 
     resetMallocBytes();
+
+    if (!isIncrementalGCInProgress())
+        noteMallocHeapAfterGC();
 
     TraceMajorGCEnd();
 

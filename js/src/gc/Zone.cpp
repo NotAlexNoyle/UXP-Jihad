@@ -129,6 +129,10 @@ Zone::onTooMuchMalloc()
 {
     if (!gcMallocGCTriggered) {
         GCRuntime& gc = runtimeFromAnyThread()->gc;
+        if (!gc.mallocGCWorthwhile(gcMaxMallocBytes)) {
+            resetGCMallocBytes();
+            return;
+        }
         gcMallocGCTriggered = gc.triggerZoneGC(this, JS::gcreason::TOO_MUCH_MALLOC);
     }
 }

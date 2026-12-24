@@ -763,6 +763,18 @@ class GCRuntime
     void updateMallocCounter(JS::Zone* zone, size_t nbytes);
     void onTooMuchMalloc();
 
+    /*
+     * Jihad: whether a collection for malloc'd bytes can give back anything
+     * worth its time (three seconds, on a TouchPad, for a heap of 150 MB). The
+     * counters only count what was allocated since the last one, also what was
+     * freed again without a collection. What a collection could free is no
+     * more than what malloc's heap has grown by since the last one ended: under
+     * a quarter of aLimit there is nothing to run for. Four times in a row at
+     * most, for what is counted and not malloc'd (mapped, or in the GPU).
+     */
+    bool mallocGCWorthwhile(size_t aLimit);
+    void noteMallocHeapAfterGC();
+
     void setGCCallback(JSGCCallback callback, void* data);
     void callGCCallback(JSGCStatus status) const;
     void setObjectsTenuredCallback(JSObjectsTenuredCallback callback,
@@ -1279,6 +1291,10 @@ class GCRuntime
      * falling below zero.
      */
     mozilla::Atomic<bool, mozilla::ReleaseAcquire> mallocGCTriggered;
+
+    /* Jihad: see mallocGCWorthwhile. Bytes; 0: not known. */
+    mozilla::Atomic<size_t, mozilla::ReleaseAcquire> mallocHeapAfterGC;
+    unsigned mallocGCsLeftOut;
 
     /*
      * The trace operations to trace embedding-specific GC roots. One is for
