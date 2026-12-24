@@ -2315,7 +2315,8 @@ IonCompile(JSContext* cx, JSScript* script,
                     unsigned(builder->inlinedBytecodeLength()), unsigned(alloc->curSize() / 1024));
         }
         builder->graphSpewer().endFunction();
-        if (recompile) {    // the code it has stays, and a better one is asked for a whole warm-up later
+        // The code it has stays, and a better one is asked for a whole warm-up later. The analysis may have thrown it away.
+        if (recompile && builderScript->hasIonScript()) {
             builderScript->ionScript()->clearRecompiling();
             builderScript->resetWarmUpCounter();
             return AbortReason_NoAbort;

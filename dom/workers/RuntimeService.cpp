@@ -2606,7 +2606,8 @@ static mozilla::Atomic<bool> sJihadCodeToo(false);
 bool
 mozilla::dom::workers::JihadWorkerCodeToo()
 {
-  return sJihadCodeToo;
+  // of the guard's own collection only, not of the workers' later ones
+  return sJihadCodeToo && JihadWorkerGcsWaiting();
 }
 
 void
