@@ -75,9 +75,11 @@ static const uint32_t kMaxTimes = 64;
 // The component reads the frame rate from the times of the samples it is given, and the kernel clocks the video core by
 // it: 48 MHz for 640x360 at 30 a second, 200 at the most. A sample before a seek's target, whose picture nobody sees, is
 // given a time of its own, 5 ms after the one before, far past any stream's: 235 pictures a second are decoded so and not
-// 80 (640x360; 854x480: 164 and 104). The first sample with its true time takes the clock down again.
+// 80 (640x360; 854x480: 164 and 104). The kernel takes the clock up and never down until the component is closed (read
+// from its debugfs, round k3 of docs/rounds/t695-2026-12-19), so a seek with little to decode first leaves it alone.
 static const int64_t kHurriedBase = int64_t(1) << 52;
 static const int64_t kHurriedStep = 5000;
+static const int64_t kHurryFrom = 400000;
 
 // The switches, read once when a decoder is made.
 struct Settings
@@ -1143,7 +1145,8 @@ Worker::Feed()
       SampleTime time;
       time.mTime = mCurrent->mTime;
       time.mFedTime = mCurrent->mTime;
-      if (threshold >= 0 && mCurrent->mTime + mCurrent->mDuration < threshold) {
+      if (threshold >= 0 && mCurrent->mTime + mCurrent->mDuration < threshold &&
+          (mHurriedTime > kHurriedBase || threshold - mCurrent->mTime >= kHurryFrom)) {
         time.mFedTime = mHurriedTime += kHurriedStep;
       }
       time.mDuration = mCurrent->mDuration;
@@ -1363,6 +1366,7 @@ Worker::OpenSession()
   mSession.SetTestHooks(
     testPrefs && uint32_t(MediaPrefs::PDMJihadOmxTestOpenFail()) != 0,
     testPrefs ? uint32_t(MediaPrefs::PDMJihadOmxTestOpenHangMs()) : 0);
+  mHurriedTime = kHurriedBase;   // its clock is the stream's own again
   const bool opened = mSession.Open(mWidth, mHeight, kOpenBudgetMs);
   if (opened) {
     NoteProgress();
