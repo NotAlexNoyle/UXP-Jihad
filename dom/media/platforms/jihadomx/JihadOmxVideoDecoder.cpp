@@ -72,6 +72,12 @@ static const int kNoPictureMs = 2000;
 static const int kFailDeclineMs = 10000;
 // The most samples whose times are remembered while they are in the decoder.
 static const uint32_t kMaxTimes = 64;
+// The component reads the frame rate from the times of the samples it is given, and the kernel clocks the video core by
+// it: 48 MHz for 640x360 at 30 a second, 200 at the most. A sample before a seek's target, whose picture nobody sees, is
+// given a time of its own, 5 ms after the one before, far past any stream's: 235 pictures a second are decoded so and not
+// 80 (640x360; 854x480: 164 and 104). The first sample with its true time takes the clock down again.
+static const int64_t kHurriedBase = int64_t(1) << 52;
+static const int64_t kHurriedStep = 5000;
 
 // The switches, read once when a decoder is made.
 struct Settings
@@ -92,6 +98,7 @@ struct Settings
 struct SampleTime
 {
   int64_t mTime = 0;
+  int64_t mFedTime = 0;   // what the component was told, and gives back with the picture
   int64_t mDuration = 0;
   int64_t mOffset = 0;
   bool mKeyframe = false;
@@ -295,6 +302,8 @@ private:
   int64_t mDrainStartMs = 0;
   int64_t mStallSinceMs = 0;
   nsTArray<SampleTime> mTimes;
+  // The last time given to the component for a sample before a seek's target (kHurriedBase).
+  int64_t mHurriedTime = kHurriedBase;
   int64_t mLastDuration = 0;
   // The latest end (time plus duration) of the samples fed: the time the
   // end-of-stream buffer carries.
@@ -1133,6 +1142,10 @@ Worker::Feed()
       }
       SampleTime time;
       time.mTime = mCurrent->mTime;
+      time.mFedTime = mCurrent->mTime;
+      if (threshold >= 0 && mCurrent->mTime + mCurrent->mDuration < threshold) {
+        time.mFedTime = mHurriedTime += kHurriedStep;
+      }
       time.mDuration = mCurrent->mDuration;
       time.mOffset = mCurrent->mOffset;
       time.mKeyframe = mCurrent->mKeyframe;
@@ -1157,8 +1170,8 @@ Worker::Feed()
       return false;
     }
     const OMX_ERRORTYPE r =
-      mSession.SendInput(data + mCurrentPos, uint32_t(length), mCurrent->mTime,
-                         flags);
+      mSession.SendInput(data + mCurrentPos, uint32_t(length),
+                         mTimes.LastElement().mFedTime, flags);
     if (r != OMX_ErrorNone) {
       Fail("EmptyThisBuffer failed: 0x%x", unsigned(r));
       return false;
@@ -1412,14 +1425,15 @@ Worker::LogPort(const char* aWhen)
 bool
 Worker::DeliverPicture(OMX_BUFFERHEADERTYPE* aBuffer)
 {
-  const int64_t time = int64_t(aBuffer->nTimeStamp);
+  int64_t time = int64_t(aBuffer->nTimeStamp);
 
   // What the sample of this time carried in.
   SampleTime sample;
   bool known = false;
   for (uint32_t i = 0; i < mTimes.Length(); i++) {
-    if (mTimes[i].mTime == time) {
+    if (mTimes[i].mFedTime == time) {
       sample = mTimes[i];
+      time = sample.mTime;
       mTimes.RemoveElementAt(i);
       known = true;
       break;
@@ -1427,6 +1441,13 @@ Worker::DeliverPicture(OMX_BUFFERHEADERTYPE* aBuffer)
   }
   if (known) {
     mLastDuration = sample.mDuration;
+  } else if (time > kHurriedBase) {
+    // One before a seek's target whose sample is forgotten: nobody waits for it.
+    mPicturesOut++;
+    mSamplesSincePicture = 0;
+    mNoPictureSinceMs = 0;
+    NoteProgress();
+    return true;
   } else {
     sample.mTime = time;
     sample.mDuration = mLastDuration;
