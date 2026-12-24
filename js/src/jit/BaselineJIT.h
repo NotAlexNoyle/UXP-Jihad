@@ -235,6 +235,9 @@ struct BaselineScript
     // more info.
     uint8_t maxInliningDepth_;
 
+    // Jihad (T-668): the large compile jobs of this script that were cancelled under way
+    uint8_t jihadCancelledJobs_ = 0;
+
     // An ion compilation that is ready, but isn't linked yet.
     IonBuilder *pendingBuilder_;
 
@@ -482,6 +485,12 @@ struct BaselineScript
         if (len > UINT16_MAX)
             len = UINT16_MAX;
         inlinedBytecodeLength_ = len;
+    }
+
+    uint32_t jihadCountCancelledJob() {
+        if (jihadCancelledJobs_ < UINT8_MAX)
+            jihadCancelledJobs_++;
+        return jihadCancelledJobs_;
     }
 
     bool hasPendingIonBuilder() const {

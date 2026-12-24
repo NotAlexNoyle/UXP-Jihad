@@ -12,9 +12,19 @@
 #include "jit/MIRGenerator.h"
 #include "wasm/WasmTypes.h"
 
+#include "vm/HelperThreads.h"
+
 using namespace js;
 using namespace js::jit;
 using mozilla::Swap;
+
+// Jihad (T-668): whether this build holds more than one part-th of a job's budget
+bool
+MIRGenerator::jihadOverBudget(size_t part) const
+{
+    const size_t max = JihadIonJobMax();
+    return max && !compilingWasm() && alloc_->lifoAlloc()->curSize() > max / part;
+}
 
 MIRGenerator::MIRGenerator(CompileCompartment* compartment, const JitCompileOptions& options,
                            TempAllocator* alloc, MIRGraph* graph, const CompileInfo* info,

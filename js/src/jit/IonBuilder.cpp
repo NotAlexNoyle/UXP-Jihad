@@ -5752,6 +5752,12 @@ IonBuilder::makeInliningDecision(JSObject* targetArg, CallInfo& callInfo)
         return DontInline(targetScript, "Vetoed: exceeding max total bytecode length");
     }
 
+    // Jihad (T-668): nor past half of a job's memory, which the back end about doubles.
+    if (jihadOverBudget(2)) {
+        trackOptimizationOutcome(TrackedOutcome::CantInlineExceededTotalBytecodeLength);
+        return DontInline(targetScript, "Vetoed: half of the memory budget is used");
+    }
+
     // Cap the inlining depth.
 
     uint32_t maxInlineDepth;

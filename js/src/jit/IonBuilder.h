@@ -1225,6 +1225,11 @@ class IonBuilder
     // outermost builder.
     size_t inlinedBytecodeLength_;
 
+  public:
+    size_t inlinedBytecodeLength() const { return inlinedBytecodeLength_; }
+
+  private:
+
     // Cutoff to disable compilation if excessive time is spent reanalyzing
     // loop bodies to compute a fixpoint of the types for loop variables.
     static const size_t MAX_LOOP_RESTARTS = 40;

@@ -402,33 +402,48 @@ bool
 StartOffThreadIonCompile(JSContext* cx, jit::IonBuilder* builder);
 
 /*
- * Schedule deletion of Ion compilation data.
- */
-/*
  * Jihad (T-668): the optimising compiler's jobs and the memory they hold: waiting for a helper, with one, done, and done
  * and waiting for their function's next call. A slow device makes them faster than it compiles, no memory report names
  * them, and every full collection throws them all away.
  */
 struct JihadIonJobs
 {
-    size_t waiting, running, done, toLink;                      // how many
-    size_t waitingBytes, runningBytes, doneBytes, toLinkBytes;
+    size_t waiting, running, done, toLink, toFree;              // how many
+    size_t waitingBytes, runningBytes, doneBytes, toLinkBytes, toFreeBytes;
+    size_t doneHereBytes;                                       // the finished ones of this runtime
 };
 void
 JihadCountIonJobs(JSRuntime* rt, JihadIonJobs* jobs);
 
-/* What the waiting ones, and those to be linked, may each hold: JIHAD_JS_ION_HELD_KB, 0 for no bound. */
+/*
+ * What the waiting ones (every runtime's, with this one's finished) may hold when one more is begun, and what those to
+ * be linked may hold beside the newest: JIHAD_JS_ION_HELD_KB, 0 for no bound.
+ */
 size_t
 JihadIonHeldMax();
 
 /*
  * The longest function, in bytes of bytecode, the optimising compiler takes: JIHAD_JS_ION_MAX_SCRIPT, 0 for no bound.
- * A job holds about 1.3 kB for each byte: a game's function of 81 kB took 101 MB, was thrown away by each full
+ * A job holds about 1.3 kB for each byte, inlined ones too: a game's function of 81 kB took 101 MB, was thrown away by each full
  * collection before a slow device had finished it, and was begun again.
  */
 size_t
 JihadIonMaxScript();
 
+/*
+ * What one job may hold, the graph and the back end's data: JIHAD_JS_ION_JOB_KB, 0 for no bound. A job past it is given
+ * up and its function stays in the baseline compiler's code; half of it ends the inlining.
+ */
+size_t
+JihadIonJobMax();
+
+/* JIHAD_JS_ION_LOG=1: each job of 1 MB or more, and each given up, is written to stderr. */
+bool
+JihadIonLogs();
+
+/*
+ * Schedule deletion of Ion compilation data.
+ */
 bool
 StartOffThreadIonFree(jit::IonBuilder* builder, const AutoLockHelperThreadState& lock);
 

@@ -164,6 +164,12 @@ js::JihadCountIonJobs(JSRuntime* rt, JihadIonJobs* jobs)
     for (auto builder : HelperThreadState().ionFinishedList(lock)) {
         jobs->done++;
         jobs->doneBytes += JihadIonBytes(builder);
+        if (builder->script()->runtimeFromAnyThread() == rt)
+            jobs->doneHereBytes += JihadIonBytes(builder);
+    }
+    for (auto builder : HelperThreadState().ionFreeList(lock)) {
+        jobs->toFree++;
+        jobs->toFreeBytes += JihadIonBytes(builder);
     }
     if (HelperThreadState().threads) {
         for (auto& helper : *HelperThreadState().threads) {
@@ -198,6 +204,24 @@ js::JihadIonMaxScript()
     static const size_t max = JihadEnvCount("JIHAD_JS_ION_MAX_SCRIPT", 30000, 0);
 #else
     static const size_t max = JihadEnvCount("JIHAD_JS_ION_MAX_SCRIPT", 0, 0);
+#endif
+    return max;
+}
+
+bool
+js::JihadIonLogs()
+{
+    static const bool log = JihadEnvCount("JIHAD_JS_ION_LOG", 0, 0) != 0;
+    return log;
+}
+
+size_t
+js::JihadIonJobMax()
+{
+#ifdef JS_CODEGEN_ARM
+    static const size_t max = JihadEnvCount("JIHAD_JS_ION_JOB_KB", 24576, 0) * 1024;
+#else
+    static const size_t max = JihadEnvCount("JIHAD_JS_ION_JOB_KB", 0, 0) * 1024;
 #endif
     return max;
 }
@@ -1614,17 +1638,22 @@ HelperThread::handleIonWorkload(AutoLockHelperThreadState& locked)
         jit::JitContext jctx(jit::CompileRuntime::get(rt),
                              jit::CompileCompartment::get(builder->script()->compartment()),
                              &builder->alloc());
-        // Jihad (T-668): JIHAD_JS_ION_LOG=1 writes what each job of 1 MB or more took
-        static const bool log = JihadEnvCount("JIHAD_JS_ION_LOG", 0, 0) != 0;
+        // Jihad (T-668)
+        const bool log = JihadIonLogs();
         const size_t built = JihadIonBytes(builder);
-        const int64_t begun = PRMJ_Now();
+        const int64_t begun = log ? PRMJ_Now() : 0;
         builder->setBackgroundCodegen(jit::CompileBackEnd(builder));
-        if (log && JihadIonBytes(builder) >= 1024 * 1024) {
-            fprintf(stderr, "[jihad-ion] %s:%u, %u bytes of code, %u locals: %u kB built, %u kB at its end, %d ms%s\n",
-                    builder->script()->filename(), unsigned(builder->script()->lineno()),
-                    unsigned(builder->script()->length()), unsigned(builder->script()->nfixed()), unsigned(built / 1024),
+        const bool over = !builder->backgroundCodegen() && !builder->cancelled() && builder->jihadOverBudget(1);
+        if (over)
+            builder->disable();
+        if (log && (over || JihadIonBytes(builder) >= 1024 * 1024)) {
+            const char* name = builder->script()->filename();
+            fprintf(stderr, "[jihad-ion] %s:%u, %u bytes of code, %u inlined, %u locals: %u kB built, %u kB at its end, %d ms%s\n",
+                    name ? name : "?", unsigned(builder->script()->lineno()),
+                    unsigned(builder->script()->length()), unsigned(builder->inlinedBytecodeLength()),
+                    unsigned(builder->script()->nfixed()), unsigned(built / 1024),
                     unsigned(JihadIonBytes(builder) / 1024), int((PRMJ_Now() - begun) / 1000),
-                    builder->shouldCancel("log") ? ", cancelled" : "");
+                    builder->cancelled() ? ", cancelled" : over ? ", over its budget" : "");
         }
     }
 

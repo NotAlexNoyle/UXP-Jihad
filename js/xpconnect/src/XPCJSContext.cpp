@@ -1308,7 +1308,7 @@ static void
 JihadCollect(JSContext* cx, const char* where)
 {
     const JihadHeld before(cx);
-    char jobs[200];
+    char jobs[240];
     js::JihadSayIonJobs(cx, jobs, sizeof(jobs));
     const int64_t t0 = JihadNowMs();
     // The running page keeps its compiled code, as an animated one does: the 1.8.8 client's load had it thrown away and

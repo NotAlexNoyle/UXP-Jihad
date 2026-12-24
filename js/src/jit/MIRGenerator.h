@@ -102,9 +102,14 @@ class MIRGenerator
     }
 
     // Whether the main thread is trying to cancel this build.
+    // Jihad (T-668): or this build has passed its memory budget (JihadIonJobMax, vm/HelperThreads.h).
     bool shouldCancel(const char* why) {
+        return cancelBuild_ || jihadOverBudget(1);
+    }
+    bool cancelled() const {
         return cancelBuild_;
     }
+    bool jihadOverBudget(size_t part) const;
     void cancel() {
         cancelBuild_ = true;
     }

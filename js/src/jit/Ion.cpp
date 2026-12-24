@@ -495,6 +495,18 @@ jit::FinishOffThreadBuilder(JSRuntime* runtime, IonBuilder* builder,
         builder->script()->baselineScript()->removePendingIonBuilder(builder->script());
     }
 
+    // Jihad (T-668): a large job cancelled under way three times, by a collection as a rule, needs longer than this
+    // device leaves it: not begun again.
+    if (JihadIonJobMax() && builder->cancelled() &&
+        builder->alloc().lifoAlloc()->curSize() > JihadIonJobMax() / 6 &&
+        builder->script()->baselineScript()->jihadCountCancelledJob() >= 3)
+    {
+        builder->disable();
+        if (JihadIonLogs())
+            fprintf(stderr, "[jihad-ion] a job cancelled under way three times, not begun again: line %u, %u bytes of code\n",
+                    unsigned(builder->script()->lineno()), unsigned(builder->script()->length()));
+    }
+
     // If the builder is still in one of the helper thread list, then remove it.
     if (builder->isInList()) {
         MOZ_ASSERT(runtime);
@@ -2010,13 +2022,14 @@ CompileBackEnd(MIRGenerator* mir)
     return GenerateCode(mir, lir);
 }
 
-// Find a finished builder for the compartment.
+// Find a finished builder for the runtime. Jihad (T-668): upstream took the current compartment's alone, and one of
+// another (an iframe's, the browser's own) held its memory until a collection.
 static IonBuilder*
 GetFinishedBuilder(JSContext* cx, GlobalHelperThreadState::IonBuilderVector& finished)
 {
     for (size_t i = 0; i < finished.length(); i++) {
         IonBuilder* testBuilder = finished[i];
-        if (testBuilder->compartment == CompileCompartment::get(cx->compartment())) {
+        if (testBuilder->script()->runtimeFromAnyThread() == cx->runtime()) {
             HelperThreadState().remove(finished, &i);
             return testBuilder;
         }
@@ -2025,7 +2038,7 @@ GetFinishedBuilder(JSContext* cx, GlobalHelperThreadState::IonBuilderVector& fin
     return nullptr;
 }
 
-// Jihad (T-668): see JihadIonJobs, vm/HelperThreads.h
+// Jihad (T-668): see JihadIonJobs, vm/HelperThreads.h. The newest is not counted: linking the older ones frees none of it.
 static bool
 JihadTooMuchToLink(JSRuntime* rt)
 {
@@ -2033,7 +2046,8 @@ JihadTooMuchToLink(JSRuntime* rt)
     if (!max)
         return false;
     size_t bytes = 0;
-    for (IonBuilder* builder = rt->ionLazyLinkList().getFirst(); builder; builder = builder->getNext())
+    IonBuilder* newest = rt->ionLazyLinkList().getFirst();
+    for (IonBuilder* builder = newest ? newest->getNext() : nullptr; builder; builder = builder->getNext())
         bytes += builder->alloc().lifoAlloc()->curSize();
     return bytes > max;
 }
@@ -2046,7 +2060,7 @@ JihadTooMuchWaits(JSContext* cx)
         return false;
     JihadIonJobs jobs;
     JihadCountIonJobs(cx->runtime(), &jobs);
-    return jobs.waitingBytes > max;
+    return jobs.waitingBytes + jobs.doneHereBytes > max;
 }
 
 void
@@ -2061,22 +2075,28 @@ AttachFinishedCompilations(JSContext* cx)
 
         GlobalHelperThreadState::IonBuilderVector& finished = HelperThreadState().ionFinishedList(lock);
 
-        // Incorporate any off thread compilations for the compartment which have
+        // Incorporate any off thread compilations for the runtime which have
         // finished, failed or have been cancelled.
         while (true) {
-            // Find a finished builder for the compartment.
             IonBuilder* builder = GetFinishedBuilder(cx, finished);
             if (!builder)
                 break;
 
             JSScript* script = builder->script();
             MOZ_ASSERT(script->hasBaselineScript());
+
+            // Jihad (T-668): one without code holds its memory for nothing until the function's next call.
+            if (!builder->backgroundCodegen()) {
+                FinishOffThreadBuilder(cx->runtime(), builder, lock);
+                continue;
+            }
+
             script->baselineScript()->setPendingIonBuilder(cx->runtime(), script, builder);
             cx->runtime()->ionLazyLinkListAdd(builder);
 
             // Don't keep more than 100 lazy link builders.
             // Link the oldest ones immediately.
-            // Jihad (T-668): nor more than the bound's memory in them; the newest stays.
+            // Jihad (T-668): nor more than the bound's memory in them, beside the newest.
             while (cx->runtime()->ionLazyLinkListSize() > 100 ||
                    (cx->runtime()->ionLazyLinkListSize() > 1 && JihadTooMuchToLink(cx->runtime())))
             {
@@ -2278,6 +2298,18 @@ IonCompile(JSContext* cx, JSScript* script,
         }
 
         return reason;
+    }
+
+    // Jihad (T-668): the back end would take as much again.
+    if (builder->jihadOverBudget(1)) {
+        if (JihadIonLogs()) {
+            const char* name = builderScript->filename();
+            fprintf(stderr, "[jihad-ion] %s:%u, %u bytes of code, %u inlined: %u kB built, over its budget\n",
+                    name ? name : "?", unsigned(builderScript->lineno()), unsigned(builderScript->length()),
+                    unsigned(builder->inlinedBytecodeLength()), unsigned(alloc->curSize() / 1024));
+        }
+        builder->graphSpewer().endFunction();
+        return AbortReason_Disable;
     }
 
     // If possible, compile the script off thread.
@@ -2508,9 +2540,12 @@ Compile(JSContext* cx, HandleScript script, BaselineFrame* osrFrame, jsbytecode*
         recompile = true;
     }
 
-    // Jihad (T-668): with enough waiting already the function warms up once more, in the code it has.
+    // Jihad (T-668): with enough waiting already the function goes on in the code it has, and asks again a quarter of its
+    // warm-up later.
     if (JihadTooMuchWaits(cx)) {
+        const uint32_t warm = IonOptimizations.get(optimizationLevel)->compilerWarmUpThreshold(script, osrPc);
         script->resetWarmUpCounter();
+        script->incWarmUpCounter(warm - warm / 4);
         return Method_Skipped;
     }
 
