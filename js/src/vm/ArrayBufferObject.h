@@ -603,11 +603,17 @@ class InnerViewTable
     // performance regression. Thus, it is vital that nursery pointers in this
     // map not be held live. Special support is required in the minor GC,
     // implemented in sweepAfterMinorGC.
-    typedef GCHashMap<JSObject*,
-                      ViewVector,
-                      MovableCellHasher<JSObject*>,
-                      SystemAllocPolicy,
-                      MapGCPolicy> Map;
+    //
+    // Jihad: keyed by the buffer's address. A buffer is never in the nursery,
+    // so only a compacting collection moves one, and the sweep that follows
+    // keys its entry again. A hash that survives moving is a unique id in the
+    // zone's table for every buffer that ever had a second view, looked up at
+    // each addition, match and sweep (8% of a game client's start, and 6 MB).
+    typedef GCRekeyableHashMap<JSObject*,
+                               ViewVector,
+                               DefaultHasher<JSObject*>,
+                               SystemAllocPolicy,
+                               MapGCPolicy> Map;
 
     // For all objects sharing their storage with some other view, this maps
     // the object to the list of such views. All entries in this map are weak.

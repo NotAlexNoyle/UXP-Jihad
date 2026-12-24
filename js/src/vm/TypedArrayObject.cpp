@@ -158,8 +158,13 @@ TypedArrayObject::ensureHasBuffer(JSContext* cx, Handle<TypedArrayObject*> tarra
 
     tarray->setFixedSlot(TypedArrayObject::BUFFER_SLOT, ObjectValue(*buffer));
 
-    // Notify compiled jit code that the base pointer has moved.
-    MarkObjectStateChange(cx, tarray);
+    // Notify compiled jit code that the base pointer has moved. Jihad: such
+    // code holds the pointer of a singleton only
+    // (ConstraintDataFreezeObjectForTypedArrayData); for any other array this
+    // walked all the constraints of its group, for each array whose buffer was
+    // asked for (12% of a game client's start).
+    if (tarray->isSingleton())
+        MarkObjectStateChange(cx, tarray);
 
     return true;
 }
