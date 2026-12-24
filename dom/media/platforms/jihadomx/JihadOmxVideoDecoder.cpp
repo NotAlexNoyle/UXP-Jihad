@@ -23,6 +23,7 @@
 #include "prthread.h"
 
 #include "JihadOmxCore.h"
+#include "JihadOmxNal.h"
 #include "JihadOmxPicture.h"
 #include "JihadOmxSession.h"
 
@@ -309,6 +310,7 @@ private:
   // into the image (DeliverPicture). Made at the first need.
   UniquePtr<uint8_t[]> mScratch;
   uint32_t mPicturesOut = 0;
+  uint32_t mPicturesLeftOut = 0;    // of those the reader sent, not given to the component
   uint32_t mSamplesIn = 0;
   bool mLogNextPicture = true;
   bool mWarnedUnknownTime = false;
@@ -835,7 +837,7 @@ Worker::Run()
   mCurrent = nullptr;
   GiveTokenBack();
   Log("shutdown: closed and the hardware given back, %lld ms; %u samples in, "
-      "%u pictures out", (long long)(NowMs() - t0), mSamplesIn, mPicturesOut);
+      "%u pictures out, %u left out", (long long)(NowMs() - t0), mSamplesIn, mPicturesOut, mPicturesLeftOut);
   mSession.Lock();
   mInputs.Clear();
   mExited = true;
@@ -1093,7 +1095,19 @@ Worker::Feed()
   while (mCurrent) {
     mSession.Lock();
     const bool freeInput = mSession.FreeInputsLocked() > 0;
+    const int64_t threshold = mSeekThreshold;
     mSession.Unlock();
+    // Before a seek's target a picture nothing else is decoded from is left out (a third of a usual stream): it would
+    // cost its 12 ms and be thrown away. The reader is told of it as of any other before the target (NullData).
+    if (threshold >= 0 && mCurrentPos == 0 && mFedSinceOpen && !mCurrent->mKeyframe &&
+        mCurrent->mTime + mCurrent->mDuration < threshold && IsUnreferencedPicture(mCurrent->Data(), mCurrent->Size())) {
+      RefPtr<MediaData> nothing = new NullData(mCurrent->mOffset, mCurrent->mTime, mCurrent->mDuration);
+      mCurrent = nullptr;
+      mOwesExhausted = true;
+      mPicturesLeftOut++;
+      CallOutput(nothing);
+      return true;
+    }
     if (!freeInput) {
       return true;
     }
