@@ -646,11 +646,7 @@ private:
   // unnecessarily if we start playing as soon as the first sample is
   // decoded. These two fields store how many video frames and audio
   // samples we must consume before are considered to be finished prerolling.
-  uint32_t AudioPrerollUsecs() const
-  {
-    MOZ_ASSERT(OnTaskQueue());
-    return mAmpleAudioThresholdUsecs / 2;
-  }
+  uint32_t AudioPrerollUsecs() const;
 
   uint32_t VideoPrerollFrames() const
   {

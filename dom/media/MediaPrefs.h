@@ -160,6 +160,9 @@ private:
   // median, hardware and software alike (docs/rounds/t695-2026-12-05, hw3).
   // 0: as upstream. Set by the platform's prefs.
   DECL_MEDIA_PREF("media.jihad.video-lead-ms",                JihadVideoLeadMs, AtomicUint32, 0);
+  // Jihad (T-695): the sound decoded before playback starts, at the first play and after a seek; upstream decodes a
+  // whole second (half of what it holds at most), 0 is upstream's. 300 is LOW_AUDIO_USECS, below which sound runs low.
+  DECL_MEDIA_PREF("media.jihad.audio-preroll-ms",             JihadAudioPrerollMs, AtomicUint32, 300);
 #ifdef XP_WIN
   DECL_MEDIA_PREF("media.wmf.enabled",                        PDMWMFEnabled, bool, true);
   DECL_MEDIA_PREF("media.wmf.skip-blacklist",                 PDMWMFSkipBlacklist, bool, false);

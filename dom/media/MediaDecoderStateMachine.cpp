@@ -3066,6 +3066,15 @@ MediaDecoderStateMachine::SetAudioCaptured(bool aCaptured)
   mStateObj->HandleAudioCaptured();
 }
 
+uint32_t MediaDecoderStateMachine::AudioPrerollUsecs() const
+{
+  MOZ_ASSERT(OnTaskQueue());
+  const uint32_t whole = mAmpleAudioThresholdUsecs / 2;
+  // Jihad (T-695): MediaPrefs.h
+  const uint32_t ms = MediaPrefs::JihadAudioPrerollMs();
+  return ms && ms < whole / 1000 ? ms * 1000 : whole;
+}
+
 uint32_t MediaDecoderStateMachine::GetAmpleVideoFrames() const
 {
   MOZ_ASSERT(OnTaskQueue());
