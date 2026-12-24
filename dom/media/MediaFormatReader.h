@@ -595,6 +595,9 @@ private:
   UniquePtr<DecoderFactory> mDecoderFactory;
 
   MediaEventListener mCompositorUpdatedListener;
+
+  // Jihad (T-696): the threshold of a seek that found no video decoder, for the one made next (SetVideoDecodeThreshold).
+  Maybe<media::TimeUnit> mJihadThresholdForNew;
 };
 
 } // namespace mozilla

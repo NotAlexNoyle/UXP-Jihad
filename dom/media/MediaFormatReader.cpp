@@ -1727,6 +1727,7 @@ MediaFormatReader::ResetDecode(TrackSet aTracks)
 
   if (HasVideo() && aTracks.contains(TrackInfo::kVideoTrack)) {
     mVideo.ResetDemuxer();
+    mJihadThresholdForNew.reset();
     mVideo.mFirstFrameTime = Some(media::TimeUnit());
     Reset(TrackInfo::kVideoTrack);
     if (mVideo.HasPromise()) {
@@ -2139,13 +2140,21 @@ MediaFormatReader::SetVideoDecodeThreshold()
 {
   MOZ_ASSERT(OnTaskQueue());
 
-  if (!HasVideo() || !mVideo.mDecoder) {
+  if (!HasVideo()) {
     return;
   }
 
   if (!mVideo.mTimeThreshold && !IsSeeking()) {
+    // Jihad (T-696): a paused video gave its decoder back. The seek that wakes it is over before the new decoder is made,
+    // so the seek left its threshold here for it. An audio decoder made first leaves it alone.
+    if (mVideo.mDecoder && mJihadThresholdForNew) {
+      LOG("Set seek threshold to %lld, for a decoder made after the seek", mJihadThresholdForNew.ref().ToMicroseconds());
+      mVideo.mDecoder->SetSeekThreshold(mJihadThresholdForNew.ref());
+      mJihadThresholdForNew.reset();
+    }
     return;
   }
+  mJihadThresholdForNew.reset();
 
   TimeUnit threshold;
   if (mVideo.mTimeThreshold) {
@@ -2163,7 +2172,9 @@ MediaFormatReader::SetVideoDecodeThreshold()
     // Jihad (T-695): nor in a fast seek, which shows the key picture it lands on and has its sound begin there. A threshold
     // set before for another target goes.
     if (!keyframe.IsValid() || keyframe.IsInfinite() || mOriginalSeekTarget.IsFast()) {
-      mVideo.mDecoder->SetSeekThreshold(TimeUnit::Invalid());
+      if (mVideo.mDecoder) {
+        mVideo.mDecoder->SetSeekThreshold(TimeUnit::Invalid());
+      }
       return;
     }
     threshold = mOriginalSeekTarget.GetTime();
@@ -2171,6 +2182,12 @@ MediaFormatReader::SetVideoDecodeThreshold()
     return;
   }
 
+  if (!mVideo.mDecoder) {
+    if (!mVideo.mTimeThreshold) {
+      mJihadThresholdForNew = Some(threshold);
+    }
+    return;
+  }
   LOG("Set seek threshold to %lld", threshold.ToMicroseconds());
   mVideo.mDecoder->SetSeekThreshold(threshold);
 }

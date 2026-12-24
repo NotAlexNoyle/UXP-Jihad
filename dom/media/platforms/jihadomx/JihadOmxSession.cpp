@@ -514,24 +514,6 @@ Session::Open(uint32_t aWidth, uint32_t aHeight, int aBudgetMs)
     Close();
     return false;
   }
-  // The port begins with 18 buffers, some 15 ms each to make, and asks for 10
-  // as soon as it has read the stream's headers (Reconfigure). Its own minimum
-  // is asked for here. Refused, it stays as it was.
-  const OMX_U32 outAsked = out.nBufferCountActual;
-  if (out.nBufferCountMin > 0 && out.nBufferCountMin < out.nBufferCountActual) {
-    out.nBufferCountActual = out.nBufferCountMin;
-    const OMX_ERRORTYPE fewer = SetParam(OMX_IndexParamPortDefinition, &out);
-    r = GetParam(OMX_IndexParamPortDefinition, &out);
-    Log("open: %lu output buffers asked for instead of %lu: 0x%x, now %lu",
-        (unsigned long)out.nBufferCountMin, (unsigned long)outAsked,
-        unsigned(fewer), (unsigned long)out.nBufferCountActual);
-    if (r != OMX_ErrorNone) {
-      Log("open: the output port's definition not read again: 0x%x", unsigned(r));
-      MarkBroken();
-      Close();
-      return false;
-    }
-  }
   ReadGeometry(out);
   Log("open: handle in %lld ms; input %lu buffers of %lu B; output %lu "
       "buffers of %lu B, %ux%u stride %d slice %u, colour format 0x%x; the "
