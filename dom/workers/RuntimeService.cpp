@@ -2601,10 +2601,19 @@ RuntimeService::GarbageCollectAllWorkers(bool aShrinking)
 
 // Jihad (T-667): the memory guard's collection (XPCJSContext.cpp) reaches the
 // workers' own heaps too; a game's server lives in one. Main thread only.
+static mozilla::Atomic<bool> sJihadCodeToo(false);
+
+bool
+mozilla::dom::workers::JihadWorkerCodeToo()
+{
+  return sJihadCodeToo;
+}
+
 void
-mozilla::dom::workers::JihadCollectWorkers()
+mozilla::dom::workers::JihadCollectWorkers(bool aCodeToo, bool aSqueeze)
 {
   AssertIsOnMainThread();
+  sJihadCodeToo = aCodeToo;
   // One that never answers (a worker ended before it began keeps its share of
   // the count) does not hold the others back for good.
   static TimeStamp sAsked;
@@ -2613,7 +2622,7 @@ mozilla::dom::workers::JihadCollectWorkers()
   if (runtime && (!JihadWorkerGcsWaiting() || sAsked.IsNull() ||
                   (now - sAsked).ToSeconds() > 30)) {
     sAsked = now;
-    runtime->GarbageCollectAllWorkers(/* shrinking = */ false);
+    runtime->GarbageCollectAllWorkers(/* shrinking = */ aSqueeze);
   }
 }
 

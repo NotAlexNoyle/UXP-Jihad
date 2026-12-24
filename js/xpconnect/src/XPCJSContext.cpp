@@ -1302,6 +1302,7 @@ struct JihadHeld
 static mozilla::Atomic<bool> sJihadGcRequested(false);
 static mozilla::Atomic<bool> sJihadGcBusy(false);      // asked for and not ended
 static mozilla::Atomic<bool> sJihadGcIsLast(false);    // the last before a stop: compiled code goes too
+static mozilla::Atomic<bool> sJihadGcSqueezes(false);  // the heaps are compacted too (T-667)
 
 // The collection itself, on the main thread: in the running script (InterruptCallback, below) or between two tasks
 static void
@@ -1316,21 +1317,21 @@ JihadCollect(JSContext* cx, const char* where)
     JSObject* const global = JS::CurrentGlobalOrNull(cx);
     if (global && !sJihadGcIsLast) js::NotifyAnimationActivity(global);
     JS::PrepareForFullGC(cx);
-    JS::GCForReason(cx, GC_NORMAL, JS::gcreason::MEM_PRESSURE);
+    JS::GCForReason(cx, sJihadGcSqueezes ? GC_SHRINK : GC_NORMAL, JS::gcreason::MEM_PRESSURE);
     // The blocks a collection frees leave free pages in malloc's hands; the guard reads what the process holds
     const JihadHeld after(cx);
 #ifdef MOZ_MEMORY
     jemalloc_free_dirty_pages();
 #endif
     // before the guard may look again: the workers' own collections are asked for, and count as this one's
-    mozilla::dom::workers::JihadCollectWorkers();
+    mozilla::dom::workers::JihadCollectWorkers(sJihadGcIsLast, sJihadGcSqueezes);
     sJihadGcBusy = false;
     const long blobs = long(mozilla::dom::JihadDropBlobPages() / 1024);
     const JihadHeld purged(cx);
-    fprintf(stderr, "[jihad-bs] memory guard: a full collection %s took %lld ms: resident %ld to %ld kB, "
+    fprintf(stderr, "[jihad-bs] memory guard: a full collection %s%s took %lld ms: resident %ld to %ld kB, "
             "%ld once malloc's free pages went back; malloc %ld to %ld kB (free pages %ld to %ld), JS heap %ld to %ld kB, "
             "blobs in files %ld kB; before it %s\n",
-            where, (long long)(JihadNowMs() - t0), before.resident, after.resident, purged.resident, before.mallocUsed,
+            where, sJihadGcSqueezes ? ", the heap squeezed together," : "", (long long)(JihadNowMs() - t0), before.resident, after.resident, purged.resident, before.mallocUsed,
             after.mallocUsed, before.mallocKept, purged.mallocKept, before.gcHeap, after.gcHeap, blobs, jobs);
 }
 
@@ -1356,7 +1357,8 @@ public:
 extern "C" MOZ_EXPORT void
 jihad_js_request_gc(int last)
 {
-    sJihadGcIsLast = last != 0;
+    sJihadGcIsLast = last != 0;     // 0: a collection, 1: the compiled code goes too, 2: and the heaps' holes
+    sJihadGcSqueezes = last == 2;
     sJihadGcBusy = true;
     sJihadGcRequested = true;
     JSContext* cx = sJihadMainCx;

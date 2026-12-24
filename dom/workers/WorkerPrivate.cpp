@@ -6538,15 +6538,18 @@ WorkerPrivate::GarbageCollectInternal(JSContext* aCx, bool aShrinking,
   if (aShrinking || aCollectChildren) {
     JS::PrepareForFullGC(aCx);
 
+    // Jihad (T-670): where memory is wanted the compiled code goes too (GCRuntime::shouldPreserveJITCode)
+    const JS::gcreason::Reason reason = aShrinking || JihadWorkerCodeToo()
+      ? JS::gcreason::MEM_PRESSURE : JS::gcreason::DOM_WORKER;
     if (aShrinking && mSyncLoopStack.IsEmpty()) {
-      JS::GCForReason(aCx, GC_SHRINK, JS::gcreason::DOM_WORKER);
+      JS::GCForReason(aCx, GC_SHRINK, reason);
 
       if (!aCollectChildren) {
         LOG(WorkerLog(), ("Worker %p collected idle garbage\n", this));
       }
     }
     else {
-      JS::GCForReason(aCx, GC_NORMAL, JS::gcreason::DOM_WORKER);
+      JS::GCForReason(aCx, GC_NORMAL, reason);
       LOG(WorkerLog(), ("Worker %p collected garbage\n", this));
     }
   }

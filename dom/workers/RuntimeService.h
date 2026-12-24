@@ -270,7 +270,10 @@ private:
 };
 
 void
-JihadCollectWorkers();      // RuntimeService.cpp
+JihadCollectWorkers(bool aCodeToo, bool aSqueeze);  // RuntimeService.cpp
+
+bool
+JihadWorkerCodeToo();       // RuntimeService.cpp: the memory guard's last collection before a stop is under way
 
 bool
 JihadWorkerGcsWaiting();    // WorkerPrivate.cpp
