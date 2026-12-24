@@ -492,6 +492,9 @@ struct BaselineScript
             jihadCancelledJobs_++;
         return jihadCancelledJobs_;
     }
+    void jihadForgetCancelledJobs() {
+        jihadCancelledJobs_ = 0;
+    }
 
     bool hasPendingIonBuilder() const {
         return !!pendingBuilder_;

@@ -331,6 +331,8 @@ js::CancelOffThreadIonCompile(CompilationSelector selector, bool discardLazyLink
                 CompiledScriptMatches(selector, helper.ionBuilder()->script()))
             {
                 helper.ionBuilder()->cancel();
+                if (selector.is<ZonesInState>())
+                    helper.ionBuilder()->jihadCancelledByGC = true;
                 cancelled = true;
             }
         }

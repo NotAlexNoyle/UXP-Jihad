@@ -110,6 +110,7 @@ class MIRGenerator
         return cancelBuild_;
     }
     bool jihadOverBudget(size_t part) const;
+    bool jihadCancelledByGC = false;    // set and read under the helper threads' lock
     void cancel() {
         cancelBuild_ = true;
     }

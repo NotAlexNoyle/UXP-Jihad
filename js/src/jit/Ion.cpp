@@ -495,9 +495,9 @@ jit::FinishOffThreadBuilder(JSRuntime* runtime, IonBuilder* builder,
         builder->script()->baselineScript()->removePendingIonBuilder(builder->script());
     }
 
-    // Jihad (T-668): a large job cancelled under way three times, by a collection as a rule, needs longer than this
-    // device leaves it: not begun again.
-    if (JihadIonJobMax() && builder->cancelled() &&
+    // Jihad (T-668): a large job cancelled under way three times by a collection, and never finished between, needs
+    // longer than this device leaves it: not begun again.
+    if (JihadIonJobMax() && builder->jihadCancelledByGC && builder->script()->isIonCompilingOffThread() &&
         builder->alloc().lifoAlloc()->curSize() > JihadIonJobMax() / 6 &&
         builder->script()->baselineScript()->jihadCountCancelledJob() >= 3)
     {
@@ -515,8 +515,12 @@ jit::FinishOffThreadBuilder(JSRuntime* runtime, IonBuilder* builder,
 
     // Clear the recompiling flag of the old ionScript, since we continue to
     // use the old ionScript if recompiling fails.
-    if (builder->script()->hasIonScript())
+    if (builder->script()->hasIonScript()) {
         builder->script()->ionScript()->clearRecompiling();
+        // Jihad (T-668): not asked for again at the very next call
+        if (builder->abortReason() == AbortReason_Disable)
+            builder->script()->resetWarmUpCounter();
+    }
 
     // Clean up if compilation did not succeed.
     if (builder->script()->isIonCompilingOffThread()) {
@@ -586,6 +590,8 @@ jit::LinkIonScript(JSContext* cx, HandleScript calleeScript)
             // doesn't has code to handle it after linking happened. So it's
             // not OK to throw a catchable exception from there.
             cx->clearPendingException();
+        } else {
+            calleeScript->baselineScript()->jihadForgetCancelledJobs();
         }
     }
 
@@ -2309,6 +2315,11 @@ IonCompile(JSContext* cx, JSScript* script,
                     unsigned(builder->inlinedBytecodeLength()), unsigned(alloc->curSize() / 1024));
         }
         builder->graphSpewer().endFunction();
+        if (recompile) {    // the code it has stays, and a better one is asked for a whole warm-up later
+            builderScript->ionScript()->clearRecompiling();
+            builderScript->resetWarmUpCounter();
+            return AbortReason_NoAbort;
+        }
         return AbortReason_Disable;
     }
 

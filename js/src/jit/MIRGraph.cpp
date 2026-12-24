@@ -23,7 +23,8 @@ bool
 MIRGenerator::jihadOverBudget(size_t part) const
 {
     const size_t max = JihadIonJobMax();
-    return max && !compilingWasm() && alloc_->lifoAlloc()->curSize() > max / part;
+    // An analysis runs on the main thread, and its caller takes a refusal for the end of the memory
+    return max && !compilingWasm() && !info_->isAnalysis() && alloc_->lifoAlloc()->curSize() > max / part;
 }
 
 MIRGenerator::MIRGenerator(CompileCompartment* compartment, const JitCompileOptions& options,
