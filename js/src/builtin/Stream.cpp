@@ -345,10 +345,13 @@ ShiftFromList(JSContext* cx, HandleNativeObject list)
     MOZ_ASSERT(length > 0);
 
     Rooted<T*> entry(cx, &list->getDenseElement(0).toObject().as<T>());
-    list->moveDenseElements(0, 1, length - 1);
-    list->shrinkElements(cx, length - 1);
-
-    list->setDenseInitializedLength(length - 1);
+    if (list->tryShiftDenseElements(1)) {
+        list->shrinkShiftedElements(cx);
+    } else {
+        list->moveDenseElements(0, 1, length - 1);
+        list->setDenseInitializedLength(length - 1);
+        list->shrinkElements(cx, length - 1);
+    }
 
     return entry;
 }

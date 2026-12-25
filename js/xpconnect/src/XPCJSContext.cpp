@@ -22,6 +22,8 @@
 #include "nsIObserverService.h"
 #include "nsIDebug2.h"
 #include "nsIDocShell.h"
+#include "nsIInterfaceRequestorUtils.h"
+#include "nsISimpleEnumerator.h"
 #include "nsIInputStream.h"
 #include "nsIRunnable.h"
 #include "amIAddonManager.h"
@@ -1424,15 +1426,27 @@ jihad_malloc_purge()
 #endif
 }
 
-// The document this window shows runs no more script, till another takes its place (main thread; aWindow: the outer window)
+// The document this window shows and those of its frames, at any depth, run no more script, till another takes its place
+// (main thread; aWindow: the outer window)
 extern "C" MOZ_EXPORT void
 jihad_js_block_window(nsISupports* aWindow)
 {
     nsCOMPtr<nsPIDOMWindowOuter> outer = do_QueryInterface(aWindow);
-    nsGlobalWindow* win = outer ? nsGlobalWindow::Cast(outer)->GetCurrentInnerWindowInternal() : nullptr;
-    JSObject* global = win ? win->GetGlobalJSObject() : nullptr;
-    if (global)
-        xpc::Scriptability::Get(global).Block();
+    nsCOMPtr<nsIDocShell> shell = outer ? outer->GetDocShell() : nullptr;
+    nsCOMPtr<nsISimpleEnumerator> shells;
+    if (shell)
+        shell->GetDocShellEnumerator(nsIDocShellTreeItem::typeAll, nsIDocShell::ENUMERATE_FORWARDS, getter_AddRefs(shells));
+    bool more = false;
+    while (shells && NS_SUCCEEDED(shells->HasMoreElements(&more)) && more) {   // (the shell itself is the first)
+        nsCOMPtr<nsISupports> next;
+        if (NS_FAILED(shells->GetNext(getter_AddRefs(next))) || !next)
+            break;
+        nsCOMPtr<nsPIDOMWindowOuter> each = do_GetInterface(next);
+        nsGlobalWindow* win = each ? nsGlobalWindow::Cast(each)->GetCurrentInnerWindowInternal() : nullptr;
+        JSObject* global = win ? win->GetGlobalJSObject() : nullptr;
+        if (global)
+            xpc::Scriptability::Get(global).Block();
+    }
 }
 
 // A collection asked for has not ended yet: what the process holds says nothing of what it would free

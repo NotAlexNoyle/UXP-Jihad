@@ -20,6 +20,7 @@
 
 #include "mozilla/DebugOnly.h"
 #include "mozilla/PodOperations.h"
+#include "mozilla/Types.h"
 
 #include "jit/AtomicOperations.h"
 #include "jit/Disassembler.h"
@@ -1179,6 +1180,22 @@ WasmFaultHandler(int signum, siginfo_t* info, void* context)
         sigaction(signum, previousSignal, nullptr);
     else
         previousSignal->sa_handler(signum);
+}
+
+// For an embedder whose crash reporter takes these signals over: true when the
+// fault was WebAssembly's (or asm.js's) own way of finding an access past its
+// memory, and the thread goes on in the trap when the handler returns. Such an
+// embedder asks this first: any page can raise one.
+extern "C" MOZ_EXPORT bool
+jihad_js_wasm_fault(int signum, siginfo_t* info, void* context)
+{
+    if (signum == SIGSEGV)
+        return HandleFault<Signal::SegFault>(signum, info, context);
+#  ifdef JS_CODEGEN_ARM
+    if (signum == SIGBUS)
+        return HandleFault<Signal::BusError>(signum, info, context);
+#  endif
+    return false;
 }
 # endif // XP_WIN || XP_DARWIN || assume unix
 

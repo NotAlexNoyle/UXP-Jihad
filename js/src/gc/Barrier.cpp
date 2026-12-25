@@ -45,7 +45,8 @@ HeapSlot::preconditionForSet(NativeObject* owner, Kind kind, uint32_t slot) cons
 {
     return kind == Slot
          ? &owner->getSlotRef(slot) == this
-         : &owner->getDenseElement(slot) == (const Value*)this;
+         : &owner->getDenseElement(slot - owner->getElementsHeader()->numShiftedElements()) ==
+               (const Value*)this;
 }
 
 bool
@@ -54,7 +55,8 @@ HeapSlot::preconditionForWriteBarrierPost(NativeObject* obj, Kind kind, uint32_t
 {
     bool isCorrectSlot = kind == Slot
                          ? obj->getSlotAddressUnchecked(slot)->get() == target
-                         : static_cast<HeapSlot*>(obj->getDenseElements() + slot)->get() == target;
+                         : static_cast<HeapSlot*>(obj->getDenseElements() + (slot -
+                                                  obj->getElementsHeader()->numShiftedElements()))->get() == target;
     bool isBlackToGray = target.isGCThing() &&
                          IsMarkedBlack(obj) && JS::GCThingIsMarkedGray(JS::GCCellPtr(target));
     return isCorrectSlot && !isBlackToGray;

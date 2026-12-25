@@ -780,6 +780,11 @@ js::ArraySetLength(JSContext* cx, Handle<ArrayObject*> arr, HandleId id,
     header->initializedLength = Min(header->initializedLength, newLen);
 
     if (attrs & JSPROP_READONLY) {
+        // Such an array has no shifted elements.
+        if (header->numShiftedElements() > 0) {
+            arr->moveShiftedElements();
+            header = arr->getElementsHeader();
+        }
         header->setNonwritableArrayLength();
 
         // When an array's length becomes non-writable, writes to indexes
@@ -2184,17 +2189,23 @@ ShiftMoveBoxedOrUnboxedDenseElements(JSObject* obj)
     MOZ_ASSERT(HasBoxedOrUnboxedDenseElements<Type>(obj));
 
     /*
-     * At this point the length and initialized length have already been
-     * decremented and the result fetched, so just shift the array elements
-     * themselves.
+     * At this point the result has been fetched; the caller sets the length
+     * and the initialized length after this, and reads the elements pointer
+     * again to do so.
      */
     size_t initlen = GetBoxedOrUnboxedInitializedLength<Type>(obj);
+    MOZ_ASSERT(initlen > 0);
+
     if (Type == JSVAL_TYPE_MAGIC) {
-        obj->as<NativeObject>().moveDenseElementsNoPreBarrier(0, 1, initlen);
+        NativeObject* nobj = &obj->as<NativeObject>();
+        if (nobj->tryShiftDenseElements(1))
+            nobj->shrinkShiftedElements(obj->runtimeFromMainThread()->contextFromMainThread());
+        else
+            nobj->moveDenseElementsNoPreBarrier(0, 1, initlen - 1);
     } else {
         uint8_t* data = obj->as<UnboxedArrayObject>().elements();
         size_t elementSize = UnboxedTypeSize(Type);
-        memmove(data, data + elementSize, initlen * elementSize);
+        memmove(data, data + elementSize, (initlen - 1) * elementSize);
     }
 
     return DenseElementResult::Success;
@@ -2232,6 +2243,13 @@ ArrayShiftDenseKernel(JSContext* cx, HandleObject obj, MutableHandleValue rval)
     rval.set(GetBoxedOrUnboxedDenseElement<Type>(obj, 0));
     if (rval.isMagic(JS_ELEMENTS_HOLE))
         rval.setUndefined();
+
+    if (Type == JSVAL_TYPE_MAGIC) {
+        if (obj->as<NativeObject>().tryShiftDenseElements(1)) {
+            obj->as<NativeObject>().shrinkShiftedElements(cx);
+            return DenseElementResult::Success;
+        }
+    }
 
     DenseElementResult result = MoveBoxedOrUnboxedDenseElements<Type>(cx, obj, 0, 1, initlen - 1);
     if (result != DenseElementResult::Success)
@@ -2342,14 +2360,16 @@ js::array_unshift(JSContext* cx, unsigned argc, Value* vp)
                 ArrayObject* aobj = &obj->as<ArrayObject>();
                 if (!aobj->lengthIsWritable())
                     break;
-                DenseElementResult result = aobj->ensureDenseElements(cx, length, args.length());
-                if (result != DenseElementResult::Success) {
-                    if (result == DenseElementResult::Failure)
-                        return false;
-                    MOZ_ASSERT(result == DenseElementResult::Incomplete);
-                    break;
+                if (!aobj->tryUnshiftDenseElements(args.length())) {
+                    DenseElementResult result = aobj->ensureDenseElements(cx, length, args.length());
+                    if (result != DenseElementResult::Success) {
+                        if (result == DenseElementResult::Failure)
+                            return false;
+                        MOZ_ASSERT(result == DenseElementResult::Incomplete);
+                        break;
+                    }
+                    aobj->moveDenseElements(args.length(), 0, length);
                 }
-                aobj->moveDenseElements(args.length(), 0, length);
                 for (uint32_t i = 0; i < args.length(); i++)
                     aobj->setDenseElement(i, MagicValue(JS_ELEMENTS_HOLE));
                 optimized = true;
@@ -2572,12 +2592,19 @@ array_splice_impl(JSContext* cx, unsigned argc, Value* vp, bool returnValueIsUse
 
         if (CanOptimizeForDenseStorage(obj, 0, len, cx)) {
             /* Steps 15.a-b. */
-            DenseElementResult result =
-                MoveAnyBoxedOrUnboxedDenseElements(cx, obj, targetIndex, sourceIndex,
-                                                   len - sourceIndex);
-            MOZ_ASSERT(result != DenseElementResult::Incomplete);
-            if (result == DenseElementResult::Failure)
-                return false;
+            if (targetIndex == 0 &&
+                obj->is<NativeObject>() &&
+                obj->as<NativeObject>().tryShiftDenseElements(sourceIndex))
+            {
+                obj->as<NativeObject>().shrinkShiftedElements(cx);
+            } else {
+                DenseElementResult result =
+                    MoveAnyBoxedOrUnboxedDenseElements(cx, obj, targetIndex, sourceIndex,
+                                                       len - sourceIndex);
+                MOZ_ASSERT(result != DenseElementResult::Incomplete);
+                if (result == DenseElementResult::Failure)
+                    return false;
+            }
 
             /* Steps 15.c-d. */
             SetAnyBoxedOrUnboxedInitializedLength(cx, obj, finalLength);

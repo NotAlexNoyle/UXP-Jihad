@@ -13,8 +13,6 @@ function test1() {
 
     assertEq(c, 100);
 }
-test1();
-
 function test2() {
     var arr = [];
     for (var i=0; i<100; i++)
@@ -35,3 +33,5 @@ function testNonArray() {
     }
 }
 testNonArray();
+// Last: the accessor it leaves on Object.prototype takes what a push at 0 stores.
+test1();

@@ -612,7 +612,8 @@ PostWriteElementBarrier(JSRuntime* rt, JSObject* obj, int32_t index)
         uint32_t(index) < obj->as<NativeObject>().getDenseInitializedLength() &&
         (obj->as<NativeObject>().getDenseInitializedLength() > MAX_WHOLE_CELL_BUFFER_SIZE))
     {
-        rt->gc.storeBuffer.putSlot(&obj->as<NativeObject>(), HeapSlot::Element, index, 1);
+        rt->gc.storeBuffer.putSlot(&obj->as<NativeObject>(), HeapSlot::Element,
+                                    obj->as<NativeObject>().unshiftedIndex(index), 1);
         return;
     }
 

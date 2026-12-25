@@ -1859,7 +1859,7 @@ RelocateCell(Zone* zone, TenuredCell* src, AllocKind thingKind, size_t thingSize
 
             // Fixup the pointer to inline object elements if necessary.
             if (srcNative->hasFixedElements())
-                dstNative->setFixedElements();
+                dstNative->setFixedElements(srcNative->getElementsHeader()->numShiftedElements());
 
             // For copy-on-write objects that own their elements, fix up the
             // owner pointer to point to the relocated object.
