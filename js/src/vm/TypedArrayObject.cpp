@@ -3460,10 +3460,10 @@ js::DefineTypedArrayElement(JSContext* cx, HandleObject obj, uint64_t index,
     // Steps i-iii are handled by the caller.
 
     // Steps iv-v.
-    // We (wrongly) ignore out of range defines with a value.
+    // An index past the end, or a number that is no index ("1.5", "NaN"), cannot be defined: false, or a TypeError.
     uint32_t length = obj->as<TypedArrayObject>().length();
     if (index >= length)
-        return result.succeed();
+        return result.fail(JSMSG_CANT_REDEFINE_PROP);
 
     // Step vi.
     if (desc.isAccessorDescriptor())

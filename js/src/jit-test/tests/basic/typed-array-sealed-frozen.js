@@ -75,7 +75,8 @@ for (constructor of constructors) {
   assertEq(a[5], 3);
 
   // Don't define new properties.
-  Object.defineProperty(a, 20, {value: 3});
+  assertThrowsInstanceOf(() => Object.defineProperty(a, 20, {value: 3}), TypeError);
+  assertEq(Reflect.defineProperty(a, 20, {value: 3}), false);
   assertEq(a[20], undefined);
 
   // Don't delete indexed properties.
