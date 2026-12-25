@@ -1211,6 +1211,11 @@ class NativeObject : public ShapedObject
     inline DenseElementResult ensureDenseElements(ExclusiveContext* cx,
                                                   uint32_t index, uint32_t extra);
 
+    // Jihad: stores |v| in |count| elements from |start| on, which may lie past those there
+    // are. The elements' type is the caller's business.
+    inline DenseElementResult fillDenseElements(ExclusiveContext* cx, uint32_t start,
+                                                uint32_t count, const Value& v);
+
     inline DenseElementResult extendDenseElements(ExclusiveContext* cx,
                                                   uint32_t requiredCapacity, uint32_t extra);
 

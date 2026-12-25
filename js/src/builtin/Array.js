@@ -806,6 +806,10 @@ function ArrayFill(value, start = 0, end = undefined) {
       ? std_Math_max(len + relativeEnd, 0)
       : std_Math_min(relativeEnd, len);
 
+  // Jihad: a plain array's elements are filled in one go. For a short one the call costs
+  // more than the loop does.
+  if (final - k > 48 && FillDenseElements(O, k, final, value)) return O;
+
   // Step 12.
   for (; k < final; k++) {
     O[k] = value;

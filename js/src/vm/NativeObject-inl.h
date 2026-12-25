@@ -155,6 +155,44 @@ NativeObject::ensureDenseInitializedLength(ExclusiveContext* cx, uint32_t index,
 }
 
 DenseElementResult
+NativeObject::fillDenseElements(ExclusiveContext* cx, uint32_t start, uint32_t count,
+                                const Value& v)
+{
+    uint32_t end = start + count;
+    MOZ_ASSERT(end >= start);
+
+    if (start > getDenseInitializedLength()) {
+        // There are holes before the first of them.
+        DenseElementResult result = ensureDenseElements(cx, start, count);
+        if (result != DenseElementResult::Success)
+            return result;
+    } else {
+        if (!maybeCopyElementsForWrite(cx))
+            return DenseElementResult::Failure;
+        if (end > getDenseCapacity()) {
+            DenseElementResult result = extendDenseElements(cx, end, count);
+            if (result != DenseElementResult::Success)
+                return result;
+        }
+    }
+
+    // From here to the end nothing collects.
+    uint32_t& initlen = getElementsHeader()->initializedLength;
+    prepareElementRangeForOverwrite(start, Min(end, initlen));
+    if (initlen < end)
+        initlen = end;
+
+    Value value = shouldConvertDoubleElements() && v.isInt32() ? DoubleValue(v.toInt32()) : v;
+    Value* elements = reinterpret_cast<Value*>(elements_);
+    for (uint32_t i = start; i < end; i++)
+        elements[i] = value;
+    if (value.isObject() && IsInsideNursery(&value.toObject()))
+        elementsRangeWriteBarrierPost(start, count);
+
+    return DenseElementResult::Success;
+}
+
+DenseElementResult
 NativeObject::extendDenseElements(ExclusiveContext* cx,
                                   uint32_t requiredCapacity, uint32_t extra)
 {

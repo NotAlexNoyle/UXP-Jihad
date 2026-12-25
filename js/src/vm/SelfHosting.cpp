@@ -792,6 +792,39 @@ intrinsic_UnsafeGetBooleanFromReservedSlot(JSContext* cx, unsigned argc, Value* 
     return true;
 }
 
+// Jihad: FillDenseElements(obj, start, end, value) stores value from start to end when obj is
+// an array whose elements there are, or can become, plain dense ones, and says whether it did.
+// The self-hosted loop took 45 to 600 ns an element: it is one script for every array of the
+// page, so its stores go through the generic paths.
+static bool
+intrinsic_FillDenseElements(JSContext* cx, unsigned argc, Value* vp)
+{
+    CallArgs args = CallArgsFromVp(argc, vp);
+    MOZ_ASSERT(args.length() == 4);
+    MOZ_ASSERT(args[1].isNumber() && args[2].isNumber());
+
+    args.rval().setBoolean(false);
+    if (!args[0].isObject() || !args[0].toObject().is<ArrayObject>())
+        return true;
+
+    Rooted<ArrayObject*> arr(cx, &args[0].toObject().as<ArrayObject>());
+    double from = args[1].toNumber(), to = args[2].toNumber();
+
+    // The conversion of the arguments may have run code that made the array shorter: then the
+    // stores make it longer again.
+    if (!(from < to) || to > arr->length())
+        return true;
+    uint32_t start = uint32_t(from), end = uint32_t(to);
+
+    if (arr->denseElementsAreFrozen() || ObjectMayHaveExtraIndexedProperties(arr))
+        return true;
+
+    AddTypePropertyId(cx, arr, JSID_VOID, args[3]);
+    DenseElementResult result = arr->fillDenseElements(cx, start, end - start, args[3]);
+    args.rval().setBoolean(result == DenseElementResult::Success);
+    return result != DenseElementResult::Failure;
+}
+
 static bool
 intrinsic_IsPackedArray(JSContext* cx, unsigned argc, Value* vp)
 {
@@ -2416,6 +2449,7 @@ static const JSFunctionSpec intrinsic_functions[] = {
                     IntrinsicUnsafeGetBooleanFromReservedSlot),
 
     JS_FN("IsPackedArray",           intrinsic_IsPackedArray,           1,0),
+    JS_FN("FillDenseElements",       intrinsic_FillDenseElements,       4,0),
 
     JS_FN("GetIteratorPrototype",    intrinsic_GetIteratorPrototype,    0,0),
 

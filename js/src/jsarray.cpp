@@ -397,14 +397,16 @@ js::GetElements(JSContext* cx, HandleObject aobj, uint32_t length, Value* vp)
 }
 
 // Set the value of the property at the given index to v. The behavior of this
-// function is currently incoherent and it sometimes defines the property
-// instead. See bug 1163091.
+// function was incoherent and sometimes defined the property instead. See bug 1163091.
+// Jihad: a setter or an element that is not writable on the prototype chain counts too.
 static bool
 SetArrayElement(JSContext* cx, HandleObject obj, double index, HandleValue v)
 {
     MOZ_ASSERT(index >= 0);
 
-    if ((obj->is<ArrayObject>() || obj->is<UnboxedArrayObject>()) && !obj->isIndexed() && index <= UINT32_MAX) {
+    if ((obj->is<ArrayObject>() || obj->is<UnboxedArrayObject>()) && index <= UINT32_MAX &&
+        !ObjectMayHaveExtraIndexedProperties(obj))
+    {
         DenseElementResult result =
             SetOrExtendAnyBoxedOrUnboxedDenseElements(cx, obj, uint32_t(index), v.address(), 1);
         if (result != DenseElementResult::Incomplete)
