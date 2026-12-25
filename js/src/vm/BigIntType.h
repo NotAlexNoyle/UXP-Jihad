@@ -24,6 +24,9 @@
 // Handle future js::gc::MinCellSize, 16 bytes, twice our js:gc:CellSize
 #define js_gc_MinCellSize (js::gc::CellSize*2)
 
+struct JSStructuredCloneReader;
+struct JSStructuredCloneWriter;
+
 namespace JS {
 
 class BigInt;
@@ -366,8 +369,8 @@ class BigInt final : public js::gc::TenuredCell {
   static BigInt* destructivelyTrimHighZeroDigits(js::ExclusiveContext* cx,
                                                  Handle<BigInt*> x);
 
-  friend struct JSStructuredCloneReader;
-  friend struct JSStructuredCloneWriter;
+  friend struct ::JSStructuredCloneReader;
+  friend struct ::JSStructuredCloneWriter;
   template <js::XDRMode mode>
   friend bool js::XDRBigInt(js::XDRState<mode>* xdr, MutableHandle<BigInt*> bi);
 

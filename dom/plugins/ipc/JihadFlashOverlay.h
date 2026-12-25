@@ -96,10 +96,11 @@ Row(const uint16_t* s, uint16_t* d, int32_t count, int32_t srcIsConstant)
             const int16x8_t sA = vreinterpretq_s16_u16(S.val[3]), dA = vreinterpretq_s16_u16(D.val[3]);
             const int16x8_t notSA = vsubq_s16(vdupq_n_s16(255), sA);
             const uint16x8_t half = vshrq_n_u16(D.val[3], 1);
-            for (int c = 0; c < 3; c++) {
-                const int16x8_t sc = vreinterpretq_s16_u16(S.val[c]);
-                D.val[c] = Channel(sc, sA, vreinterpretq_s16_u16(D.val[c]), dA, vsubq_s16(sA, sc), notSA, half);
-            }
+            // written out: with the arrays indexed by a variable the compiler keeps them in memory
+            const int16x8_t s0 = vreinterpretq_s16_u16(S.val[0]), s1 = vreinterpretq_s16_u16(S.val[1]), s2 = vreinterpretq_s16_u16(S.val[2]);
+            D.val[0] = Channel(s0, sA, vreinterpretq_s16_u16(D.val[0]), dA, vsubq_s16(sA, s0), notSA, half);
+            D.val[1] = Channel(s1, sA, vreinterpretq_s16_u16(D.val[1]), dA, vsubq_s16(sA, s1), notSA, half);
+            D.val[2] = Channel(s2, sA, vreinterpretq_s16_u16(D.val[2]), dA, vsubq_s16(sA, s2), notSA, half);
             // 255 stays 255 by the same sum: sA + div(255 * (255 - sA))
             const int16x8_t over = vcombine_s16(DivQ(vmull_s16(vget_low_s16(dA), vget_low_s16(notSA))),
                                                 DivQ(vmull_s16(vget_high_s16(dA), vget_high_s16(notSA))));

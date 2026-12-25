@@ -506,7 +506,7 @@ Boolish(ParseNode* pn, bool isNullish = false)
       }
 
       case PNK_BIGINT:
-        return (pn->as<BigIntLiteral>().box()->value()->isZero()) ? Falsy : Truthy;
+        return (isNullish || !pn->as<BigIntLiteral>().box()->value()->isZero()) ? Truthy : Falsy;
 
       case PNK_STRING:
       case PNK_TEMPLATE_STRING: {

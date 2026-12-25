@@ -2366,6 +2366,15 @@ BigInt* BigInt::truncateAndSubFromPowerOfTwo(ExclusiveContext* cx, HandleBigInt 
   MOZ_ASSERT(bits != 0);
   MOZ_ASSERT(!x->isZero());
 
+  // Jihad (T-673): a width of 2**37 bits and more has a digit count past 32 bits, which a 32-bit size_t cut short.
+  if (bits > MaxBitLength) {
+    if (cx->isJSContext()) {
+      JS_ReportErrorNumberASCII(cx->asJSContext(), GetErrorMessage, nullptr,
+                                JSMSG_BIGINT_TOO_LARGE);
+    }
+    return nullptr;
+  }
+
   size_t resultLength = CeilDiv(bits, DigitBits);
   RootedBigInt result(cx,
                       createUninitialized(cx, resultLength, resultNegative));
@@ -3282,6 +3291,14 @@ static inline BigInt* ParseStringBigIntLiteral(ExclusiveContext* cx,
     return BigInt::zero(cx);
   }
 
+  // Jihad (T-673): the separators of a literal in source are none in a string.
+  for (auto c = start; c < end; c++) {
+    if (*c == '_') {
+      *haveParseError = true;
+      return nullptr;
+    }
+  }
+
   // StringNumericLiteral ::: StrDecimalLiteral, but without Infinity, decimal
   // points, or exponents.  Note that the raw '+' or '-' cases fall through
   // because the string is too short, and eventually signal a parse error.
@@ -3403,12 +3420,17 @@ bool js::XDRBigInt(XDRState<mode>* xdr, MutableHandleBigInt bi) {
       return false;
 
   if (mode == XDR_DECODE) {
-    BigInt* res = BigInt::createUninitialized(cx, digitLength, sign);
+    // Jihad (T-673): the digits were copied into |bi|, which is null here.
+    RootedBigInt res(cx, BigInt::createUninitialized(cx, digitLength, sign));
     if (!res) {
       return xdr->fail(JS::TranscodeResult_Throw);
     }
-    std::uninitialized_copy_n(buf.get(), digitLength, bi->digits().Elements());
-    bi.set(res);
+    std::uninitialized_copy_n(buf.get(), digitLength, res->digits().Elements());
+    BigInt* trimmed = BigInt::destructivelyTrimHighZeroDigits(cx, res);
+    if (!trimmed) {
+      return xdr->fail(JS::TranscodeResult_Throw);
+    }
+    bi.set(trimmed);
   }
 
   return true;

@@ -1822,14 +1822,15 @@ BigInt* JSStructuredCloneReader::readBigInt(uint32_t data) {
     if (length == 0) {
         return BigInt::zero(context());
     }
-    BigInt* result = BigInt::createUninitialized(context(), length, isNegative);
+    RootedBigInt result(context(), BigInt::createUninitialized(context(), length, isNegative));
     if (!result) {
         return nullptr;
     }
     if (!in.readArray(result->digits().data(), length)) {
         return nullptr;
     }
-    return result;
+    // Jihad (T-673): a damaged file may hold zero digits on top, which no BigInt has.
+    return BigInt::destructivelyTrimHighZeroDigits(context(), result);
 }
 
 static uint32_t

@@ -3067,6 +3067,9 @@ GenerateAddSlot(JSContext* cx, MacroAssembler& masm, IonCache::StubAttacher& att
         masm.loadObjProto(first ? object : protoReg, protoReg);
         first = false;
 
+        // Jihad: the chain may have become shorter behind an object whose shape does not tell its prototype.
+        masm.branchTestPtr(Assembler::Zero, protoReg, protoReg, failures);
+
         // Ensure that its shape matches.
         masm.branchTestObjShape(Assembler::NotEqual, protoReg, protoShape, failures);
 

@@ -5087,7 +5087,8 @@ IonBuilder::arithTrySharedStub(bool* emitted, JSOp op,
 
     // Try to emit a shared stub cache.
 
-    if (JitOptions.disableSharedStubs)
+    // Jihad: a negation is made of a multiplication by an int32, which a BigInt may not have: its stub is the only way.
+    if (JitOptions.disableSharedStubs && !(actualOp == JSOP_NEG && right->mightBeType(MIRType::BigInt)))
         return true;
 
     // The actual jsop 'jsop_pos' is not supported yet.

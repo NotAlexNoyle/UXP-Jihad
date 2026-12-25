@@ -300,9 +300,18 @@ extern "C" MOZ_EXPORT void jihad_gpu_give_spare() { sJihadSpareAsked++; }
 
 void JihadGiveSpare(GLContext* aGL)
 {
-    static uint32_t sAnswered = 0;   // the compositor thread's
+    // the compositor thread's: what each context answered last (one, where they share)
+    static std::vector<std::pair<GLContext*, uint32_t>> sAnswered;
     const uint32_t asked = sJihadSpareAsked;
-    if (asked == sAnswered || !aGL) return;
+    if (!asked || !aGL) return;
+    size_t at = 0;
+    while (at < sAnswered.size() && sAnswered[at].first != aGL) ++at;
+    if (at < sAnswered.size() && sAnswered[at].second == asked) return;
+    if (at == sAnswered.size()) {
+        if (at == 16) { sAnswered.clear(); at = 0; }   // contexts long gone
+        sAnswered.push_back(std::make_pair(aGL, 0u));
+    }
+    sAnswered[at].second = asked;
     std::vector<GLuint> mine;
     size_t bytes = 0;
     {
@@ -316,7 +325,6 @@ void JihadGiveSpare(GLContext* aGL)
                 ++i;
             }
         }
-        if (sJihadPool.empty()) sAnswered = asked;
     }
     if (mine.empty() || !aGL->MakeCurrent()) return;
     aGL->fDeleteTextures((GLsizei)mine.size(), mine.data());

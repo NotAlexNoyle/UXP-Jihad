@@ -229,8 +229,8 @@ WebGLRenderbuffer::RenderbufferStorage(const char* funcName, uint32_t samples,
     if (error) {
         const char* errorName = mContext->ErrorName(error);
         mContext->GenerateWarning("%s generated error %s", funcName, errorName);
-        if (error == LOCAL_GL_OUT_OF_MEMORY) {
-          // Truncate.
+        if (error == LOCAL_GL_OUT_OF_MEMORY || mFormat) {
+          // Truncate. (Jihad T-670: after any error, where there was a storage: it went with the old name.)
           mSamples = 0;
           mFormat = nullptr;
           mWidth = 0;
