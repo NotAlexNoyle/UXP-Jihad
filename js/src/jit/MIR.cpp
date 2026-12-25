@@ -5505,15 +5505,25 @@ jit::ElementAccessIsTypedArray(CompilerConstraintList* constraints,
                                MDefinition* obj, MDefinition* id,
                                Scalar::Type* arrayType)
 {
-    (void) constraints;
-    (void) obj;
-    (void) id;
-    (void) arrayType;
+    // Jihad: views of resizable or growable buffers have lengths of their own to work
+    // out, which this path does not know; there are none until the runtime says so
+    // (jit::NoteResizableTypedArray), and then this path is not taken any more.
+    if (GetJitContext()->runtime->hasResizableTypedArrays())
+        return false;
 
-    // Resizable ArrayBuffer and growable SharedArrayBuffer views need dynamic
-    // length/out-of-bounds handling. This older MIR path assumes stable
-    // typed-array length/data slots, so keep element accesses on IC/VM paths.
-    return false;
+    if (obj->mightBeType(MIRType::String))
+        return false;
+
+    if (id->type() != MIRType::Int32 && id->type() != MIRType::Double)
+        return false;
+
+    TemporaryTypeSet* types = obj->resultTypeSet();
+    if (!types)
+        return false;
+
+    // BigInt elements are IonBuilder's to see to, in words.
+    *arrayType = types->getTypedArrayType(constraints);
+    return *arrayType != Scalar::MaxTypedArrayViewType;
 }
 
 bool

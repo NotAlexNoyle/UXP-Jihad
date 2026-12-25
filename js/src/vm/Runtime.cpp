@@ -241,6 +241,7 @@ JSRuntime::JSRuntime(JSRuntime* parentRuntime)
     offthreadIonCompilationEnabled_(true),
     parallelParsingEnabled_(true),
     autoWritableJitCodeActive_(false),
+    hasResizableTypedArrays_(false),
 #ifdef DEBUG
     enteredPolicy(nullptr),
 #endif

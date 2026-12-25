@@ -1190,7 +1190,14 @@ struct JSRuntime : public JS::shadow::Runtime,
 
     bool autoWritableJitCodeActive_;
 
+    // Jihad: whether a typed array over a resizable or growable buffer was ever
+    // made here; see jit::NoteResizableTypedArray. Read by the compiler's thread.
+    mozilla::Atomic<bool> hasResizableTypedArrays_;
+
   public:
+
+    bool hasResizableTypedArrays() const { return hasResizableTypedArrays_; }
+    void setHasResizableTypedArrays() { hasResizableTypedArrays_ = true; }
 
     // Note: these values may be toggled dynamically (in response to about:config
     // prefs changing).

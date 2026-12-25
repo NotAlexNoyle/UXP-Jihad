@@ -63,6 +63,7 @@ class CompileRuntime
 
     bool jitSupportsFloatingPoint();
     bool hadOutOfMemory();
+    bool hasResizableTypedArrays();
     bool profilingScripts();
 
     const JSAtomState& names();

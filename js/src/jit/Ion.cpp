@@ -1381,6 +1381,20 @@ IonScript::unlinkFromRuntime(FreeOp* fop)
 }
 
 void
+jit::NoteResizableTypedArray(JSRuntime* rt)
+{
+    if (rt->hasResizableTypedArrays())
+        return;
+    rt->setHasResizableTypedArrays();
+
+    CancelOffThreadIonCompile(rt);
+    for (ZonesIter zone(rt, SkipAtoms); !zone.done(); zone.next()) {
+        zone->setPreservingCode(false);
+        zone->discardJitCode(rt->defaultFreeOp(), /* discardBaselineCode = */ false);
+    }
+}
+
+void
 jit::ToggleBarriers(JS::Zone* zone, bool needs)
 {
     JSRuntime* rt = zone->runtimeFromMainThread();

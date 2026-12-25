@@ -5177,6 +5177,97 @@ IonBuilder::bigIntFromInt64(int64_t value)
     return ins;
 }
 
+// The place of one of a 64-bit element's two words among an array's words.
+MDefinition*
+IonBuilder::bigIntWordIndex(MDefinition* index, int32_t word)
+{
+    MConstant* one = MConstant::New(alloc(), Int32Value(1));
+    current->add(one);
+    MLsh* twice = MLsh::New(alloc(), index, one);
+    twice->setInt32Specialization();
+    current->add(twice);
+    if (!word)
+        return twice;
+    MBitOr* odd = MBitOr::New(alloc(), twice, one);
+    odd->setInt32Specialization();
+    current->add(odd);
+    return odd;
+}
+
+// An element of a BigInt64Array or a BigUint64Array: its two words.
+bool
+IonBuilder::bigIntTryTypedGetElem(bool* emitted, MDefinition* obj, MDefinition* index, bool isSigned)
+{
+    if (!canUseBigIntWords() || bytecodeTypes(pc)->hasType(TypeSet::UndefinedType()))
+        return true;
+
+    MInstruction* idInt32 = MToInt32::New(alloc(), index);
+    current->add(idInt32);
+    index = idInt32;
+
+    MInstruction* length;
+    MInstruction* elements;
+    addTypedArrayLengthAndData(obj, DoBoundsCheck, &index, &length, &elements);
+
+    MInstruction* words[2];
+    for (int32_t i = 0; i < 2; i++) {
+        MLoadUnboxedScalar* load =
+            MLoadUnboxedScalar::New(alloc(), elements, bigIntWordIndex(index, i), Scalar::Int32);
+        load->setResultType(MIRType::Int32);
+        current->add(load);
+        words[i] = load;
+    }
+
+    MBigIntFromWords* made = MBigIntFromWords::New(alloc(), words[0], words[1], isSigned);
+    current->add(made);
+    current->push(made);
+
+    trackOptimizationSuccess();
+    *emitted = true;
+    return true;
+}
+
+bool
+IonBuilder::bigIntTryTypedSetElem(bool* emitted, MDefinition* obj, MDefinition* index, MDefinition* value)
+{
+    if (!canUseBigIntWords() || value->type() != MIRType::BigInt)
+        return true;
+    SetElemICInspector icInspect(inspector->setElemICInspector(pc));
+    if (icInspect.sawOOBTypedArrayWrite())
+        return true;
+
+    MInstruction* idInt32 = MToInt32::New(alloc(), index);
+    current->add(idInt32);
+    index = idInt32;
+
+    MInstruction* length;
+    MInstruction* elements;
+    addTypedArrayLengthAndData(obj, DoBoundsCheck, &index, &length, &elements);
+
+    // Nothing that may bail out stands between the two stores.
+    MDefinition* at[2];
+    MInstruction* words[2];
+    for (int32_t i = 0; i < 2; i++) {
+        at[i] = bigIntWordIndex(index, i);
+        words[i] = MBigIntWord::New(alloc(), value, i);
+        current->add(words[i]);
+    }
+    MStoreUnboxedScalar* store = nullptr;
+    for (int32_t i = 0; i < 2; i++) {
+        store = MStoreUnboxedScalar::New(alloc(), elements, at[i], words[i], Scalar::Int32,
+                                         MStoreUnboxedScalar::TruncateInput);
+        current->add(store);
+    }
+    current->push(value);
+
+    if (!resumeAfter(store))
+        return false;
+
+    trackOptimizationSuccess();
+    *emitted = true;
+    return true;
+}
+
 bool
 IonBuilder::bigIntTryBinary(bool* emitted, JSOp op, MDefinition* left, MDefinition* right)
 {
@@ -9842,7 +9933,7 @@ JSObject*
 IonBuilder::getStaticTypedArrayObject(MDefinition* obj, MDefinition* index)
 {
     Scalar::Type arrayType;
-    if (!ElementAccessIsTypedArray(constraints(), obj, index, &arrayType)) {
+    if (!ElementAccessIsTypedArray(constraints(), obj, index, &arrayType) || Scalar::isBigIntType(arrayType)) {
         trackOptimizationOutcome(TrackedOutcome::AccessNotTypedArray);
         return nullptr;
     }
@@ -9941,6 +10032,9 @@ IonBuilder::getElemTryTypedArray(bool* emitted, MDefinition* obj, MDefinition* i
         trackOptimizationOutcome(TrackedOutcome::AccessNotTypedArray);
         return true;
     }
+
+    if (Scalar::isBigIntType(arrayType))
+        return bigIntTryTypedGetElem(emitted, obj, index, arrayType == Scalar::BigInt64);
 
     // Emit typed getelem variant.
     if (!jsop_getelem_typed(obj, index, arrayType))
@@ -10704,6 +10798,9 @@ IonBuilder::setElemTryTypedArray(bool* emitted, MDefinition* object,
         trackOptimizationOutcome(TrackedOutcome::AccessNotTypedArray);
         return true;
     }
+
+    if (Scalar::isBigIntType(arrayType))
+        return bigIntTryTypedSetElem(emitted, object, index, value);
 
     // Emit typed setelem variant.
     if (!jsop_setelem_typed(arrayType, object, index, value))

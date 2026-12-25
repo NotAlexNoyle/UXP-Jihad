@@ -118,6 +118,12 @@ CompileRuntime::hadOutOfMemory()
 }
 
 bool
+CompileRuntime::hasResizableTypedArrays()
+{
+    return runtime()->hasResizableTypedArrays();
+}
+
+bool
 CompileRuntime::profilingScripts()
 {
     return runtime()->profilingScripts;

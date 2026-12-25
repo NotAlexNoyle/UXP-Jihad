@@ -141,6 +141,12 @@ void Invalidate(JSContext* cx, JSScript* script, bool resetUses = true,
 
 void ToggleBarriers(JS::Zone* zone, bool needs);
 
+// Jihad: called before the first typed array over a resizable or growable buffer is
+// made. Until then Ion reads and writes typed arrays' elements and lengths inline, by
+// slots that change only when a buffer is detached; the code made so is given up here,
+// and none is made after, as pages without such buffers have to pay nothing for them.
+void NoteResizableTypedArray(JSRuntime* rt);
+
 class IonBuilder;
 class MIRGenerator;
 class LIRGraph;

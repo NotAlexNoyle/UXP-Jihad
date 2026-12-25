@@ -518,6 +518,9 @@ class IonBuilder
     // Jihad (T-673): BigInts of 64 bits in pairs of words, see JihadBigInt.cpp.
     bool canUseBigIntWords();
     MInstruction* bigIntFromInt64(int64_t value);
+    [[nodiscard]] bool bigIntTryTypedGetElem(bool* emitted, MDefinition* obj, MDefinition* index, bool isSigned);
+    [[nodiscard]] bool bigIntTryTypedSetElem(bool* emitted, MDefinition* obj, MDefinition* index, MDefinition* value);
+    MDefinition* bigIntWordIndex(MDefinition* index, int32_t word);
     [[nodiscard]] bool bigIntTryBinary(bool* emitted, JSOp op, MDefinition* left, MDefinition* right);
 
     // jsop_inc_or_dec helpers.
