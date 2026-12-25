@@ -410,6 +410,11 @@ template <typename CharT>
 bool
 StringIsTypedArrayIndex(const CharT* s, size_t length, uint64_t* indexp);
 
+// Jihad: whether |s| is a number as Number::toString writes it, but no index: "1.5",
+// "1e+21", "NaN", "-Infinity". A typed array has no element there and makes no property.
+bool
+StringIsCanonicalNumber(const Latin1Char* s, size_t length, uint64_t* indexp);
+
 inline bool
 IsTypedArrayIndex(jsid id, uint64_t* indexp)
 {
@@ -429,9 +434,11 @@ IsTypedArrayIndex(jsid id, uint64_t* indexp)
 
     if (atom->hasLatin1Chars()) {
         const Latin1Char* s = atom->latin1Chars(nogc);
-        if (!JS7_ISDEC(*s) && *s != '-')
+        if (!JS7_ISDEC(*s) && *s != '-' && *s != 'I' && *s != 'N')
             return false;
-        return StringIsTypedArrayIndex(s, length, indexp);
+        // A number of 16 digits or more may be written otherwise than it was read.
+        return (length < 16 && StringIsTypedArrayIndex(s, length, indexp)) ||
+               StringIsCanonicalNumber(s, length, indexp);
     }
 
     const char16_t* s = atom->twoByteChars(nogc);

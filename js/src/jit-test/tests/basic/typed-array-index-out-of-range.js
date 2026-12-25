@@ -20,17 +20,16 @@ var bigint = "" + Math.pow(2, 53);
 x[bigint] = "twelve";
 assertEq(x[bigint], undefined);
 
+// As a string these digits are no number's own way of writing it: 1e+22 is.
 x["9999999999999999999999"] = "twelve";
-assertEq(x["9999999999999999999999"], undefined);
-
-// Except when their toString() makes them not look like integers!
+assertEq(x["9999999999999999999999"], "twelve");
 x[9999999999999999999999] = "twelve";
-assertEq(x[9999999999999999999999], "twelve");
+assertEq(x[9999999999999999999999], undefined);
 
-// Infinity and -Infinity maybe are supposed to be integers, but they aren't currently.
+// Every number as Number::toString writes it is an index of a typed array (ES2017 9.4.5).
 
-x["Infinity"] = "twelve";
-assertEq(x["Infinity"], "twelve");
-
-x["-Infinity"] = "twelve";
-assertEq(x["-Infinity"], "twelve");
+for (var name of ["Infinity", "-Infinity", "NaN", "1.5", "-0", "1e+22"]) {
+    x[name] = "twelve";
+    assertEq(x[name], undefined);
+    assertEq(name in x, false);
+}

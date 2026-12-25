@@ -4394,8 +4394,12 @@ static bool
 IsTypedArrayElementSetInlineable(JSObject* obj, const Value& idval, const Value& value)
 {
     // Don't bother attaching stubs for assigning strings, objects or symbols.
+    // Jihad: nor BigInts, nor anything to an array of BigInts. The stub cut the value to
+    // an int32 and stored nothing where a TypeError is due, and had no conversion of a
+    // BigInt to a floating point number at all.
     return obj->is<TypedArrayObject>() && idval.isInt32() &&
-           !value.isString() && !value.isObject() && !value.isSymbol();
+           !value.isString() && !value.isObject() && !value.isSymbol() && !value.isBigInt() &&
+           !Scalar::isBigIntType(obj->as<TypedArrayObject>().type());
 }
 
 static void
@@ -4596,7 +4600,7 @@ GenerateSetTypedArrayElement(JSContext* cx, MacroAssembler& masm, IonCache::Stub
                              const ConstantOrRegister& value, Register tempUnbox, Register temp,
                              FloatRegister tempDouble, FloatRegister tempFloat32)
 {
-    Label failures, done, popObjectAndFail;
+    Label failures, done, popObjectAndFail, outOfBounds;
 
     // Guard on the shape.
     Shape* shape = tarr->as<TypedArrayObject>().lastProperty();
@@ -4620,7 +4624,10 @@ GenerateSetTypedArrayElement(JSContext* cx, MacroAssembler& masm, IonCache::Stub
     // Guard on the length.
     Address length(object, TypedArrayObject::lengthOffset());
     masm.unboxInt32(length, temp);
-    masm.branch32(Assembler::BelowOrEqual, temp, indexReg, &done);
+    // Jihad: a write out of bounds stores nothing, but converts its value: only a number
+    // needs no conversion that a page could notice.
+    masm.branch32(Assembler::BelowOrEqual, temp, indexReg,
+                  value.constant() || !value.reg().hasValue() ? &done : &outOfBounds);
 
     // Load the elements vector.
     Register elements = temp;
@@ -4668,6 +4675,12 @@ GenerateSetTypedArrayElement(JSContext* cx, MacroAssembler& masm, IonCache::Stub
     // Out-of-bound writes jump here as they are no-ops.
     masm.bind(&done);
     attacher.jumpRejoin(masm);
+
+    if (outOfBounds.used()) {
+        masm.bind(&outOfBounds);
+        masm.branchTestNumber(Assembler::NotEqual, value.reg().valueReg(), &failures);
+        attacher.jumpRejoin(masm);
+    }
 
     if (popObjectAndFail.used()) {
         masm.bind(&popObjectAndFail);

@@ -3296,7 +3296,20 @@ ICSetElem_TypedArray::Compiler::generateStubCode(MacroAssembler& masm)
     if (expectOutOfBounds_) {
         MOZ_ASSERT(layout_ == Layout_TypedArray);
         masm.bind(&oobWrite);
+
+        // Jihad: nothing is stored, but the value is still converted: an object runs its
+        // valueOf and a value of the wrong kind throws. Only the kinds that do neither
+        // end here.
+        Label otherKind;
+        Register tag = masm.extractTag(Address(masm.getStackPointer(), ICStackValueOffset), scratchReg);
+        if (Scalar::isBigIntType(type_))
+            masm.branchTestBigInt(Assembler::NotEqual, tag, &otherKind);
+        else
+            masm.branchTestNumber(Assembler::NotEqual, tag, &otherKind);
         EmitReturnFromIC(masm);
+
+        masm.bind(&otherKind);
+        EmitStubGuardFailure(masm);
     }
     return true;
 }

@@ -525,7 +525,8 @@ class StringToDoubleConverter {
   const char* const infinity_symbol_;
   const char* const nan_symbol_;
 
-  double StringToIeee(const char* buffer,
+  // Jihad: exported as the other conversion's functions are, js/src uses it.
+  MFBT_API double StringToIeee(const char* buffer,
                       int length,
                       int* processed_characters_count,
                       bool read_as_double) const;

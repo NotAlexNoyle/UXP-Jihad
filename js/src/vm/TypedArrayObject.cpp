@@ -7,6 +7,7 @@
 
 #include "mozilla/Alignment.h"
 #include "mozilla/Casting.h"
+#include "mozilla/double-conversion.h"
 #include "mozilla/FloatingPoint.h"
 #include "mozilla/PodOperations.h"
 
@@ -3397,6 +3398,36 @@ js::StringIsTypedArrayIndex(const char16_t* s, size_t length, uint64_t* indexp);
 
 template bool
 js::StringIsTypedArrayIndex(const Latin1Char* s, size_t length, uint64_t* indexp);
+
+bool
+js::StringIsCanonicalNumber(const Latin1Char* s, size_t length, uint64_t* indexp)
+{
+    using double_conversion::DoubleToStringConverter;
+    using double_conversion::StringBuilder;
+    using double_conversion::StringToDoubleConverter;
+
+    // The longest is of 25 characters: -1.2345678901234567e-123 and the like.
+    char written[32];
+    if (length == 0 || length >= sizeof(written))
+        return false;
+
+    const char* chars = reinterpret_cast<const char*>(s);
+    StringToDoubleConverter reader(StringToDoubleConverter::NO_FLAGS, 0.0, JS::GenericNaN(), "Infinity", "NaN");
+    int read = 0;
+    double d = reader.StringToDouble(chars, int(length), &read);
+    if (size_t(read) != length)
+        return false;
+
+    StringBuilder builder(written, sizeof(written));
+    if (!DoubleToStringConverter::EcmaScriptConverter().ToShortest(d, &builder))
+        return false;
+    size_t n = builder.position();
+    if (n != length || memcmp(builder.Finalize(), chars, n) != 0)
+        return false;
+
+    *indexp = UINT64_MAX;
+    return true;
+}
 
 bool js::SetTypedArrayElement(JSContext* cx, Handle<TypedArrayObject*> obj,
                               uint64_t index, HandleValue v, ObjectOpResult& result)

@@ -2519,6 +2519,19 @@ js::NativeSetProperty(JSContext* cx, HandleNativeObject obj, HandleId id, Handle
         // the prototype chain.
         RootedObject proto(cx, done ? nullptr : pobj->staticPrototype());
         if (!proto) {
+            // Jihad: a typed array has no element there and makes none. Its own [[Set]]
+            // converts the value all the same (it may throw, or make the array longer);
+            // from a typed array on the prototype chain nothing happens at all.
+            uint64_t index;
+            if (done && pobj->is<TypedArrayObject>() && IsTypedArrayIndex(id, &index)) {
+                if (receiver.isObject() && &receiver.toObject() == pobj) {
+                    Rooted<TypedArrayObject*> tobj(cx, &pobj->as<TypedArrayObject>());
+                    if (!SetTypedArrayElement(cx, tobj, index, v, result))
+                        return false;
+                }
+                return result.succeed();
+            }
+
             // Step 4.d.i (and step 5).
             return SetNonexistentProperty(cx, id, v, receiver, qualified, result);
         }
