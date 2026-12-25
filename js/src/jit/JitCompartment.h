@@ -417,6 +417,8 @@ struct CacheIRStubKey : public DefaultHasher<CacheIRStubKey> {
     }
 };
 
+class AutoWritableJitPools;
+
 class JitCompartment
 {
     friend class JitActivation;
@@ -522,7 +524,7 @@ class JitCompartment
         return baselineSetPropReturnAddr_;
     }
 
-    void toggleBarriers(bool enabled);
+    void toggleBarriers(bool enabled, AutoWritableJitPools& pools);
 
   public:
     JitCompartment();
@@ -616,6 +618,41 @@ class MOZ_STACK_CLASS AutoWritableJitCode
         if (!ExecutableAllocator::makeExecutable(addr_, size_))
             MOZ_CRASH();
         rt_->toggleAutoWritableJitCodeActive(false);
+    }
+};
+
+// Jihad: writable code for a change in many places. Each pool (64 KB of code) is
+// opened at the first of its codes that is changed, and all are closed together at
+// the end: a barrier switch of thousands of scripts and stubs, at the start and at
+// the end of every collection, made two system calls for each of them.
+class MOZ_STACK_CLASS AutoWritableJitPools
+{
+    JSRuntime* rt_;
+    JitRuntime::AutoPreventBackedgePatching preventPatching_;
+    Vector<ExecutablePool*, 64, SystemAllocPolicy> pools_;
+
+  public:
+    explicit AutoWritableJitPools(JSRuntime* rt)
+      : rt_(rt), preventPatching_(rt)
+    {}
+
+    // What the change of |code| has to do about its pages itself.
+    ReprotectCode open(JitCode* code) {
+        ExecutablePool* pool = code->pool();
+        if (code->hasPreBarriers() && !pool->isMarked()) {
+            if (!pools_.append(pool))
+                return Reprotect;
+            pool->mark();
+            ExecutableAllocator::reprotectPool(rt_, pool, ProtectionSetting::Writable);
+        }
+        return DontReprotect;
+    }
+
+    ~AutoWritableJitPools() {
+        for (ExecutablePool* pool : pools_) {
+            ExecutableAllocator::reprotectPool(rt_, pool, ProtectionSetting::Executable);
+            pool->unmark();
+        }
     }
 };
 

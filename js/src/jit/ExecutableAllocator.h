@@ -189,9 +189,9 @@ class ExecutableAllocator
     ExecutablePool* createPool(size_t n);
     ExecutablePool* poolForSize(size_t n);
 
+  public:
     static void reprotectPool(JSRuntime* rt, ExecutablePool* pool, ProtectionSetting protection);
 
-  public:
     [[nodiscard]]
     static bool makeWritable(void* start, size_t size)
     {

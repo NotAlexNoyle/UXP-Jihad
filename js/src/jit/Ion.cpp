@@ -712,24 +712,24 @@ JitCompartment::sweep(FreeOp* fop, JSCompartment* compartment)
 }
 
 void
-JitCompartment::toggleBarriers(bool enabled)
+JitCompartment::toggleBarriers(bool enabled, AutoWritableJitPools& pools)
 {
     // Toggle barriers in compartment wide stubs that have patchable pre barriers.
     if (regExpMatcherStub_)
-        regExpMatcherStub_->togglePreBarriers(enabled, Reprotect);
+        regExpMatcherStub_->togglePreBarriers(enabled, pools.open(regExpMatcherStub_));
     if (regExpSearcherStub_)
-        regExpSearcherStub_->togglePreBarriers(enabled, Reprotect);
+        regExpSearcherStub_->togglePreBarriers(enabled, pools.open(regExpSearcherStub_));
     if (regExpTesterStub_)
-        regExpTesterStub_->togglePreBarriers(enabled, Reprotect);
+        regExpTesterStub_->togglePreBarriers(enabled, pools.open(regExpTesterStub_));
 
     // Toggle barriers in baseline IC stubs.
     for (ICStubCodeMap::Enum e(*stubCodes_); !e.empty(); e.popFront()) {
         JitCode* code = *e.front().value().unsafeGet();
-        code->togglePreBarriers(enabled, Reprotect);
+        code->togglePreBarriers(enabled, pools.open(code));
     }
     for (CacheIRStubCodeMap::Enum e(*cacheIRStubCodes_); !e.empty(); e.popFront()) {
         JitCode* code = *e.front().value().unsafeGet();
-        code->togglePreBarriers(enabled, Reprotect);
+        code->togglePreBarriers(enabled, pools.open(code));
     }
 }
 
@@ -1387,16 +1387,18 @@ jit::ToggleBarriers(JS::Zone* zone, bool needs)
     if (!rt->hasJitRuntime())
         return;
 
+    AutoWritableJitPools pools(rt);
+
     for (auto script = zone->cellIter<JSScript>(); !script.done(); script.next()) {
         if (script->hasIonScript())
-            script->ionScript()->toggleBarriers(needs);
+            script->ionScript()->toggleBarriers(needs, pools.open(script->ionScript()->method()));
         if (script->hasBaselineScript())
-            script->baselineScript()->toggleBarriers(needs);
+            script->baselineScript()->toggleBarriers(needs, pools.open(script->baselineScript()->method()));
     }
 
     for (CompartmentsInZoneIter comp(zone); !comp.done(); comp.next()) {
         if (comp->jitCompartment())
-            comp->jitCompartment()->toggleBarriers(needs);
+            comp->jitCompartment()->toggleBarriers(needs, pools);
     }
 }
 

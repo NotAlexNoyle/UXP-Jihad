@@ -122,6 +122,8 @@ class JitCode : public gc::TenuredCell
     }
 
     void togglePreBarriers(bool enabled, ReprotectCode reprotect);
+    bool hasPreBarriers() const { return preBarrierTableBytes_ != 0; }
+    ExecutablePool* pool() const { return pool_; }
 
     // If this JitCode object has been, effectively, corrupted due to
     // invalidation patching, then we have to remember this so we don't try and
