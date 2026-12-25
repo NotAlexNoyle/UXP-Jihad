@@ -10,9 +10,14 @@
 #include "mozilla/SizePrintfMacros.h"
 #include "mozilla/ThreadLocal.h"
 
+#include <fcntl.h>
+#include <sys/time.h>
+#include <unistd.h>
+
 #include "jscompartment.h"
 #include "jsgc.h"
 #include "jsprf.h"
+#include "jsstr.h"
 
 #include "gc/Marking.h"
 #include "jit/AliasAnalysis.h"
@@ -3642,3 +3647,36 @@ jit::JitSupportsAtomics()
 // If you change these, please also change the comment in TempAllocator.
 /* static */ const size_t TempAllocator::BallastSize            = 16 * 1024;
 /* static */ const size_t TempAllocator::PreferredLifoChunkSize = 32 * 1024;
+
+void
+jit::JihadMapCode(JSScript* script, JitCode* code, const char* kind)
+{
+    // Opened once a process, by whichever thread compiles first (two at once both append: the lines stay whole).
+    static int fd = -2;
+    if (fd == -2) {
+        const char* path = getenv("JIHAD_JITMAP");
+        fd = path && *path ? open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644) : -1;
+    }
+    if (fd < 0)
+        return;
+    char name[80] = "-";
+    JSFunction* fun = script ? script->functionNonDelazifying() : nullptr;
+    if (fun && fun->displayAtom())
+        PutEscapedString(name, sizeof name, fun->displayAtom(), 0);
+    for (char* c = name; *c; c++) {
+        if (*c == ' ')
+            *c = '_';
+    }
+    const char* file = script && script->filename() ? script->filename() : "-";
+    if (const char* slash = strrchr(file, '/'))
+        file = slash + 1;
+    struct timeval now;
+    gettimeofday(&now, nullptr);
+    char line[256];
+    int n = snprintf(line, sizeof line, "%lld %p %u %s %s %.80s:%u\n",
+                     (long long) now.tv_sec * 1000 + now.tv_usec / 1000, (void*) code->raw(),
+                     unsigned(code->instructionsSize()), kind, name, file,
+                     script ? unsigned(script->lineno()) : 0);
+    if (n > 0 && write(fd, line, size_t(n) < sizeof line ? size_t(n) : sizeof line - 1) < 0)
+        fd = -1;
+}

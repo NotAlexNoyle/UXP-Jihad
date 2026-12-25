@@ -327,6 +327,7 @@ IonCache::linkAndAttachStub(JSContext* cx, MacroAssembler& masm, StubAttacher& a
                 this, attachKind, CacheName(kind()), code->raw());
     }
 
+    JihadMapCode(script_, code, CacheName(kind()));
 #ifdef JS_ION_PERF
     writePerfSpewerJitCodeProfile(code, "IonCache");
 #endif

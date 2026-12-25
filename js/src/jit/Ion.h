@@ -215,6 +215,10 @@ bool JitSupportsUnalignedAccesses();
 bool JitSupportsSimd();
 bool JitSupportsAtomics();
 
+// Jihad (T-670): with JIHAD_JITMAP=FILE in the environment every piece of compiled code is written there as it is made
+// ("MS ADDRESS SIZE KIND NAME FILE:LINE"), so that a thread sampled from outside can be read by the page's functions.
+void JihadMapCode(JSScript* script, JitCode* code, const char* kind);
+
 } // namespace jit
 } // namespace js
 

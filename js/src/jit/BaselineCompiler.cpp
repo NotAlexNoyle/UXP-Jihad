@@ -224,6 +224,7 @@ BaselineCompiler::compile()
     JitSpew(JitSpew_BaselineScripts, "Created BaselineScript %p (raw %p) for %s:%" PRIuSIZE,
             (void*) baselineScript.get(), (void*) code->raw(),
             script->filename(), script->lineno());
+    JihadMapCode(script, code, "baseline");
 
 #ifdef JS_ION_PERF
     writePerfSpewerBaselineProfile(script, code);

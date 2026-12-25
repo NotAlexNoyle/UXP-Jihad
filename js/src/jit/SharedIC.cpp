@@ -722,6 +722,7 @@ ICStubCompiler::getStubCode()
     MOZ_ASSERT(entersStubFrame_ == ICStub::CanMakeCalls(kind));
     MOZ_ASSERT(!inStubFrame_);
 
+    JihadMapCode(nullptr, newStubCode, ICStub::KindString(kind));
 #ifdef JS_ION_PERF
     writePerfSpewerJitCodeProfile(newStubCode, "BaselineIC");
 #endif

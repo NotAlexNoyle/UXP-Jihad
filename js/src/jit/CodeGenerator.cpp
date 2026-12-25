@@ -9723,6 +9723,7 @@ CodeGenerator::link(JSContext* cx, CompilerConstraintList* constraints)
     ionScript->setInvalidationEpilogueOffset(invalidate_.offset());
 
     ionScript->setDeoptTable(deoptTable_);
+    JihadMapCode(script, code, "ion");
 
 #if defined(JS_ION_PERF)
     if (PerfEnabled())
