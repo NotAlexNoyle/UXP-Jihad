@@ -18,6 +18,10 @@
 
 #include "wasm/WasmInstance.h"
 
+#include "mozilla/Atomics.h"
+
+#include <time.h>
+
 #include "jit/BaselineJIT.h"
 #include "jit/JitCommon.h"
 #include "wasm/WasmModule.h"
@@ -282,12 +286,35 @@ Instance::callImport_f64(Instance* instance, int32_t funcImportIndex, int32_t ar
     return ToNumber(cx, rval, (double*)argv);
 }
 
+static mozilla::Atomic<int64_t> sRefuseGrowthUntilMs(0);
+
+static int64_t
+MonotonicMs()
+{
+#ifdef CLOCK_MONOTONIC
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return int64_t(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+#else
+    return 0;
+#endif
+}
+
+JS_FRIEND_API(void)
+js::JihadRefuseWasmGrowth(int64_t untilMs)
+{
+    sRefuseGrowthUntilMs = untilMs;
+}
+
 /* static */ uint32_t
 Instance::growMemory_i32(Instance* instance, uint32_t delta)
 {
     MOZ_ASSERT(!instance->isAsmJS());
 
     JSContext* cx = instance->cx();
+    if (delta && sRefuseGrowthUntilMs && !cx->runtime()->parentRuntime && MonotonicMs() < sRefuseGrowthUntilMs)
+        return uint32_t(-1);
+
     RootedWasmMemoryObject memory(cx, instance->memory_);
 
     uint32_t ret = WasmMemoryObject::grow(memory, delta, cx);

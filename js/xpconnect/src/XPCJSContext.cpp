@@ -1254,6 +1254,7 @@ namespace mozilla { namespace dom { size_t JihadDropBlobPages(); } }   // Jihad:
 // itself, so a later, innocent script is not stopped by it.
 static mozilla::Atomic<JSContext*> sJihadMainCx(nullptr);
 static mozilla::Atomic<int64_t> sJihadStopUntilMs(0);
+static mozilla::Atomic<bool> sJihadStopAtOnce(false);
 
 static int64_t
 JihadNowMs()
@@ -1263,13 +1264,43 @@ JihadNowMs()
     return int64_t(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
 }
 
-extern "C" MOZ_EXPORT void
-jihad_js_stop_scripts()
+static void
+JihadStopScripts(bool atOnce)
 {
+    sJihadStopAtOnce = atOnce;
     sJihadStopUntilMs = JihadNowMs() + 3000;
+    if (atOnce)
+        js::JihadRefuseWasmGrowth(sJihadStopUntilMs);
     JSContext* cx = sJihadMainCx;
     if (cx)
         JS_RequestInterruptCallback(cx);
+}
+
+extern "C" MOZ_EXPORT void
+jihad_js_stop_scripts()
+{
+    JihadStopScripts(false);
+}
+
+// For a page that takes all the memory there is within a second or two: a WebAssembly module ate 300 MB before it had run
+// for the 2 s asked for in InterruptCallback, was let go on, and the device answered nobody (T-751, m1).
+extern "C" MOZ_EXPORT void
+jihad_js_stop_scripts_now()
+{
+    JihadStopScripts(true);
+}
+
+// The stop last asked for has reached no script yet and its window is open: the interrupt is asked for once more, for one that
+// comes while the thread is outside a WebAssembly module's own code is not seen by the module. 0: nothing more to ask.
+extern "C" MOZ_EXPORT int
+jihad_js_stop_again()
+{
+    if (!sJihadStopUntilMs || JihadNowMs() >= sJihadStopUntilMs)
+        return 0;
+    JSContext* cx = sJihadMainCx;
+    if (cx)
+        JS_RequestInterruptCallback(cx);
+    return 1;
 }
 
 // Jihad (T-666, cavekit-eaglercraft.md R2): the memory guard's softer step, before it stops a script. A content script
@@ -1387,17 +1418,19 @@ XPCJSContext::InterruptCallback(JSContext* cx)
         JihadCollect(cx, "in the running script");
     }
 
-    // Only a script that has run for 2 s or more in this task: the guard is after a long task, and a script that has
+    // Asked for at once (jihad_js_stop_scripts_now), whatever content script runs is ended, however short it has run.
+    // Else only a script that has run for 2 s or more in this task: the guard is after a long task, and a script that has
     // just begun inside the window (the window was opened while nothing ran) is not the one that took the memory
     // (Codex review 2026-11-19). The window it ran in is told to the embedder on the next turn of the event loop
     // ("jihad-memory-script-stopped", the outer window as the subject), so the page shed is that one, not merely the
     // newest.
     if (sJihadStopUntilMs && JihadNowMs() < sJihadStopUntilMs &&
         nsContentUtils::IsInitialized() && !nsContentUtils::IsCallerChrome() &&
-        !self->mSlowScriptCheckpoint.IsNull() &&
-        (TimeStamp::NowLoRes() - self->mSlowScriptCheckpoint).ToSeconds() >= 2.0)
+        (sJihadStopAtOnce || (!self->mSlowScriptCheckpoint.IsNull() &&
+                              (TimeStamp::NowLoRes() - self->mSlowScriptCheckpoint).ToSeconds() >= 2.0)))
     {
         sJihadStopUntilMs = 0;
+        js::JihadRefuseWasmGrowth(0);
         nsGlobalWindow* win = xpc::CurrentWindowOrNull(cx);
         nsCOMPtr<nsPIDOMWindowOuter> outer = win ? win->GetOuterWindow() : nullptr;
         if (outer) {

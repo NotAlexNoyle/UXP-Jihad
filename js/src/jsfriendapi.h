@@ -676,6 +676,12 @@ NotifyAnimationActivity(JSObject* obj);
 extern JS_FRIEND_API(void)
 JihadSayIonJobs(JSContext* cx, char* buffer, size_t size);
 
+// Jihad: until then (CLOCK_MONOTONIC, ms; 0: no more) a WebAssembly module on the main thread is refused more memory by its
+// grow_memory: the embedder is ending the running script for the memory it takes. A module sees an interrupt only in its own
+// code, and one that grows is in the copying of its memory most of the time. Any thread may call it.
+extern JS_FRIEND_API(void)
+JihadRefuseWasmGrowth(int64_t untilMs);
+
 /*
  * Jihad (T-755): called on the context whose page or worker compiled a WebAssembly module of 1024 bytes or more that was
  * refused for a feature this engine lacks. It must run no script. Set once, before any script runs.
