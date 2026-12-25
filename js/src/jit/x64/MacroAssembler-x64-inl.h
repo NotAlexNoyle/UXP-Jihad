@@ -398,6 +398,7 @@ void
 MacroAssembler::rotateLeft64(Register count, Register64 src, Register64 dest)
 {
     MOZ_ASSERT(count == ecx, "defineFixed(ecx)");
+    MOZ_ASSERT(src == dest);
 
     rolq_cl(dest.reg);
 }
@@ -413,6 +414,7 @@ void
 MacroAssembler::rotateRight64(Register count, Register64 src, Register64 dest)
 {
     MOZ_ASSERT(count == ecx, "defineFixed(ecx)");
+    MOZ_ASSERT(src == dest);
 
     rorq_cl(dest.reg);
 }

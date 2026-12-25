@@ -339,7 +339,7 @@ class AddPropertyCache
     };
 
   private:
-    static const size_t NumEntries = 1024;
+    static const size_t NumEntries = 4096;
     mozilla::UniquePtr<Entry[], JS::FreePolicy> entries_;
 
   public:
@@ -360,6 +360,8 @@ class AddPropertyCache
         if (entries_)
             mozilla::PodZero(entries_.get(), NumEntries);
     }
+
+    size_t sizeOfExcludingThis(mozilla::MallocSizeOf mallocSizeOf) const { return mallocSizeOf(entries_.get()); }
 };
 
 class ContextCaches

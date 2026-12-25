@@ -483,6 +483,7 @@ void
 MacroAssembler::rotateLeft64(Register count, Register64 src, Register64 dest, Register temp)
 {
     MOZ_ASSERT(count == ecx, "defineFixed(ecx)");
+    MOZ_ASSERT(src == dest);
 
     Label done;
 
@@ -501,6 +502,7 @@ void
 MacroAssembler::rotateRight64(Register count, Register64 src, Register64 dest, Register temp)
 {
     MOZ_ASSERT(count == ecx, "defineFixed(ecx)");
+    MOZ_ASSERT(src == dest);
 
     Label done;
 

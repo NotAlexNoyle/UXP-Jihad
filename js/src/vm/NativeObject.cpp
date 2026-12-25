@@ -2637,7 +2637,8 @@ FillAddPropertyEntry(JSContext* cx, AddPropertyCache::Entry* entry, PlainObject*
     {
         return;
     }
-    if (!shape->hasSlot() || !shape->hasDefaultGetter() || !shape->hasDefaultSetter() || !shape->writable() ||
+    if (shape->getObjectFlags() != oldShape->getObjectFlags() ||
+        !shape->hasSlot() || !shape->hasDefaultGetter() || !shape->hasDefaultSetter() || !shape->writable() ||
         !shape->configurable() || !shape->enumerable() || !obj->nonProxyIsExtensible())
     {
         return;
@@ -2652,7 +2653,7 @@ FillAddPropertyEntry(JSContext* cx, AddPropertyCache::Entry* entry, PlainObject*
     MOZ_ASSERT(!obj->getClass()->getAddProperty());
     MOZ_ASSERT(!ClassMayResolveId(cx->names(), obj->getClass(), id, obj));
 
-    AddPropertyCache::Entry e;
+    AddPropertyCache::Entry e = {};
     e.group = oldGroup;
     e.oldShape = oldShape;
     e.newShape = shape;
@@ -2665,9 +2666,15 @@ FillAddPropertyEntry(JSContext* cx, AddPropertyCache::Entry* entry, PlainObject*
         {
             return;
         }
+        // Script run inside the set may have changed the chain: only what an
+        // ordinary set passes over, a writable data property. An accessor
+        // without a setter has the default setter here and refuses the set.
         Shape* found = proto->as<NativeObject>().lookupPure(id);
-        if (found && (!found->hasDefaultSetter() || !found->writable()))
+        if (found && (!found->isDataDescriptor() || !found->hasSlot() ||
+                      !found->hasDefaultSetter() || !found->writable()))
+        {
             return;
+        }
         e.protos[e.numProtos++] = proto->as<NativeObject>().lastProperty();
     }
     *entry = e;

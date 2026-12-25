@@ -3721,6 +3721,11 @@ JSObject::addSizeOfExcludingThis(mozilla::MallocSizeOf mallocSizeOf, JS::ClassIn
         ArrayBufferObject::addSizeOfExcludingThis(this, mallocSizeOf, info);
     } else if (is<SharedArrayBufferObject>()) {
         SharedArrayBufferObject::addSizeOfExcludingThis(this, mallocSizeOf, info);
+    } else if (is<TypedArrayObject>()) {
+        // Jihad: one that nobody asked its buffer of holds its data itself.
+        const TypedArrayObject& tarray = as<TypedArrayObject>();
+        if (!tarray.hasBuffer() && tarray.elementsRaw() && !tarray.hasInlineElements())
+            info->objectsMallocHeapElementsNormal += mallocSizeOf(tarray.elements());
 #ifdef JS_HAS_CTYPES
     } else {
         // This must be the last case.

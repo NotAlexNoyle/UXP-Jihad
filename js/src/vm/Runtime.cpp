@@ -611,6 +611,7 @@ JSRuntime::addSizeOfIncludingThis(mozilla::MallocSizeOf mallocSizeOf, JS::Runtim
     }
 
     rtSizes->contexts += cx->sizeOfExcludingThis(mallocSizeOf);
+    rtSizes->contexts += cx->caches.addPropertyCache.sizeOfExcludingThis(mallocSizeOf);
 
     rtSizes->temporary += tempLifoAlloc.sizeOfExcludingThis(mallocSizeOf);
 

@@ -3596,6 +3596,11 @@ ICInNativeDoesNotExistCompiler::generateStubCode(MacroAssembler& masm)
         masm.loadPtr(Address(ICStubReg, shapeOffset), scratch);
         masm.branchTestObjShape(Assembler::NotEqual, protoReg, scratch, &failurePopR0Scratch);
     }
+
+    // Jihad: the chain must end where it ended. A shape does not tell the
+    // prototype of an object whose prototype was changed (UNCACHEABLE_PROTO).
+    masm.loadObjProto(protoChainDepth_ == 0 ? objReg : protoReg, protoReg);
+    masm.branchTestPtr(Assembler::NonZero, protoReg, protoReg, &failurePopR0Scratch);
     masm.addToStackPtr(Imm32(sizeof(size_t)));
 
     // Shape and type checks succeeded, ok to proceed.

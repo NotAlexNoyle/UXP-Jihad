@@ -3819,11 +3819,15 @@ JS_FOR_EACH_TYPED_ARRAY(MAKE_VIEW)
     }
 
     // The self-hosted function would name itself for one that is no typed array, seen through a wrapper or not.
-    if (!args.thisv().isObject() ||
-        (!args.thisv().toObject().is<TypedArrayObject>() && !IsWrapper(&args.thisv().toObject())))
-    {
-        JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_INCOMPATIBLE_METHOD,
-                                  "subarray", "method", InformalValueTypeName(args.thisv()));
+    JSObject* self = args.thisv().isObject() ? &args.thisv().toObject() : nullptr;
+    if (self && IsWrapper(self)) {
+        // One that may not be looked through says so itself, below.
+        if (JSObject* unwrapped = CheckedUnwrap(self))
+            self = unwrapped;
+    }
+    if (!self || (!self->is<TypedArrayObject>() && !IsWrapper(self))) {
+        JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_INCOMPATIBLE_METHOD, "subarray", "method",
+                                  InformalValueTypeName(self ? ObjectValue(*self) : args.thisv().get()));
         return false;
     }
 
