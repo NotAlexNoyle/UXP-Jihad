@@ -1126,8 +1126,9 @@ function CreateRegExpStringIterator(regexp, string, flags) {
 // %RegExpStringIteratorPrototype%.next ( )
 function RegExpStringIteratorNext() {
     // Steps 1-3.
-    var obj;
-    if (!IsObject(this) || (obj = GuardToRegExpStringIterator(this)) === null) {
+    // Jihad: starts as |this| and not undefined, so that Ion sees an object after the test and reads the slots without calls.
+    var obj = this;
+    if (!IsObject(obj) || (obj = GuardToRegExpStringIterator(obj)) === null) {
         return callFunction(CallRegExpStringIteratorMethodIfWrapped, this,
                             "RegExpStringIteratorNext");
     }

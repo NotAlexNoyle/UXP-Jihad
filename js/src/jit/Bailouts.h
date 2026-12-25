@@ -166,18 +166,25 @@ class ExceptionBailoutInfo
     size_t frameNo_;
     jsbytecode* resumePC_;
     size_t numExprSlots_;
+    jsbytecode* faultPC_;
+    jsbytecode* tryPC_;
 
   public:
-    ExceptionBailoutInfo(size_t frameNo, jsbytecode* resumePC, size_t numExprSlots)
+    ExceptionBailoutInfo(size_t frameNo, jsbytecode* resumePC, size_t numExprSlots,
+                         jsbytecode* faultPC, jsbytecode* tryPC)
       : frameNo_(frameNo),
         resumePC_(resumePC),
-        numExprSlots_(numExprSlots)
+        numExprSlots_(numExprSlots),
+        faultPC_(faultPC),
+        tryPC_(tryPC)
     { }
 
     ExceptionBailoutInfo()
       : frameNo_(0),
         resumePC_(nullptr),
-        numExprSlots_(0)
+        numExprSlots_(0),
+        faultPC_(nullptr),
+        tryPC_(nullptr)
     { }
 
     bool catchingException() const {
@@ -198,6 +205,16 @@ class ExceptionBailoutInfo
     size_t numExprSlots() const {
         MOZ_ASSERT(catchingException());
         return numExprSlots_;
+    }
+
+    // Where the exception was thrown, and the start of the try block it is
+    // caught by: the environments pushed between the two are popped before the
+    // catch block is entered.
+    jsbytecode* faultPC() const {
+        return faultPC_;
+    }
+    jsbytecode* tryPC() const {
+        return tryPC_;
     }
 };
 

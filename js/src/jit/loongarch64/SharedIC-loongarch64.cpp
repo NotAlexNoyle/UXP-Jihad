@@ -173,12 +173,17 @@ ICUnaryArith_Int32::Compiler::generateStubCode(MacroAssembler& masm)
         masm.tagValue(JSVAL_TYPE_INT32, ExtractTemp0, R0);
         break;
       case JSOP_INC: {
+        // The next of INT32_MAX, and below of INT32_MIN, is a double.
+        masm.unboxInt32(R0, ExtractTemp0);
+        masm.branch32(Assembler::Equal, ExtractTemp0, Imm32(INT32_MAX), &failure);
         RegisterOrInt32Constant rval = RegisterOrInt32Constant(R0.valueReg());
         masm.inc32(&rval);
         masm.tagValue(JSVAL_TYPE_INT32, R0.valueReg(), R0);
         break;
       }
       case JSOP_DEC: {
+        masm.unboxInt32(R0, ExtractTemp0);
+        masm.branch32(Assembler::Equal, ExtractTemp0, Imm32(INT32_MIN), &failure);
         RegisterOrInt32Constant rval = RegisterOrInt32Constant(R0.valueReg());
         masm.dec32(&rval);
         masm.tagValue(JSVAL_TYPE_INT32, R0.valueReg(), R0);

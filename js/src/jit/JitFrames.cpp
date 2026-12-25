@@ -472,7 +472,8 @@ HandleExceptionIon(JSContext* cx, const InlineFrameIterator& frame, ResumeFromEx
 
                 // Bailout at the start of the catch block.
                 jsbytecode* catchPC = script->main() + tn->start + tn->length;
-                ExceptionBailoutInfo excInfo(frame.frameNo(), catchPC, tn->stackDepth);
+                ExceptionBailoutInfo excInfo(frame.frameNo(), catchPC, tn->stackDepth,
+                                             frame.pc(), UnwindEnvironmentToTryPc(script, tn));
                 uint32_t retval = ExceptionHandlerBailout(cx, frame, rfe, excInfo, overrecursed);
                 if (retval == BAILOUT_RETURN_OK)
                     return;
@@ -2420,7 +2421,7 @@ InlineFrameIterator::findNextFrame()
             MOZ_CRASH("Couldn't deduce the number of arguments of an ionmonkey frame");
 
         // Skip over non-argument slots, as well as |this|.
-        bool skipNewTarget = JSOp(*pc_) == JSOP_NEW;
+        bool skipNewTarget = IsNewOp(JSOp(*pc_));
         unsigned skipCount = (si_.numAllocations() - 1) - numActualArgs_ - 1 - skipNewTarget;
         for (unsigned j = 0; j < skipCount; j++)
             si_.skip();
@@ -2584,7 +2585,7 @@ InlineFrameIterator::isConstructing() const
         // In the case of a JS frame, look up the pc from the snapshot.
         MOZ_ASSERT(IsCallPC(parent.pc()));
 
-        return (JSOp)*parent.pc() == JSOP_NEW;
+        return IsNewOp(JSOp(*parent.pc()));
     }
 
     return frame_->isConstructing();

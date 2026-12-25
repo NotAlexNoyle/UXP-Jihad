@@ -2741,8 +2741,8 @@ END_CASE(JSOP_GETPROP)
 
 CASE(JSOP_GETPROP_SUPER)
 {
-    ReservedRooted<JSObject*> receiver(&rootObject0);
-    FETCH_OBJECT(cx, -2, receiver);
+    // (The receiver may be anything, null as well.)
+    ReservedRooted<Value> receiver(&rootValue0, REGS.sp[-2]);
     ReservedRooted<JSObject*> obj(&rootObject1, &REGS.sp[-1].toObject());
     MutableHandleValue rref = REGS.stackHandleAt(-2);
 
@@ -5353,5 +5353,158 @@ js::ThrowUninitializedThis(JSContext* cx, AbstractFramePtr frame)
 
     MOZ_ASSERT(fun->isArrow());
     JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, JSMSG_UNINITIALIZED_THIS_ARROW);
+    return false;
+}
+
+static JSFunction&
+SuperEnvFunction(JSContext* cx, HandleObject env, HandleScript script, jsbytecode* pc)
+{
+    // As GetSuperEnvFunction, of a frame that is not the interpreter's.
+    for (EnvironmentIter ei(cx, env, script->innermostScope(pc)); ei; ei++) {
+        if (ei.hasSyntacticEnvironment() && ei.scope().is<FunctionScope>()) {
+            JSFunction& callee = ei.environment().as<CallObject>().callee();
+            if (!callee.isArrow())
+                return callee;
+        }
+    }
+    MOZ_CRASH("unexpected env chain for SuperEnvFunction");
+}
+
+JSObject*
+js::SuperBaseOperation(JSContext* cx, HandleObject env, HandleScript script, jsbytecode* pc)
+{
+    JSFunction& callee = SuperEnvFunction(cx, env, script, pc);
+    MOZ_ASSERT(callee.allowSuperProperty());
+    MOZ_ASSERT(callee.nonLazyScript()->needsHomeObject());
+
+    RootedObject home(cx, &callee.getExtendedSlot(FunctionExtended::METHOD_HOMEOBJECT_SLOT).toObject());
+    RootedObject superBase(cx);
+    if (!GetPrototype(cx, home, &superBase))
+        return nullptr;
+    if (!superBase) {
+        JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_CANT_CONVERT_TO,
+                                  "null", "object");
+        return nullptr;
+    }
+    return superBase;
+}
+
+JSObject*
+js::SuperFunOperation(JSContext* cx, HandleObject env, HandleScript script, jsbytecode* pc)
+{
+    RootedObject callee(cx, &SuperEnvFunction(cx, env, script, pc));
+    MOZ_ASSERT(callee->as<JSFunction>().isClassConstructor());
+    MOZ_ASSERT(callee->as<JSFunction>().nonLazyScript()->isDerivedClassConstructor());
+
+    RootedObject superFun(cx);
+    if (!GetPrototype(cx, callee, &superFun))
+        return nullptr;
+    if (!superFun || !superFun->isConstructor()) {
+        RootedValue val(cx, ObjectOrNullValue(superFun));
+        ReportIsNotFunction(cx, val, JSDVG_IGNORE_STACK, CONSTRUCT);
+        return nullptr;
+    }
+    return superFun;
+}
+
+bool
+js::GetPropertySuperOperation(JSContext* cx, HandleValue receiver, HandleObject obj,
+                              HandlePropertyName name, MutableHandleValue rval)
+{
+    return GetProperty(cx, obj, receiver, name, rval);
+}
+
+bool
+js::GetElementSuperOperation(JSContext* cx, HandleValue receiver, HandleValue key, HandleObject obj,
+                             MutableHandleValue rval)
+{
+    RootedObject receiverObj(cx, ToObjectFromStack(cx, receiver));
+    return receiverObj &&
+           GetObjectElementOperation(cx, JSOP_GETELEM_SUPER, obj, receiverObj, key, rval);
+}
+
+bool
+js::SetPropertySuperOperation(JSContext* cx, HandleValue receiver, HandleObject obj,
+                              HandlePropertyName name, HandleValue rval, bool strict)
+{
+    RootedId id(cx, NameToId(name));
+    ObjectOpResult result;
+    return SetProperty(cx, obj, id, rval, receiver, result) &&
+           result.checkStrictErrorOrWarning(cx, obj, id, strict);
+}
+
+bool
+js::SetElementSuperOperation(JSContext* cx, HandleValue receiver, HandleValue key, HandleObject obj,
+                             HandleValue rval, bool strict)
+{
+    RootedId id(cx);
+    return ToPropertyKey(cx, key, &id) &&
+           SetObjectElementOperation(cx, obj, id, rval, receiver, strict);
+}
+
+bool
+js::ClassHeritagePrototypeOperation(JSContext* cx, HandleValue heritage, MutableHandleValue objProto)
+{
+    if (heritage.isNull()) {
+        objProto.setNull();
+        return true;
+    }
+    if (!IsConstructor(heritage)) {
+        ReportIsNotFunction(cx, heritage, 0, CONSTRUCT);
+        return false;
+    }
+    RootedObject funcProto(cx, &heritage.toObject());
+    if (!GetProperty(cx, funcProto, funcProto, cx->names().prototype, objProto))
+        return false;
+    if (!objProto.isObjectOrNull()) {
+        ReportValueError(cx, JSMSG_PROTO_NOT_OBJORNULL, -1, objProto, nullptr);
+        return false;
+    }
+    return true;
+}
+
+JSObject*
+js::ClassHeritageFunctionOperation(JSContext* cx, HandleValue heritage)
+{
+    if (heritage.isObject())
+        return &heritage.toObject();
+    RootedObject funcProto(cx);
+    if (!GetBuiltinPrototype(cx, JSProto_Function, &funcProto))
+        return nullptr;
+    return funcProto;
+}
+
+JSObject*
+js::FunWithProtoOperation(JSContext* cx, HandleFunction fun, HandleObject env, HandleObject proto)
+{
+    return CloneFunctionObjectIfNotSingleton(cx, fun, env, proto, GenericObject);
+}
+
+JSObject*
+js::ObjWithProtoOperation(JSContext* cx, HandleValue proto)
+{
+    RootedObject protoObj(cx, proto.toObjectOrNull());
+    return NewObjectWithGivenProto<PlainObject>(cx, protoObj);
+}
+
+bool
+js::InitHomeObjectOperation(JSContext* cx, HandleFunction fun, HandleObject home)
+{
+    MOZ_ASSERT(fun->allowSuperProperty());
+    MOZ_ASSERT(home->is<PlainObject>() || home->is<UnboxedPlainObject>() || home->is<JSFunction>());
+    fun->setExtendedSlot(FunctionExtended::METHOD_HOMEOBJECT_SLOT, ObjectValue(*home));
+    return true;
+}
+
+JSObject*
+js::DefaultConstructorOperation(JSContext* cx, HandleScript script, jsbytecode* pc, HandleObject proto)
+{
+    return MakeDefaultConstructor(cx, script, pc, proto);
+}
+
+bool
+js::ThrowInitializedThis(JSContext* cx)
+{
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_REINIT_THIS);
     return false;
 }

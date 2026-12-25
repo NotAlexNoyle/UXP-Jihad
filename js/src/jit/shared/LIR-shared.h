@@ -528,6 +528,87 @@ class LNewNamedLambdaObject : public LInstructionHelper<1, 0, 1>
 //       call object.
 //   (2) Otherwise, an inline allocation of the call object is attempted.
 //
+class LNewArrayIterator : public LInstructionHelper<1, 0, 1>
+{
+  public:
+    LIR_HEADER(NewArrayIterator)
+
+    explicit LNewArrayIterator(const LDefinition& temp) {
+        setTemp(0, temp);
+    }
+    const LDefinition* temp() {
+        return getTemp(0);
+    }
+    MNewArrayIterator* mir() const {
+        return mir_->toNewArrayIterator();
+    }
+};
+
+class LNewLexicalEnvironment : public LCallInstructionHelper<1, 1, 0>
+{
+  public:
+    LIR_HEADER(NewLexicalEnvironment)
+
+    explicit LNewLexicalEnvironment(const LAllocation& enclosing) {
+        setOperand(0, enclosing);
+    }
+    const LAllocation* enclosing() {
+        return getOperand(0);
+    }
+    MNewLexicalEnvironment* mir() const {
+        return mir_->toNewLexicalEnvironment();
+    }
+};
+
+class LCopyLexicalEnvironment : public LCallInstructionHelper<1, 1, 0>
+{
+  public:
+    LIR_HEADER(CopyLexicalEnvironment)
+
+    explicit LCopyLexicalEnvironment(const LAllocation& env) {
+        setOperand(0, env);
+    }
+    const LAllocation* env() {
+        return getOperand(0);
+    }
+    MCopyLexicalEnvironment* mir() const {
+        return mir_->toCopyLexicalEnvironment();
+    }
+};
+
+class LSpreadCall : public LCallInstructionHelper<BOX_PIECES, 2 * BOX_PIECES + 1, 0>
+{
+  public:
+    LIR_HEADER(SpreadCall)
+
+    static const size_t Callee = 0;
+    static const size_t Last = BOX_PIECES;
+    static const size_t Array = 2 * BOX_PIECES;
+
+    LSpreadCall(const LBoxAllocation& callee, const LAllocation& array,
+               const LBoxAllocation& last)
+    {
+        setBoxOperand(Callee, callee);
+        setBoxOperand(Last, last);
+        setOperand(Array, array);
+    }
+    MSpreadCall* mir() const {
+        return mir_->toSpreadCall();
+    }
+};
+
+class LOptimizeSpreadCall : public LCallInstructionHelper<1, BOX_PIECES, 0>
+{
+  public:
+    LIR_HEADER(OptimizeSpreadCall)
+
+    static const size_t Array = 0;
+
+    explicit LOptimizeSpreadCall(const LBoxAllocation& array) {
+        setBoxOperand(Array, array);
+    }
+};
+
 class LNewCallObject : public LInstructionHelper<1, 0, 1>
 {
   public:
@@ -6427,6 +6508,36 @@ public:
 
     const MCallInitElementArray* mir() const {
         return mir_->toCallInitElementArray();
+    }
+};
+
+class LInitElementInc : public LInstructionHelper<0, 2 + BOX_PIECES, 1>
+{
+  public:
+    LIR_HEADER(InitElementInc)
+
+    static const size_t Value = 2;
+
+    LInitElementInc(const LAllocation& obj, const LAllocation& index, const LBoxAllocation& value,
+                    const LDefinition& temp)
+    {
+        setOperand(0, obj);
+        setOperand(1, index);
+        setBoxOperand(Value, value);
+        setTemp(0, temp);
+    }
+
+    const LAllocation* object() {
+        return getOperand(0);
+    }
+    const LAllocation* index() {
+        return getOperand(1);
+    }
+    const LDefinition* temp() {
+        return getTemp(0);
+    }
+    const MInitElementInc* mir() const {
+        return mir_->toInitElementInc();
     }
 };
 

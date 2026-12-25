@@ -4000,7 +4000,8 @@ DoTypeMonitorFallback(JSContext* cx, void* payload, ICTypeMonitor_Fallback* stub
         MOZ_ASSERT(info.frame()->isFunctionFrame() || info.frame()->isEvalFrame());
         MOZ_ASSERT(stub->monitorsThis() ||
                    *GetNextPc(pc) == JSOP_CHECKTHIS ||
-                   *GetNextPc(pc) == JSOP_CHECKRETURN);
+                   *GetNextPc(pc) == JSOP_CHECKRETURN ||
+                   *GetNextPc(pc) == JSOP_CHECKTHISREINIT);
     }
 
     uint32_t argument;

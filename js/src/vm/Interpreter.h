@@ -592,6 +592,51 @@ DefaultClassConstructor(JSContext* cx, unsigned argc, Value* vp);
 bool
 Debug_CheckSelfHosted(JSContext* cx, HandleValue v);
 
+// What the interpreter does for the bytecodes of classes and of |super|, for
+// the Baseline compiler's calls (the bodies in Interpret() say the same).
+JSObject*
+SuperBaseOperation(JSContext* cx, HandleObject env, HandleScript script, jsbytecode* pc);
+
+JSObject*
+SuperFunOperation(JSContext* cx, HandleObject env, HandleScript script, jsbytecode* pc);
+
+bool
+GetPropertySuperOperation(JSContext* cx, HandleValue receiver, HandleObject obj,
+                          HandlePropertyName name, MutableHandleValue rval);
+
+bool
+GetElementSuperOperation(JSContext* cx, HandleValue receiver, HandleValue key, HandleObject obj,
+                         MutableHandleValue rval);
+
+bool
+SetPropertySuperOperation(JSContext* cx, HandleValue receiver, HandleObject obj,
+                          HandlePropertyName name, HandleValue rval, bool strict);
+
+bool
+SetElementSuperOperation(JSContext* cx, HandleValue receiver, HandleValue key, HandleObject obj,
+                         HandleValue rval, bool strict);
+
+bool
+ClassHeritagePrototypeOperation(JSContext* cx, HandleValue heritage, MutableHandleValue objProto);
+
+JSObject*
+ClassHeritageFunctionOperation(JSContext* cx, HandleValue heritage);
+
+JSObject*
+FunWithProtoOperation(JSContext* cx, HandleFunction fun, HandleObject env, HandleObject proto);
+
+JSObject*
+ObjWithProtoOperation(JSContext* cx, HandleValue proto);
+
+bool
+InitHomeObjectOperation(JSContext* cx, HandleFunction fun, HandleObject home);
+
+JSObject*
+DefaultConstructorOperation(JSContext* cx, HandleScript script, jsbytecode* pc, HandleObject proto);
+
+bool
+ThrowInitializedThis(JSContext* cx);
+
 }  /* namespace js */
 
 #endif /* vm_Interpreter_h */

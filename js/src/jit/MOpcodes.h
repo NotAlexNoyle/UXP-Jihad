@@ -119,6 +119,11 @@ namespace jit {
     _(NewTypedObject)                                                       \
     _(NewNamedLambdaObject)                                                 \
     _(NewCallObject)                                                        \
+    _(NewArrayIterator)                                                     \
+    _(NewLexicalEnvironment)                                                \
+    _(CopyLexicalEnvironment)                                               \
+    _(SpreadCall)                                                           \
+    _(OptimizeSpreadCall)                                                   \
     _(NewSingletonCallObject)                                               \
     _(NewStringObject)                                                      \
     _(ObjectState)                                                          \
@@ -226,6 +231,7 @@ namespace jit {
     _(CallSetElement)                                                       \
     _(CallSetProperty)                                                      \
     _(CallInitElementArray)                                                 \
+    _(InitElementInc)                                                       \
     _(DeleteProperty)                                                       \
     _(DeleteElement)                                                        \
     _(SetPropertyCache)                                                     \

@@ -159,6 +159,10 @@ enum BailoutKind
     // When we're trying to use an uninitialized lexical.
     Bailout_UninitializedLexical,
 
+    // f(...array) with more arguments than compiled code takes, or of what is
+    // no function (a proxy).
+    Bailout_SpreadCall,
+
     // A bailout to baseline from Ion on exception to handle Debugger hooks.
     Bailout_IonExceptionDebugMode
 };
@@ -242,6 +246,8 @@ BailoutKindString(BailoutKind kind)
         return "Bailout_ShapeGuard";
       case Bailout_UninitializedLexical:
         return "Bailout_UninitializedLexical";
+      case Bailout_SpreadCall:
+        return "Bailout_SpreadCall";
       case Bailout_IonExceptionDebugMode:
         return "Bailout_IonExceptionDebugMode";
       default:

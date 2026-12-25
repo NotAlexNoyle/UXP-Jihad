@@ -34,6 +34,11 @@
     _(NewTypedObject)               \
     _(NewNamedLambdaObject)         \
     _(NewCallObject)                \
+    _(NewArrayIterator)             \
+    _(NewLexicalEnvironment)        \
+    _(CopyLexicalEnvironment)       \
+    _(SpreadCall)                   \
+    _(OptimizeSpreadCall)           \
     _(NewSingletonCallObject)       \
     _(NewStringObject)              \
     _(NewDerivedTypedObject)        \
@@ -289,6 +294,7 @@
     _(CallGetElement)               \
     _(CallSetElement)               \
     _(CallInitElementArray)         \
+    _(InitElementInc)               \
     _(CallSetProperty)              \
     _(CallDeleteProperty)           \
     _(CallDeleteElement)            \

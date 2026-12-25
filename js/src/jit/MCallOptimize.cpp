@@ -281,6 +281,8 @@ IonBuilder::inlineNativeCall(CallInfo& callInfo, JSFunction* target)
         return inlineIsConstructing(callInfo);
       case InlinableNative::IntrinsicSubstringKernel:
         return inlineSubstringKernel(callInfo);
+      case InlinableNative::IntrinsicNewArrayIterator:
+        return inlineNewArrayIterator(callInfo);
       case InlinableNative::IntrinsicGuardToArrayIterator:
         return inlineGuardToClass(callInfo, &ArrayIteratorObject::class_);
       case InlinableNative::IntrinsicGuardToMapIterator:
@@ -2262,6 +2264,26 @@ IonBuilder::inlineObjectCreate(CallInfo& callInfo)
         return InliningStatus_Error;
 
     MOZ_ASSERT(emitted);
+    return InliningStatus_Inlined;
+}
+
+IonBuilder::InliningStatus
+IonBuilder::inlineNewArrayIterator(CallInfo& callInfo)
+{
+    if (callInfo.argc() != 0 || callInfo.constructing())
+        return InliningStatus_NotInlined;
+
+    JSObject* templateObject =
+        inspector->getTemplateObjectForNative(pc, js::intrinsic_NewArrayIterator);
+    if (!templateObject)
+        return InliningStatus_NotInlined;
+
+    callInfo.setImplicitlyUsedUnchecked();
+
+    MNewArrayIterator* ins =
+        MNewArrayIterator::New(alloc(), constraints(), &templateObject->as<ArrayIteratorObject>());
+    current->add(ins);
+    current->push(ins);
     return InliningStatus_Inlined;
 }
 

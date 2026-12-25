@@ -136,6 +136,8 @@ struct BaselineStackBuilder
         header_->resumeFramePtr = nullptr;
         header_->resumeAddr = nullptr;
         header_->resumePC = nullptr;
+        header_->faultPC = nullptr;
+        header_->tryPC = nullptr;
         header_->monitorStub = nullptr;
         header_->numFrames = 0;
         header_->checkGlobalDeclarationConflicts = false;
@@ -436,7 +438,7 @@ GetStubReturnAddress(JSContext* cx, jsbytecode* pc)
         return cx->compartment()->jitCompartment()->baselineSetPropReturnAddr();
     // This should be a call op of some kind, now.
     MOZ_ASSERT(IsCallPC(pc));
-    return cx->compartment()->jitCompartment()->baselineCallReturnAddr(JSOp(*pc) == JSOP_NEW);
+    return cx->compartment()->jitCompartment()->baselineCallReturnAddr(IsNewOp(JSOp(*pc)));
 }
 
 static inline jsbytecode*
@@ -687,14 +689,10 @@ InitFromBailout(JSContext* cx, HandleScript caller, jsbytecode* callerPC,
         Value v = iter.read();
         if (v.isObject()) {
             envChain = &v.toObject();
-            if (fun &&
-                ((fun->needsCallObject() && envChain->is<CallObject>()) ||
-                 (fun->needsNamedLambdaEnvironment() &&
-                  !fun->needsCallObject() &&
-                  envChain->is<LexicalEnvironmentObject>() &&
-                  &envChain->as<LexicalEnvironmentObject>().scope() ==
-                  script->maybeNamedLambdaScope())))
-            {
+
+            // Once Ion has set the slot (see initEnvironmentChain) it holds the
+            // whole initial environment, or a block's environment inside it.
+            if (fun && fun->needsSomeEnvironmentObject()) {
                 MOZ_ASSERT(!fun->needsExtraBodyVarEnvironment());
                 flags |= BaselineFrame::HAS_INITIAL_ENV;
             }
@@ -1012,7 +1010,7 @@ InitFromBailout(JSContext* cx, HandleScript caller, jsbytecode* callerPC,
             BailoutKindString(bailoutKind));
 #endif
 
-    bool pushedNewTarget = op == JSOP_NEW;
+    bool pushedNewTarget = IsNewOp(op);
 
     // If this was the last inline frame, or we are bailing out to a catch or
     // finally block in this frame, then unpacking is almost done.
@@ -1034,7 +1032,8 @@ InitFromBailout(JSContext* cx, HandleScript caller, jsbytecode* callerPC,
                 enterMonitorChain = true;
         }
 
-        uint32_t numCallArgs = isCall ? GET_ARGC(pc) : 0;
+        // A spread call has one: the array.
+        uint32_t numCallArgs = !isCall ? 0 : IsSpreadOp(op) ? 1 : GET_ARGC(pc);
 
         if (resumeAfter && !enterMonitorChain)
             pc = GetNextPc(pc);
@@ -1313,7 +1312,7 @@ InitFromBailout(JSContext* cx, HandleScript caller, jsbytecode* callerPC,
     JitSpew(JitSpew_BaselineBailouts, "      Callee = %016" PRIx64, callee.asRawBits());
 
     JSFunction* calleeFun = &callee.toObject().as<JSFunction>();
-    if (!builder.writePtr(CalleeToToken(calleeFun, JSOp(*pc) == JSOP_NEW), "CalleeToken"))
+    if (!builder.writePtr(CalleeToToken(calleeFun, IsNewOp(JSOp(*pc))), "CalleeToken"))
         return false;
     nextCallee.set(calleeFun);
 
@@ -1415,7 +1414,7 @@ InitFromBailout(JSContext* cx, HandleScript caller, jsbytecode* callerPC,
         return false;
 
     // Push calleeToken again.
-    if (!builder.writePtr(CalleeToToken(calleeFun, JSOp(*pc) == JSOP_NEW), "CalleeToken"))
+    if (!builder.writePtr(CalleeToToken(calleeFun, IsNewOp(JSOp(*pc))), "CalleeToken"))
         return false;
 
     // Push rectifier frame descriptor
@@ -1657,6 +1656,10 @@ jit::BailoutIonToBaseline(JSContext* cx, JitActivation* activation, JitFrameIter
     // Take the reconstructed baseline stack so it doesn't get freed when builder destructs.
     info = builder.takeBuffer();
     info->numFrames = frameNo + 1;
+    if (catchingException) {
+        info->faultPC = excInfo->faultPC();
+        info->tryPC = excInfo->tryPC();
+    }
     info->bailoutKind = bailoutKind;
     *bailoutInfo = info;
     guardRemoveRematerializedFramesFromDebugger.release();
@@ -1739,6 +1742,19 @@ HandleLexicalCheckFailure(JSContext* cx, HandleScript outerScript, HandleScript 
         Invalidate(cx, innerScript);
 }
 
+static void
+HandleSpreadCallFailure(JSContext* cx, HandleScript outerScript, HandleScript innerScript)
+{
+    JitSpew(JitSpew_IonBailouts, "Spread call failure %s:%" PRIuSIZE ", inlined into %s:%" PRIuSIZE,
+            innerScript->filename(), innerScript->lineno(),
+            outerScript->filename(), outerScript->lineno());
+
+    innerScript->setFailedSpreadCall();
+    InvalidateAfterBailout(cx, outerScript, "spread call failure");
+    if (innerScript->hasIonScript())
+        Invalidate(cx, innerScript);
+}
+
 static bool
 CopyFromRematerializedFrame(JSContext* cx, JitActivation* act, uint8_t* fp, size_t inlineDepth,
                             BaselineFrame* frame)
@@ -1807,6 +1823,8 @@ jit::FinishBailoutToBaseline(BaselineBailoutInfo* bailoutInfo)
     BailoutKind bailoutKind = bailoutInfo->bailoutKind;
     bool checkGlobalDeclarationConflicts = bailoutInfo->checkGlobalDeclarationConflicts;
     uint8_t* incomingStack = bailoutInfo->incomingStack;
+    jsbytecode* faultPC = bailoutInfo->faultPC;
+    jsbytecode* tryPC = bailoutInfo->tryPC;
 
     // We have to get rid of the rematerialized frame, whether it is
     // restored or unwound.
@@ -1834,6 +1852,13 @@ jit::FinishBailoutToBaseline(BaselineBailoutInfo* bailoutInfo)
             RootedScript script(cx, topFrame->script());
             if (!CheckGlobalDeclarationConflicts(cx, script, lexicalEnv, cx->global()))
                 return false;
+        }
+
+        // The catch block does not run in the environment the exception was
+        // thrown in.
+        if (faultPC) {
+            EnvironmentIter ei(cx, topFrame, faultPC);
+            UnwindEnvironment(cx, ei, tryPC);
         }
     }
 
@@ -1997,6 +2022,9 @@ jit::FinishBailoutToBaseline(BaselineBailoutInfo* bailoutInfo)
         break;
       case Bailout_UninitializedLexical:
         HandleLexicalCheckFailure(cx, outerScript, innerScript);
+        break;
+      case Bailout_SpreadCall:
+        HandleSpreadCallFailure(cx, outerScript, innerScript);
         break;
       case Bailout_IonExceptionDebugMode:
         // Return false to resume in HandleException with reconstructed

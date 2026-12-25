@@ -4486,6 +4486,10 @@ CodeGenerator::emitApplyGeneric(T* apply)
     // Guard that calleereg is an interpreted function with a JSScript.
     masm.branchIfFunctionHasNoScript(calleereg, &invoke);
 
+    // A class's constructor throws when it is called without |new|.
+    masm.branchFunctionKind(Assembler::Equal, JSFunction::ClassConstructor, calleereg, objreg,
+                            &invoke);
+
     // Knowing that calleereg is a non-native function, load the JSScript.
     masm.loadPtr(Address(calleereg, JSFunction::offsetOfNativeOrScript()), objreg);
 
@@ -5834,6 +5838,69 @@ CodeGenerator::visitNewNamedLambdaObject(LNewNamedLambdaObject* lir)
 typedef JSObject* (*NewCallObjectFn)(JSContext*, HandleShape, HandleObjectGroup);
 static const VMFunction NewCallObjectInfo =
     FunctionInfo<NewCallObjectFn>(NewCallObject, "NewCallObject");
+
+typedef JSObject* (*NewArrayIteratorFn)(JSContext*);
+static const VMFunction NewArrayIteratorInfo =
+    FunctionInfo<NewArrayIteratorFn>(NewArrayIterator, "NewArrayIterator");
+
+void
+CodeGenerator::visitNewArrayIterator(LNewArrayIterator* lir)
+{
+    Register objReg = ToRegister(lir->output());
+    Register tempReg = ToRegister(lir->temp());
+
+    OutOfLineCode* ool = oolCallVM(NewArrayIteratorInfo, lir, ArgList(), StoreRegisterTo(objReg));
+    masm.createGCObject(objReg, tempReg, lir->mir()->templateObj(), gc::DefaultHeap, ool->entry());
+    masm.bind(ool->rejoin());
+}
+
+typedef JSObject* (*NewLexicalEnvironmentFn)(JSContext*, HandleObject, Handle<LexicalScope*>);
+static const VMFunction NewLexicalEnvironmentInfo =
+    FunctionInfo<NewLexicalEnvironmentFn>(NewLexicalEnvironment, "NewLexicalEnvironment");
+
+void
+CodeGenerator::visitNewLexicalEnvironment(LNewLexicalEnvironment* lir)
+{
+    pushArg(ImmGCPtr(lir->mir()->scope()));
+    pushArg(ToRegister(lir->enclosing()));
+    callVM(NewLexicalEnvironmentInfo, lir);
+}
+
+typedef JSObject* (*CopyLexicalEnvironmentFn)(JSContext*, HandleObject, bool);
+static const VMFunction CopyLexicalEnvironmentInfo =
+    FunctionInfo<CopyLexicalEnvironmentFn>(CopyLexicalEnvironment, "CopyLexicalEnvironment");
+
+void
+CodeGenerator::visitCopyLexicalEnvironment(LCopyLexicalEnvironment* lir)
+{
+    pushArg(Imm32(lir->mir()->copySlots()));
+    pushArg(ToRegister(lir->env()));
+    callVM(CopyLexicalEnvironmentInfo, lir);
+}
+
+typedef bool (*SpreadCallFn)(JSContext*, HandleValue, HandleObject, HandleValue,
+                            MutableHandleValue);
+static const VMFunction SpreadCallInfo = FunctionInfo<SpreadCallFn>(SpreadCall, "SpreadCall");
+
+void
+CodeGenerator::visitSpreadCall(LSpreadCall* lir)
+{
+    pushArg(ToValue(lir, LSpreadCall::Last));
+    pushArg(ToRegister(lir->getOperand(LSpreadCall::Array)));
+    pushArg(ToValue(lir, LSpreadCall::Callee));
+    callVM(SpreadCallInfo, lir);
+}
+
+typedef bool (*OptimizeSpreadCallFn)(JSContext*, HandleValue, bool*);
+static const VMFunction OptimizeSpreadCallInfo =
+    FunctionInfo<OptimizeSpreadCallFn>(OptimizeSpreadCall, "OptimizeSpreadCall");
+
+void
+CodeGenerator::visitOptimizeSpreadCall(LOptimizeSpreadCall* lir)
+{
+    pushArg(ToValue(lir, LOptimizeSpreadCall::Array));
+    callVM(OptimizeSpreadCallInfo, lir);
+}
 
 void
 CodeGenerator::visitNewCallObject(LNewCallObject* lir)
@@ -9905,6 +9972,51 @@ CodeGenerator::visitCallInitElementArray(LCallInitElementArray* lir)
     pushArg(ToRegister(lir->getOperand(0)));
     pushArg(ImmPtr(lir->mir()->resumePoint()->pc()));
     callVM(InitElementArrayInfo, lir);
+}
+
+void
+CodeGenerator::visitInitElementInc(LInitElementInc* lir)
+{
+    Register obj = ToRegister(lir->object());
+    Register index = ToRegister(lir->index());
+    ValueOperand value = ToValue(lir, LInitElementInc::Value);
+    Register elements = ToRegister(lir->temp());
+
+    OutOfLineCode* ool =
+        oolCallVM(InitElementArrayInfo, lir,
+                  ArgList(ImmPtr(lir->mir()->resumePoint()->pc()), obj, index, value),
+                  StoreNothing());
+
+    if (!lir->mir()->canStoreInline()) {
+        masm.jump(ool->entry());
+        masm.bind(ool->rejoin());
+        return;
+    }
+
+    masm.loadPtr(Address(obj, NativeObject::offsetOfElements()), elements);
+
+    // The next element of dense elements which are this array's own, with room.
+    Address flags(elements, ObjectElements::offsetOfFlags());
+    masm.branchTest32(Assembler::NonZero, flags,
+                      Imm32(ObjectElements::CONVERT_DOUBLE_ELEMENTS |
+                            ObjectElements::COPY_ON_WRITE), ool->entry());
+    Address initLength(elements, ObjectElements::offsetOfInitializedLength());
+    masm.branch32(Assembler::NotEqual, initLength, index, ool->entry());
+    Address capacity(elements, ObjectElements::offsetOfCapacity());
+    masm.branch32(Assembler::BelowOrEqual, capacity, index, ool->entry());
+
+    masm.storeValue(value, BaseIndex(elements, index, TimesEight));
+    masm.add32(Imm32(1), initLength);
+
+    // The length may have been set for the elements before the first spread.
+    Label lengthOk;
+    Address length(elements, ObjectElements::offsetOfLength());
+    masm.branch32(Assembler::Above, length, index, &lengthOk);
+    masm.store32(index, length);
+    masm.add32(Imm32(1), length);
+    masm.bind(&lengthOk);
+
+    masm.bind(ool->rejoin());
 }
 
 void

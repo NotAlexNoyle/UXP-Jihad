@@ -647,6 +647,12 @@ InterruptCheck(JSContext* cx);
 
 void* MallocWrapper(JSRuntime* rt, size_t nbytes);
 JSObject* NewCallObject(JSContext* cx, HandleShape shape, HandleObjectGroup group);
+[[nodiscard]] bool
+SpreadCall(JSContext* cx, HandleValue callee, HandleObject array, HandleValue last,
+           MutableHandleValue res);
+JSObject* NewArrayIterator(JSContext* cx);
+JSObject* NewLexicalEnvironment(JSContext* cx, HandleObject enclosing, Handle<LexicalScope*> scope);
+JSObject* CopyLexicalEnvironment(JSContext* cx, HandleObject env, bool copySlots);
 JSObject* NewSingletonCallObject(JSContext* cx, HandleShape shape);
 JSObject* NewStringObject(JSContext* cx, HandleString str);
 

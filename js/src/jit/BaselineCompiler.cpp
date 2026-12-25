@@ -4785,3 +4785,334 @@ BaselineCompiler::emit_JSOP_DYNAMIC_IMPORT()
     frame.push(R0);
     return true;
 }
+
+// The bytecodes of classes and of |super| (Mozilla's compiler took them from
+// Firefox 54 on). Without them every function that says |super|, each derived
+// class's constructor with it, stayed in the interpreter for good.
+
+typedef JSObject* (*SuperOperationFn)(JSContext*, HandleObject, HandleScript, jsbytecode*);
+static const VMFunction SuperBaseOperationInfo =
+    FunctionInfo<SuperOperationFn>(js::SuperBaseOperation, "SuperBaseOperation");
+static const VMFunction SuperFunOperationInfo =
+    FunctionInfo<SuperOperationFn>(js::SuperFunOperation, "SuperFunOperation");
+
+// The function whose |super| is meant is this frame's own, unless this is an
+// arrow function's or an eval's script: those ask the environment chain.
+bool
+BaselineCompiler::emitSuperOperation(bool superFun)
+{
+    frame.syncStack(0);
+
+    Label slow, done;
+    if (function() && !function()->isArrow()) {
+        Register reg = R1.scratchReg();
+        masm.loadFunctionFromCalleeToken(frame.addressOfCalleeToken(), reg);
+        if (!superFun) {
+            size_t home = FunctionExtended::offsetOfExtendedSlot(FunctionExtended::METHOD_HOMEOBJECT_SLOT);
+            masm.unboxObject(Address(reg, home), reg);
+        }
+
+        // No prototype, or one only its proxy knows.
+        masm.loadObjProto(reg, reg);
+        masm.branchPtr(Assembler::BelowOrEqual, reg, ImmWord(1), &slow);
+        if (superFun) {
+            Register scratch = R2.scratchReg();
+            masm.branchTestObjClass(Assembler::NotEqual, reg, scratch, &JSFunction::class_, &slow);
+            masm.branchIfNotInterpretedConstructor(reg, scratch, &slow);
+        }
+        masm.tagValue(JSVAL_TYPE_OBJECT, reg, R0);
+        masm.jump(&done);
+    }
+
+    masm.bind(&slow);
+    prepareVMCall();
+    masm.loadPtr(frame.addressOfEnvironmentChain(), R0.scratchReg());
+    pushArg(ImmPtr(pc));
+    pushArg(ImmGCPtr(script));
+    pushArg(R0.scratchReg());
+    if (!callVM(superFun ? SuperFunOperationInfo : SuperBaseOperationInfo))
+        return false;
+    masm.tagValue(JSVAL_TYPE_OBJECT, ReturnReg, R0);
+
+    masm.bind(&done);
+    frame.push(R0);
+    return true;
+}
+
+bool
+BaselineCompiler::emit_JSOP_SUPERBASE()
+{
+    return emitSuperOperation(false);
+}
+
+bool
+BaselineCompiler::emit_JSOP_SUPERFUN()
+{
+    return emitSuperOperation(true);
+}
+
+typedef bool (*GetPropertySuperFn)(JSContext*, HandleValue, HandleObject, HandlePropertyName,
+                                   MutableHandleValue);
+static const VMFunction GetPropertySuperInfo =
+    FunctionInfo<GetPropertySuperFn>(js::GetPropertySuperOperation, "GetPropertySuperOperation");
+
+bool
+BaselineCompiler::emit_JSOP_GETPROP_SUPER()
+{
+    // [receiver, object]. The operands stay on the stack for the decompiler,
+    // here and below.
+    prepareVMCall();
+    pushArg(ImmGCPtr(script->getName(pc)));
+    masm.unboxObject(frame.addressOfStackValue(frame.peek(-1)), R0.scratchReg());
+    pushArg(R0.scratchReg());
+    masm.loadValue(frame.addressOfStackValue(frame.peek(-2)), R0);
+    pushArg(R0);
+    if (!callVM(GetPropertySuperInfo))
+        return false;
+
+    frame.popn(2);
+    frame.push(R0);
+    return true;
+}
+
+typedef bool (*GetElementSuperFn)(JSContext*, HandleValue, HandleValue, HandleObject,
+                                  MutableHandleValue);
+static const VMFunction GetElementSuperInfo =
+    FunctionInfo<GetElementSuperFn>(js::GetElementSuperOperation, "GetElementSuperOperation");
+
+bool
+BaselineCompiler::emit_JSOP_GETELEM_SUPER()
+{
+    // [receiver, key, object]
+    prepareVMCall();
+    masm.unboxObject(frame.addressOfStackValue(frame.peek(-1)), R0.scratchReg());
+    pushArg(R0.scratchReg());
+    masm.loadValue(frame.addressOfStackValue(frame.peek(-2)), R0);
+    pushArg(R0);
+    masm.loadValue(frame.addressOfStackValue(frame.peek(-3)), R0);
+    pushArg(R0);
+    if (!callVM(GetElementSuperInfo))
+        return false;
+
+    frame.popn(3);
+    frame.push(R0);
+    return true;
+}
+
+typedef bool (*SetPropertySuperFn)(JSContext*, HandleValue, HandleObject, HandlePropertyName,
+                                   HandleValue, bool);
+static const VMFunction SetPropertySuperInfo =
+    FunctionInfo<SetPropertySuperFn>(js::SetPropertySuperOperation, "SetPropertySuperOperation");
+
+bool
+BaselineCompiler::emit_JSOP_SETPROP_SUPER()
+{
+    // [receiver, object, value]
+    prepareVMCall();
+    pushArg(Imm32(JSOp(*pc) == JSOP_STRICTSETPROP_SUPER));
+    masm.loadValue(frame.addressOfStackValue(frame.peek(-1)), R0);
+    pushArg(R0);
+    pushArg(ImmGCPtr(script->getName(pc)));
+    masm.unboxObject(frame.addressOfStackValue(frame.peek(-2)), R0.scratchReg());
+    pushArg(R0.scratchReg());
+    masm.loadValue(frame.addressOfStackValue(frame.peek(-3)), R0);
+    pushArg(R0);
+    if (!callVM(SetPropertySuperInfo))
+        return false;
+
+    masm.loadValue(frame.addressOfStackValue(frame.peek(-1)), R0);
+    frame.popn(3);
+    frame.push(R0);
+    return true;
+}
+
+bool
+BaselineCompiler::emit_JSOP_STRICTSETPROP_SUPER()
+{
+    return emit_JSOP_SETPROP_SUPER();
+}
+
+typedef bool (*SetElementSuperFn)(JSContext*, HandleValue, HandleValue, HandleObject, HandleValue,
+                                  bool);
+static const VMFunction SetElementSuperInfo =
+    FunctionInfo<SetElementSuperFn>(js::SetElementSuperOperation, "SetElementSuperOperation");
+
+bool
+BaselineCompiler::emit_JSOP_SETELEM_SUPER()
+{
+    // [receiver, key, object, value]
+    prepareVMCall();
+    pushArg(Imm32(JSOp(*pc) == JSOP_STRICTSETELEM_SUPER));
+    masm.loadValue(frame.addressOfStackValue(frame.peek(-1)), R0);
+    pushArg(R0);
+    masm.unboxObject(frame.addressOfStackValue(frame.peek(-2)), R0.scratchReg());
+    pushArg(R0.scratchReg());
+    masm.loadValue(frame.addressOfStackValue(frame.peek(-3)), R0);
+    pushArg(R0);
+    masm.loadValue(frame.addressOfStackValue(frame.peek(-4)), R0);
+    pushArg(R0);
+    if (!callVM(SetElementSuperInfo))
+        return false;
+
+    masm.loadValue(frame.addressOfStackValue(frame.peek(-1)), R0);
+    frame.popn(4);
+    frame.push(R0);
+    return true;
+}
+
+bool
+BaselineCompiler::emit_JSOP_STRICTSETELEM_SUPER()
+{
+    return emit_JSOP_SETELEM_SUPER();
+}
+
+typedef bool (*ClassHeritagePrototypeFn)(JSContext*, HandleValue, MutableHandleValue);
+static const VMFunction ClassHeritagePrototypeInfo =
+    FunctionInfo<ClassHeritagePrototypeFn>(js::ClassHeritagePrototypeOperation,
+                                           "ClassHeritagePrototypeOperation");
+
+typedef JSObject* (*ObjectOfValueFn)(JSContext*, HandleValue);
+static const VMFunction ClassHeritageFunctionInfo =
+    FunctionInfo<ObjectOfValueFn>(js::ClassHeritageFunctionOperation,
+                                  "ClassHeritageFunctionOperation");
+static const VMFunction ObjWithProtoInfo =
+    FunctionInfo<ObjectOfValueFn>(js::ObjWithProtoOperation, "ObjWithProtoOperation");
+
+bool
+BaselineCompiler::emit_JSOP_CLASSHERITAGE()
+{
+    // [heritage] becomes [the constructor's prototype, the prototype's own]
+    prepareVMCall();
+    masm.loadValue(frame.addressOfStackValue(frame.peek(-1)), R0);
+    pushArg(R0);
+    if (!callVM(ClassHeritagePrototypeInfo))
+        return false;
+    frame.push(R0);
+
+    prepareVMCall();
+    masm.loadValue(frame.addressOfStackValue(frame.peek(-2)), R0);
+    pushArg(R0);
+    if (!callVM(ClassHeritageFunctionInfo))
+        return false;
+    masm.tagValue(JSVAL_TYPE_OBJECT, ReturnReg, R0);
+    masm.storeValue(R0, frame.addressOfStackValue(frame.peek(-2)));
+    return true;
+}
+
+typedef JSObject* (*FunWithProtoFn)(JSContext*, HandleFunction, HandleObject, HandleObject);
+static const VMFunction FunWithProtoInfo =
+    FunctionInfo<FunWithProtoFn>(js::FunWithProtoOperation, "FunWithProtoOperation");
+
+bool
+BaselineCompiler::emit_JSOP_FUNWITHPROTO()
+{
+    frame.popRegsAndSync(1);
+    masm.unboxObject(R0, R0.scratchReg());
+
+    RootedFunction fun(cx, script->getFunction(GET_UINT32_INDEX(pc)));
+
+    prepareVMCall();
+    pushArg(R0.scratchReg());
+    masm.loadPtr(frame.addressOfEnvironmentChain(), R1.scratchReg());
+    pushArg(R1.scratchReg());
+    pushArg(ImmGCPtr(fun));
+    if (!callVM(FunWithProtoInfo))
+        return false;
+
+    masm.tagValue(JSVAL_TYPE_OBJECT, ReturnReg, R0);
+    frame.push(R0);
+    return true;
+}
+
+bool
+BaselineCompiler::emit_JSOP_OBJWITHPROTO()
+{
+    frame.popRegsAndSync(1);
+
+    prepareVMCall();
+    pushArg(R0);
+    if (!callVM(ObjWithProtoInfo))
+        return false;
+
+    masm.tagValue(JSVAL_TYPE_OBJECT, ReturnReg, R0);
+    frame.push(R0);
+    return true;
+}
+
+typedef bool (*InitHomeObjectFn)(JSContext*, HandleFunction, HandleObject);
+static const VMFunction InitHomeObjectInfo =
+    FunctionInfo<InitHomeObjectFn>(js::InitHomeObjectOperation, "InitHomeObjectOperation");
+
+bool
+BaselineCompiler::emit_JSOP_INITHOMEOBJECT()
+{
+    // [home, ..., function]
+    unsigned skipOver = GET_UINT8(pc);
+    MOZ_ASSERT(frame.stackDepth() >= skipOver + 2);
+
+    prepareVMCall();
+    masm.unboxObject(frame.addressOfStackValue(frame.peek(-2 - int(skipOver))), R0.scratchReg());
+    pushArg(R0.scratchReg());
+    masm.unboxObject(frame.addressOfStackValue(frame.peek(-1)), R0.scratchReg());
+    pushArg(R0.scratchReg());
+    return callVM(InitHomeObjectInfo);
+}
+
+typedef JSObject* (*DefaultConstructorFn)(JSContext*, HandleScript, jsbytecode*, HandleObject);
+static const VMFunction DefaultConstructorInfo =
+    FunctionInfo<DefaultConstructorFn>(js::DefaultConstructorOperation,
+                                       "DefaultConstructorOperation");
+
+bool
+BaselineCompiler::emit_JSOP_CLASSCONSTRUCTOR()
+{
+    frame.syncStack(0);
+
+    prepareVMCall();
+    pushArg(ImmGCPtr(nullptr));
+    pushArg(ImmPtr(pc));
+    pushArg(ImmGCPtr(script));
+    if (!callVM(DefaultConstructorInfo))
+        return false;
+
+    masm.tagValue(JSVAL_TYPE_OBJECT, ReturnReg, R0);
+    frame.push(R0);
+    return true;
+}
+
+bool
+BaselineCompiler::emit_JSOP_DERIVEDCONSTRUCTOR()
+{
+    frame.popRegsAndSync(1);
+    masm.unboxObject(R0, R0.scratchReg());
+
+    prepareVMCall();
+    pushArg(R0.scratchReg());
+    pushArg(ImmPtr(pc));
+    pushArg(ImmGCPtr(script));
+    if (!callVM(DefaultConstructorInfo))
+        return false;
+
+    masm.tagValue(JSVAL_TYPE_OBJECT, ReturnReg, R0);
+    frame.push(R0);
+    return true;
+}
+
+typedef bool (*ThrowInitializedThisFn)(JSContext*);
+static const VMFunction ThrowInitializedThisInfo =
+    FunctionInfo<ThrowInitializedThisFn>(js::ThrowInitializedThis, "ThrowInitializedThis");
+
+bool
+BaselineCompiler::emit_JSOP_CHECKTHISREINIT()
+{
+    frame.syncStack(0);
+    masm.loadValue(frame.addressOfStackValue(frame.peek(-1)), R0);
+
+    Label ok;
+    masm.branchTestMagic(Assembler::Equal, R0, &ok);
+    prepareVMCall();
+    if (!callVM(ThrowInitializedThisInfo))
+        return false;
+    masm.bind(&ok);
+    return true;
+}

@@ -3061,8 +3061,12 @@ class MApplyArray
     // Monomorphic cache of single target from TI, or nullptr.
     WrappedFunction* target_;
 
-    MApplyArray(WrappedFunction* target, MDefinition* fun, MDefinition* elements, MDefinition* self)
-      : target_(target)
+    // Whether this is f(...array), and not f.apply(this, array).
+    bool spreadCall_;
+
+    MApplyArray(WrappedFunction* target, MDefinition* fun, MDefinition* elements, MDefinition* self,
+                bool spreadCall = false)
+      : target_(target), spreadCall_(spreadCall)
     {
         initOperand(0, fun);
         initOperand(1, elements);
@@ -3074,6 +3078,10 @@ class MApplyArray
     INSTRUCTION_HEADER(ApplyArray)
     TRIVIAL_NEW_WRAPPERS
     NAMED_OPERANDS((0, getFunction), (1, getElements), (2, getThis))
+
+    bool isSpreadCall() const {
+        return spreadCall_;
+    }
 
     // For TI-informed monomorphic callsites.
     WrappedFunction* getSingleTarget() const {
@@ -10852,6 +10860,38 @@ class MCallInitElementArray
     }
 };
 
+// JSOP_INITELEM_INC: the next element of an array literal or an argument list
+// which has a spread element in it.
+class MInitElementInc
+  : public MAryInstruction<3>,
+    public Mix3Policy<ObjectPolicy<0>, IntPolicy<1>, BoxPolicy<2> >::Data
+{
+    bool canStoreInline_;
+
+    MInitElementInc(MDefinition* obj, MDefinition* index, MDefinition* val, bool canStoreInline)
+      : canStoreInline_(canStoreInline)
+    {
+        initOperand(0, obj);
+        initOperand(1, index);
+        initOperand(2, val);
+    }
+
+  public:
+    INSTRUCTION_HEADER(InitElementInc)
+    TRIVIAL_NEW_WRAPPERS
+    NAMED_OPERANDS((0, object), (1, index), (2, value))
+
+    // The object is an array with boxed elements, whose type already has the
+    // value's.
+    bool canStoreInline() const {
+        return canStoreInline_;
+    }
+
+    bool possiblyCalls() const override {
+        return true;
+    }
+};
+
 class MSetDOMProperty
   : public MAryInstruction<2>,
     public MixPolicy<ObjectPolicy<0>, BoxPolicy<1> >::Data
@@ -11768,6 +11808,146 @@ class MNewNamedLambdaObject : public MNullaryInstruction
     }
     bool appendRoots(MRootList& roots) const override {
         return roots.append(templateObj_);
+    }
+};
+
+// The iterator of an array, as made for each for-of loop, spread and
+// destructuring pattern.
+class MNewArrayIterator : public MNullaryInstruction
+{
+    CompilerObject templateObj_;
+
+    MNewArrayIterator(CompilerConstraintList* constraints, JSObject* templateObj)
+      : templateObj_(templateObj)
+    {
+        setResultType(MIRType::Object);
+        setResultTypeSet(MakeSingletonTypeSet(constraints, templateObj));
+    }
+
+  public:
+    INSTRUCTION_HEADER(NewArrayIterator)
+    TRIVIAL_NEW_WRAPPERS
+
+    JSObject* templateObj() const {
+        return templateObj_;
+    }
+    AliasSet getAliasSet() const override {
+        return AliasSet::None();
+    }
+    bool appendRoots(MRootList& roots) const override {
+        return roots.append(templateObj_);
+    }
+};
+
+// Push the environment of a block onto the environment chain.
+class MNewLexicalEnvironment
+  : public MUnaryInstruction,
+    public SingleObjectPolicy::Data
+{
+    CompilerGCPointer<LexicalScope*> scope_;
+
+    MNewLexicalEnvironment(MDefinition* enclosing, LexicalScope* scope)
+      : MUnaryInstruction(enclosing),
+        scope_(scope)
+    {
+        setResultType(MIRType::Object);
+    }
+
+  public:
+    INSTRUCTION_HEADER(NewLexicalEnvironment)
+    TRIVIAL_NEW_WRAPPERS
+    NAMED_OPERANDS((0, enclosing))
+
+    LexicalScope* scope() const {
+        return scope_;
+    }
+    bool possiblyCalls() const override {
+        return true;
+    }
+    AliasSet getAliasSet() const override {
+        return AliasSet::None();
+    }
+    bool appendRoots(MRootList& roots) const override {
+        return roots.append(scope_);
+    }
+};
+
+// Replace a block's environment by a new one for the next iteration of a loop,
+// with the values of the old one or with all its variables uninitialized.
+class MCopyLexicalEnvironment
+  : public MUnaryInstruction,
+    public SingleObjectPolicy::Data
+{
+    bool copySlots_;
+
+    MCopyLexicalEnvironment(MDefinition* env, bool copySlots)
+      : MUnaryInstruction(env),
+        copySlots_(copySlots)
+    {
+        setResultType(MIRType::Object);
+    }
+
+  public:
+    INSTRUCTION_HEADER(CopyLexicalEnvironment)
+    TRIVIAL_NEW_WRAPPERS
+    NAMED_OPERANDS((0, env))
+
+    bool copySlots() const {
+        return copySlots_;
+    }
+    bool possiblyCalls() const override {
+        return true;
+    }
+    AliasSet getAliasSet() const override {
+        if (!copySlots_)
+            return AliasSet::None();
+        return AliasSet::Load(AliasSet::ObjectFields |
+                              AliasSet::FixedSlot |
+                              AliasSet::DynamicSlot);
+    }
+};
+
+// Whether the array of f(...array) can be handed on as it is, unread by its
+// iterator.
+class MOptimizeSpreadCall
+  : public MUnaryInstruction,
+    public BoxInputsPolicy::Data
+{
+    explicit MOptimizeSpreadCall(MDefinition* array)
+      : MUnaryInstruction(array)
+    {
+        setResultType(MIRType::Boolean);
+    }
+
+  public:
+    INSTRUCTION_HEADER(OptimizeSpreadCall)
+    TRIVIAL_NEW_WRAPPERS
+    NAMED_OPERANDS((0, array))
+
+    bool possiblyCalls() const override {
+        return true;
+    }
+};
+
+// f(...array), new f(...array) and super(...array) by way of the VM. The last
+// operand is |this| for the first, and new.target for the others.
+class MSpreadCall
+  : public MTernaryInstruction,
+    public Mix3Policy<BoxPolicy<0>, ObjectPolicy<1>, BoxPolicy<2> >::Data
+{
+    MSpreadCall(MDefinition* callee, MDefinition* array, MDefinition* last)
+      : MTernaryInstruction(callee, array, last)
+    {
+        setResultType(MIRType::Value);
+    }
+
+  public:
+    INSTRUCTION_HEADER(SpreadCall)
+    TRIVIAL_NEW_WRAPPERS
+    NAMED_OPERANDS((0, callee), (1, array), (2, last))
+
+    bool possiblyCalls() const override {
+        return true;
     }
 };
 

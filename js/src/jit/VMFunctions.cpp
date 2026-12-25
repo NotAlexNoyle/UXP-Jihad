@@ -19,6 +19,7 @@
 #include "vm/Debugger.h"
 #include "vm/EqualityOperations.h"  // js::StrictlyEqual
 #include "vm/Interpreter.h"
+#include "vm/SelfHosting.h"
 #include "vm/TraceLogging.h"
 
 #include "jit/BaselineFrame-inl.h"
@@ -463,6 +464,42 @@ void*
 MallocWrapper(JSRuntime* rt, size_t nbytes)
 {
     return rt->pod_malloc<uint8_t>(nbytes);
+}
+
+bool
+SpreadCall(JSContext* cx, HandleValue callee, HandleObject array, HandleValue last,
+           MutableHandleValue res)
+{
+    jsbytecode* pc;
+    RootedScript script(cx, cx->currentScript(&pc));
+    RootedValue arrayv(cx, ObjectValue(*array));
+    if (JSOp(*pc) == JSOP_SPREADCALL)
+        return SpreadCallOperation(cx, script, pc, last, callee, arrayv, NullHandleValue, res);
+
+    MOZ_ASSERT(JSOp(*pc) == JSOP_SPREADNEW || JSOp(*pc) == JSOP_SPREADSUPERCALL);
+    RootedValue thisv(cx, MagicValue(JS_IS_CONSTRUCTING));
+    return SpreadCallOperation(cx, script, pc, thisv, callee, arrayv, last, res);
+}
+
+JSObject*
+NewArrayIterator(JSContext* cx)
+{
+    return NewArrayIteratorObject(cx);
+}
+
+JSObject*
+NewLexicalEnvironment(JSContext* cx, HandleObject enclosing, Handle<LexicalScope*> scope)
+{
+    return LexicalEnvironmentObject::create(cx, scope, enclosing, gc::DefaultHeap);
+}
+
+JSObject*
+CopyLexicalEnvironment(JSContext* cx, HandleObject env, bool copySlots)
+{
+    Handle<LexicalEnvironmentObject*> lexicalEnv = env.as<LexicalEnvironmentObject>();
+    if (copySlots)
+        return LexicalEnvironmentObject::clone(cx, lexicalEnv);
+    return LexicalEnvironmentObject::recreate(cx, lexicalEnv);
 }
 
 JSObject*

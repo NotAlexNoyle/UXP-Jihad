@@ -248,7 +248,22 @@ namespace jit {
     _(JSOP_IMPORTMETA)         \
     _(JSOP_DYNAMIC_IMPORT)     \
     _(JSOP_INC)                \
-    _(JSOP_DEC)
+    _(JSOP_DEC)                \
+    _(JSOP_CLASSHERITAGE) \
+    _(JSOP_FUNWITHPROTO) \
+    _(JSOP_OBJWITHPROTO) \
+    _(JSOP_INITHOMEOBJECT) \
+    _(JSOP_SUPERBASE) \
+    _(JSOP_SUPERFUN) \
+    _(JSOP_GETPROP_SUPER) \
+    _(JSOP_SETPROP_SUPER) \
+    _(JSOP_STRICTSETPROP_SUPER) \
+    _(JSOP_GETELEM_SUPER) \
+    _(JSOP_SETELEM_SUPER) \
+    _(JSOP_STRICTSETELEM_SUPER) \
+    _(JSOP_CLASSCONSTRUCTOR) \
+    _(JSOP_DERIVEDCONSTRUCTOR) \
+    _(JSOP_CHECKTHISREINIT)
 
 class BaselineCompiler : public BaselineCompilerSpecific
 {
@@ -348,6 +363,7 @@ class BaselineCompiler : public BaselineCompilerSpecific
     [[nodiscard]] bool emitAndOr(bool branchIfTrue);
     [[nodiscard]] bool emitCall();
     [[nodiscard]] bool emitSpreadCall();
+    [[nodiscard]] bool emitSuperOperation(bool superFun);
 
     [[nodiscard]] bool emitInitPropGetterSetter();
     [[nodiscard]] bool emitInitElemGetterSetter();

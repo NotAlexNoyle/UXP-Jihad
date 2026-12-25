@@ -5131,6 +5131,11 @@ BytecodeEmitter::emitForOf(ForNode* forNode, const EmitterScope* headLexicalEmit
 
     // For-of loops have both the iterator, the result, and the result.value
     // on the stack. Push undefineds to balance the stack.
+    //
+    // The result is there only from the call of next() to the reading of its
+    // value: undefined stands in its place while the body runs. Were it left
+    // for the next iteration to drop, Ion (which keeps every value of a script
+    // with a try block, as these loops have) had to allocate it each time.
     if (!emit1(JSOP_UNDEFINED))                           // ITER RESULT
         return false;
     if (!emit1(JSOP_UNDEFINED))                           // ITER RESULT UNDEF
@@ -5144,7 +5149,7 @@ BytecodeEmitter::emitForOf(ForNode* forNode, const EmitterScope* headLexicalEmit
         return false;
 
     JumpList initialJump;
-    if (!emitJump(JSOP_GOTO, &initialJump))               // ITER RESULT UNDEF
+    if (!emitJump(JSOP_GOTO, &initialJump))               // ITER UNDEF UNDEF
         return false;
 
     JumpTarget top{ -1 };
@@ -5185,17 +5190,15 @@ BytecodeEmitter::emitForOf(ForNode* forNode, const EmitterScope* headLexicalEmit
         //
         // Note that ES 13.7.5.13, step 5.c says getting result.value does not
         // call IteratorClose, so start JSTRY_ITERCLOSE after the GETPROP.
-        if (!emit1(JSOP_POP))                             // ITER RESULT
+        if (!emit1(JSOP_SWAP))                            // ITER UNDEF RESULT
             return false;
-        if (!emit1(JSOP_DUP))                             // ITER RESULT RESULT
-            return false;
-        if (!emitAtomOp(cx->names().value, JSOP_GETPROP)) // ITER RESULT VALUE
+        if (!emitAtomOp(cx->names().value, JSOP_GETPROP)) // ITER UNDEF VALUE
             return false;
 
         if (!loopInfo.emitBeginCodeNeedingIteratorClose(this))
             return false;
 
-        if (!emitInitializeForInOrOfTarget(forOfHead))    // ITER RESULT VALUE
+        if (!emitInitializeForInOrOfTarget(forOfHead))    // ITER UNDEF VALUE
             return false;
 
         MOZ_ASSERT(stackDepth == loopDepth,
@@ -5203,14 +5206,14 @@ BytecodeEmitter::emitForOf(ForNode* forNode, const EmitterScope* headLexicalEmit
                    "operation");
 
         // Remove VALUE from the stack to release it.
-        if (!emit1(JSOP_POP))                             // ITER RESULT
+        if (!emit1(JSOP_POP))                             // ITER UNDEF
             return false;
-        if (!emit1(JSOP_UNDEFINED))                       // ITER RESULT UNDEF
+        if (!emit1(JSOP_UNDEFINED))                       // ITER UNDEF UNDEF
             return false;
 
         // Perform the loop body.
         ParseNode* forBody = forNode->body();
-        if (!emitTree(forBody))                           // ITER RESULT UNDEF
+        if (!emitTree(forBody))                           // ITER UNDEF UNDEF
             return false;
 
         MOZ_ASSERT(stackDepth == loopDepth,
@@ -5222,11 +5225,9 @@ BytecodeEmitter::emitForOf(ForNode* forNode, const EmitterScope* headLexicalEmit
         // Set offset for continues.
         loopInfo.continueTarget = { offset() };
 
-        if (!emitLoopEntry(forHeadExpr, initialJump))     // ITER RESULT UNDEF
+        if (!emitLoopEntry(forHeadExpr, initialJump))     // ITER UNDEF UNDEF
             return false;
 
-        if (!emit1(JSOP_SWAP))                            // ITER UNDEF RESULT
-            return false;
         if (!emit1(JSOP_POP))                             // ITER UNDEF
             return false;
         if (!emitDupAt(1))                                // ITER UNDEF ITER

@@ -779,6 +779,12 @@ class IonBuilder
     [[nodiscard]] bool jsop_newobject();
     [[nodiscard]] bool jsop_initelem();
     [[nodiscard]] bool jsop_initelem_array();
+    [[nodiscard]] bool jsop_initelem_inc();
+    [[nodiscard]] bool jsop_spreadcall();
+    [[nodiscard]] bool jsop_optimize_spreadcall();
+    void jsop_pushlexicalenv(uint32_t index);
+    void jsop_poplexicalenv();
+    void jsop_copylexicalenv(bool copySlots);
     [[nodiscard]] bool jsop_initelem_getter_setter();
     [[nodiscard]] bool jsop_mutateproto();
     [[nodiscard]] bool jsop_initprop(PropertyName* name);
@@ -900,6 +906,7 @@ class IonBuilder
 
     // Object natives and intrinsics.
     InliningStatus inlineObjectCreate(CallInfo& callInfo);
+    InliningStatus inlineNewArrayIterator(CallInfo& callInfo);
     InliningStatus inlineDefineDataProperty(CallInfo& callInfo);
 
     // Atomics natives.

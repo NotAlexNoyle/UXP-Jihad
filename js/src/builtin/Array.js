@@ -877,8 +877,9 @@ function CreateArrayIterator(obj, kind) {
 // http://www.ecma-international.org/ecma-262/6.0/index.html#sec-%arrayiteratorprototype%.next
 function ArrayIteratorNext() {
   // Step 1-3.
-  var obj;
-  if (!IsObject(this) || (obj = GuardToArrayIterator(this)) === null) {
+  // Jihad: starts as |this| and not undefined, so that Ion sees an object after the test and reads the slots without calls.
+  var obj = this;
+  if (!IsObject(obj) || (obj = GuardToArrayIterator(obj)) === null) {
     return callFunction(
       CallArrayIteratorMethodIfWrapped,
       this,

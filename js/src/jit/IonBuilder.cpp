@@ -1915,6 +1915,7 @@ IonBuilder::inspectOpcode(JSOp op)
         return jsop_newobject();
 
       case JSOP_NEWARRAY:
+      case JSOP_SPREADCALLARRAY:
         return jsop_newarray(GET_UINT32(pc));
 
       case JSOP_NEWARRAY_COPYONWRITE:
@@ -2245,18 +2246,31 @@ IonBuilder::inspectOpcode(JSOp op)
         pushConstant(MagicValue(JS_IS_CONSTRUCTING));
         return true;
 
-#ifdef DEBUG
       case JSOP_PUSHLEXICALENV:
-      case JSOP_FRESHENLEXICALENV:
-      case JSOP_RECREATELEXICALENV:
+        jsop_pushlexicalenv(GET_UINT32_INDEX(pc));
+        return true;
+
       case JSOP_POPLEXICALENV:
-        // These opcodes are currently unhandled by Ion, but in principle
-        // there's no reason they couldn't be.  Whenever this happens, OSR
-        // will have to consider that JSOP_{FRESHEN,RECREATE}LEXICALENV
-        // mutates the env chain -- right now MBasicBlock::environmentChain()
-        // caches the env chain.  JSOP_{FRESHEN,RECREATE}LEXICALENV must
-        // update that stale value.
-#endif
+        jsop_poplexicalenv();
+        return true;
+
+      case JSOP_FRESHENLEXICALENV:
+        jsop_copylexicalenv(/* copySlots = */ true);
+        return true;
+
+      case JSOP_RECREATELEXICALENV:
+        jsop_copylexicalenv(/* copySlots = */ false);
+        return true;
+
+      case JSOP_SPREADCALL:
+        return jsop_spreadcall();
+
+      case JSOP_OPTIMIZE_SPREADCALL:
+        return jsop_optimize_spreadcall();
+
+      case JSOP_INITELEM_INC:
+        return jsop_initelem_inc();
+
       default:
         break;
     }
@@ -7107,6 +7121,52 @@ IonBuilder::jsop_funapplyarray(uint32_t argc)
 }
 
 bool
+IonBuilder::jsop_spreadcall()
+{
+    // The array was made for this call (JSOP_SPREADCALLARRAY), or it is the
+    // spread array itself, unread by its iterator (JSOP_OPTIMIZE_SPREADCALL):
+    // either way it is a packed array.
+    MDefinition* argArray = current->pop();
+    MDefinition* argThis = current->pop();
+    MDefinition* argFunc = current->pop();
+
+    if (script()->failedSpreadCall()) {
+        MSpreadCall* call = MSpreadCall::New(alloc(), argFunc, argArray, argThis);
+        current->add(call);
+        current->push(call);
+        return resumeAfter(call) &&
+               pushTypeBarrier(call, bytecodeTypes(pc), BarrierKind::TypeSet);
+    }
+
+    JSFunction* target = getSingleCallTarget(argFunc->resultTypeSet());
+
+    MElements* elements = MElements::New(alloc(), argArray);
+    current->add(elements);
+
+    WrappedFunction* wrappedTarget = target ? new(alloc()) WrappedFunction(target) : nullptr;
+    MApplyArray* apply = MApplyArray::New(alloc(), wrappedTarget, argFunc, elements, argThis,
+                                          /* spreadCall = */ true);
+    current->add(apply);
+    current->push(apply);
+    if (!resumeAfter(apply))
+        return false;
+
+    TemporaryTypeSet* types = bytecodeTypes(pc);
+    return pushTypeBarrier(apply, types, BarrierKind::TypeSet);
+}
+
+bool
+IonBuilder::jsop_optimize_spreadcall()
+{
+    MDefinition* array = current->peek(-1);
+
+    MOptimizeSpreadCall* ins = MOptimizeSpreadCall::New(alloc(), array);
+    current->add(ins);
+    current->push(ins);
+    return resumeAfter(ins);
+}
+
+bool
 IonBuilder::jsop_funapplyarguments(uint32_t argc)
 {
     // Stack for JSOP_FUNAPPLY:
@@ -8023,6 +8083,37 @@ IonBuilder::jsop_initelem()
     current->add(initElem);
 
     return resumeAfter(initElem);
+}
+
+bool
+IonBuilder::jsop_initelem_inc()
+{
+    MDefinition* value = current->pop();
+    MDefinition* index = current->pop();
+    MDefinition* obj = current->peek(-1);
+
+    // The elements of a new array can be written without a call if they are
+    // boxed and the array's type knows the value's already. A hole is none.
+    bool canStoreInline = false;
+    TemporaryTypeSet* types = obj->resultTypeSet();
+    if (obj->type() == MIRType::Object && types && value->type() != MIRType::MagicHole &&
+        !shouldAbortOnPreliminaryGroups(obj) &&
+        types->getKnownClass(constraints()) == &ArrayObject::class_ &&
+        !PropertyWriteNeedsTypeBarrier(alloc(), constraints(), current, &obj, nullptr, &value,
+                                       /* canModify = */ false))
+    {
+        canStoreInline = true;
+        if (NeedsPostBarrier(value))
+            current->add(MPostWriteBarrier::New(alloc(), obj, value));
+    }
+
+    MAdd* nextIndex = MAdd::New(alloc(), index, constant(Int32Value(1)), MIRType::Int32);
+    current->add(nextIndex);
+    current->push(nextIndex);
+
+    MInitElementInc* init = MInitElementInc::New(alloc(), obj, index, value, canStoreInline);
+    current->add(init);
+    return resumeAfter(init);
 }
 
 bool
@@ -14180,6 +14271,45 @@ IonBuilder::jsop_iterend()
     current->add(ins);
 
     return resumeAfter(ins);
+}
+
+void
+IonBuilder::jsop_pushlexicalenv(uint32_t index)
+{
+    MOZ_ASSERT(analysis().usesEnvironmentChain());
+
+    LexicalScope* scope = &script()->getScope(index)->as<LexicalScope>();
+    MNewLexicalEnvironment* env =
+        MNewLexicalEnvironment::New(alloc(), current->environmentChain(), scope);
+    current->add(env);
+    current->setEnvironmentChain(env);
+}
+
+void
+IonBuilder::jsop_poplexicalenv()
+{
+    MOZ_ASSERT(analysis().usesEnvironmentChain());
+
+    // Where the environment was made in sight, the one around it is the very
+    // definition from before, and a loop does not see its environment change.
+    MDefinition* env = current->environmentChain();
+    while (env->isCopyLexicalEnvironment())
+        env = env->toCopyLexicalEnvironment()->env();
+    if (env->isNewLexicalEnvironment())
+        current->setEnvironmentChain(env->toNewLexicalEnvironment()->enclosing());
+    else
+        current->setEnvironmentChain(walkEnvironmentChain(1));
+}
+
+void
+IonBuilder::jsop_copylexicalenv(bool copySlots)
+{
+    MOZ_ASSERT(analysis().usesEnvironmentChain());
+
+    MCopyLexicalEnvironment* env =
+        MCopyLexicalEnvironment::New(alloc(), current->environmentChain(), copySlots);
+    current->add(env);
+    current->setEnvironmentChain(env);
 }
 
 MDefinition*

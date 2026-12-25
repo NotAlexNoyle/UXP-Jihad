@@ -741,8 +741,9 @@ function String_iterator() {
 }
 
 function StringIteratorNext() {
-    var obj;
-    if (!IsObject(this) || (obj = GuardToStringIterator(this)) === null) {
+    // Jihad: starts as |this| and not undefined, so that Ion sees an object after the test and reads the slots without calls.
+    var obj = this;
+    if (!IsObject(obj) || (obj = GuardToStringIterator(obj)) === null) {
         return callFunction(CallStringIteratorMethodIfWrapped, this,
                             "StringIteratorNext");
     }

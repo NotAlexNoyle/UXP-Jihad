@@ -203,6 +203,7 @@ class CompileInfo
         analysisMode_(analysisMode), scriptNeedsArgsObj_(scriptNeedsArgsObj),
         hadOverflowBailout_(script->hadOverflowBailout()),
         mayReadFrameArgsDirectly_(script->mayReadFrameArgsDirectly()),
+        hasBlockEnvironments_(false),
         inlineScriptTree_(inlineScriptTree)
     {
         MOZ_ASSERT_IF(osrPc, JSOp(*osrPc) == JSOP_LOOPENTRY);
@@ -244,12 +245,21 @@ class CompileInfo
                 }
             }
         }
+
+        // The environments of blocks are pushed and popped while the script
+        // runs, so that a bailout cannot tell the current one from the script.
+        for (uint32_t i = script->bodyScopeIndex() + 1; i < script->scopes()->length; i++) {
+            Scope* scope = script->getScope(i);
+            if (scope->is<LexicalScope>() && scope->hasEnvironment())
+                hasBlockEnvironments_ = true;
+        }
     }
 
     explicit CompileInfo(unsigned nlocals)
       : script_(nullptr), fun_(nullptr), osrPc_(nullptr),
         analysisMode_(Analysis_None), scriptNeedsArgsObj_(false),
-        mayReadFrameArgsDirectly_(false), inlineScriptTree_(nullptr)
+        mayReadFrameArgsDirectly_(false), hasBlockEnvironments_(false),
+        inlineScriptTree_(nullptr)
     {
         nimplicit_ = 0;
         nargs_ = 0;
@@ -453,6 +463,9 @@ class CompileInfo
     }
 
     bool isObservableFrameSlot(uint32_t slot) const {
+        if (hasBlockEnvironments_ && slot == environmentChainSlot())
+            return true;
+
         if (!funMaybeLazy())
             return false;
 
@@ -549,6 +562,9 @@ class CompileInfo
     bool hadOverflowBailout_;
 
     bool mayReadFrameArgsDirectly_;
+
+    // Whether the script has blocks with an environment of their own.
+    bool hasBlockEnvironments_;
 
     InlineScriptTree* inlineScriptTree_;
 };

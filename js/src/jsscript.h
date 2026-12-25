@@ -1071,6 +1071,9 @@ class JSScript : public js::gc::TenuredCell
     // Lexical check did fail and bail out.
     bool failedLexicalCheck_:1;
 
+    // A spread call in Ion's code did fail and bail out.
+    bool failedSpreadCall_:1;
+
     // If the generator was created implicitly via a generator expression,
     // isGeneratorExp will be true.
     bool isGeneratorExp_:1;
@@ -1398,6 +1401,8 @@ class JSScript : public js::gc::TenuredCell
     void setUninlineable() { uninlineable_ = true; }
     void setInvalidatedIdempotentCache() { invalidatedIdempotentCache_ = true; }
     void setFailedLexicalCheck() { failedLexicalCheck_ = true; }
+    bool failedSpreadCall() const { return failedSpreadCall_; }
+    void setFailedSpreadCall() { failedSpreadCall_ = true; }
     void setIsDefaultClassConstructor() { isDefaultClassConstructor_ = true; }
 
     bool hasScriptCounts() const { return hasScriptCounts_; }

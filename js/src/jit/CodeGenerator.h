@@ -208,6 +208,11 @@ class CodeGenerator final : public CodeGeneratorSpecific
     void visitNewTypedObject(LNewTypedObject* lir);
     void visitNewNamedLambdaObject(LNewNamedLambdaObject* lir);
     void visitNewCallObject(LNewCallObject* lir);
+    void visitNewArrayIterator(LNewArrayIterator* lir);
+    void visitNewLexicalEnvironment(LNewLexicalEnvironment* lir);
+    void visitCopyLexicalEnvironment(LCopyLexicalEnvironment* lir);
+    void visitSpreadCall(LSpreadCall* lir);
+    void visitOptimizeSpreadCall(LOptimizeSpreadCall* lir);
     void visitNewSingletonCallObject(LNewSingletonCallObject* lir);
     void visitNewStringObject(LNewStringObject* lir);
     void visitNewDerivedTypedObject(LNewDerivedTypedObject* lir);
@@ -289,6 +294,7 @@ class CodeGenerator final : public CodeGeneratorSpecific
     void visitCallGetElement(LCallGetElement* lir);
     void visitCallSetElement(LCallSetElement* lir);
     void visitCallInitElementArray(LCallInitElementArray* lir);
+    void visitInitElementInc(LInitElementInc* lir);
     void visitThrow(LThrow* lir);
     void visitTypeOfV(LTypeOfV* lir);
     void visitOutOfLineTypeOfV(OutOfLineTypeOfV* ool);

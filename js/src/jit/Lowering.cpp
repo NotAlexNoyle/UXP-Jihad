@@ -286,6 +286,50 @@ LIRGenerator::visitNewNamedLambdaObject(MNewNamedLambdaObject* ins)
 }
 
 void
+LIRGenerator::visitNewArrayIterator(MNewArrayIterator* ins)
+{
+    LNewArrayIterator* lir = new(alloc()) LNewArrayIterator(temp());
+    define(lir, ins);
+    assignSafepoint(lir, ins);
+}
+
+void
+LIRGenerator::visitNewLexicalEnvironment(MNewLexicalEnvironment* ins)
+{
+    LNewLexicalEnvironment* lir =
+        new(alloc()) LNewLexicalEnvironment(useRegisterAtStart(ins->enclosing()));
+    defineReturn(lir, ins);
+    assignSafepoint(lir, ins);
+}
+
+void
+LIRGenerator::visitCopyLexicalEnvironment(MCopyLexicalEnvironment* ins)
+{
+    LCopyLexicalEnvironment* lir =
+        new(alloc()) LCopyLexicalEnvironment(useRegisterAtStart(ins->env()));
+    defineReturn(lir, ins);
+    assignSafepoint(lir, ins);
+}
+
+void
+LIRGenerator::visitSpreadCall(MSpreadCall* ins)
+{
+    LSpreadCall* lir = new(alloc()) LSpreadCall(useBoxAtStart(ins->callee()),
+                                              useRegisterAtStart(ins->array()),
+                                              useBoxAtStart(ins->last()));
+    defineReturn(lir, ins);
+    assignSafepoint(lir, ins);
+}
+
+void
+LIRGenerator::visitOptimizeSpreadCall(MOptimizeSpreadCall* ins)
+{
+    LOptimizeSpreadCall* lir = new(alloc()) LOptimizeSpreadCall(useBoxAtStart(ins->array()));
+    defineReturn(lir, ins);
+    assignSafepoint(lir, ins);
+}
+
+void
 LIRGenerator::visitNewCallObject(MNewCallObject* ins)
 {
     LNewCallObject* lir = new(alloc()) LNewCallObject(temp());
@@ -608,7 +652,7 @@ LIRGenerator::visitApplyArray(MApplyArray* apply)
     // too many values in the array, or empty space at the end of the
     // array.  I'm going to use NonJSFunctionCallee for the code even
     // if that is not an adequate description.
-    assignSnapshot(lir, Bailout_NonJSFunctionCallee);
+    assignSnapshot(lir, apply->isSpreadCall() ? Bailout_SpreadCall : Bailout_NonJSFunctionCallee);
 
     defineReturn(lir, apply);
     assignSafepoint(lir, apply);
@@ -3964,6 +4008,16 @@ LIRGenerator::visitCallInitElementArray(MCallInitElementArray* ins)
 {
     LCallInitElementArray* lir = new(alloc()) LCallInitElementArray(useRegisterAtStart(ins->object()),
                                                                     useBoxAtStart(ins->value()));
+    add(lir, ins);
+    assignSafepoint(lir, ins);
+}
+
+void
+LIRGenerator::visitInitElementInc(MInitElementInc* ins)
+{
+    LInitElementInc* lir = new(alloc()) LInitElementInc(useRegister(ins->object()),
+                                                        useRegister(ins->index()),
+                                                        useBox(ins->value()), temp());
     add(lir, ins);
     assignSafepoint(lir, ins);
 }
