@@ -58,7 +58,7 @@
 
 #include "mozilla/gfx/JihadGpuLog.h"   // Jihad (T-512): JIHAD_GPU_LOG
 
-extern "C" void jihad_gpu_give_spare();   // Jihad (T-670), GLTextureImage.cpp
+extern "C" MOZ_EXPORT void jihad_gpu_give_spare();   // Jihad (T-670), GLTextureImage.cpp; without MOZ_EXPORT here the linker hides it from the daemon
 
 namespace mozilla {
 
