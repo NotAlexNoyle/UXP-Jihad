@@ -5739,6 +5739,18 @@ void
 GCRuntime::budgetIncrementalGC(JS::gcreason::Reason reason, SliceBudget& budget,
                                AutoLockForExclusiveAccess& lock)
 {
+    // Each zone's bytes against its trigger, at the start of each slice, in a traced run
+    static const bool trace = !!getenv("JIHAD_GC_TRACE");
+    if (trace) {
+        fprintf(stderr, "[jihad-gc] slice: %s, %s;", JS::gcreason::ExplainReason(reason),
+                isIncrementalGCInProgress() ? "goes on" : "begins");
+        for (ZonesIter zone(rt, WithAtoms); !zone.done(); zone.next()) {
+            fprintf(stderr, " %s%zu of %zu kB", zone->isGCScheduled() ? "*" : "", zone->usage.gcBytes() >> 10,
+                    zone->threshold.gcTriggerBytes() >> 10);
+        }
+        fprintf(stderr, "\n");
+    }
+
     AbortReason unsafeReason = IsIncrementalGCUnsafe(rt);
     if (unsafeReason == AbortReason::None) {
         if (reason == JS::gcreason::COMPARTMENT_REVIVED)
