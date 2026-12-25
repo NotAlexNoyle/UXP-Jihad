@@ -152,6 +152,20 @@ WebGLRenderbuffer::DoRenderbufferStorage(uint32_t samples,
         secondaryFormat = LOCAL_GL_STENCIL_INDEX8;
     }
 
+    // Jihad (T-670): the Adreno 220 refuses to specify a renderbuffer's storage a second time (GL_INVALID_OPERATION): it kept its first size and
+    // format, and a page that re-sizes its render target drew garbage. The object gets new names; the framebuffers take them when they
+    // are resolved again, which the invalidation brings about (it comes here too, for the ways out below that do not).
+    if (mHasStorage) {
+        gl->fDeleteRenderbuffers(1, &mPrimaryRB);
+        gl->fGenRenderbuffers(1, &mPrimaryRB);
+        if (mSecondaryRB) {
+            gl->fDeleteRenderbuffers(1, &mSecondaryRB);
+            mSecondaryRB = 0;
+        }
+        InvalidateStatusOfAttachedFBs();
+    }
+    mHasStorage = true;
+
     gl->fBindRenderbuffer(LOCAL_GL_RENDERBUFFER, mPrimaryRB);
     GLenum error = DoRenderbufferStorageMaybeMultisample(gl, samples, primaryFormat,
                                                          width, height);

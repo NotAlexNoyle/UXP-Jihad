@@ -3035,6 +3035,12 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
   if (!ogl) {
     return false;
   }
+  // T-670: before the job reads or changes anything: the pooled textures the memory guard asked for, and the frame's
+  // surface and targets at its size. Where those cannot be made the job fails (a software frame), never a picture from an incomplete one
+  gl::JihadGiveSpare(ogl->gl());
+  if (!ogl->JihadEnsureTargetSize(aReq->w, aReq->h)) {
+    return false;
+  }
   const TimeStamp tEntry = TimeStamp::Now();
   const int aWidth = aReq->w, aHeight = aReq->h;
   aReq->readX0 = aReq->readX1 = 0; aReq->invX0 = aReq->invX1 = 0;   // T-511

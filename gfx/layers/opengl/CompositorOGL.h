@@ -276,7 +276,7 @@ public:
   // the 1100x1400 pbuffer-sized renderbuffers left frame rows 484..941 (the bottom 458 GL rows;
   // 1400 - 942 = 458) white in about one composite in five on the Adreno 220, every quad drawn,
   // glFinish no help (2026-10-18). JIHAD_GPU_PB_TARGETS=1 keeps the pbuffer size for A/B.
-  void JihadEnsureTargetSize(int aWidth, int aHeight);
+  bool JihadEnsureTargetSize(int aWidth, int aHeight);
   // T-502 round 105: a scroll-only frame composes its bands stacked at the top of the frame-sized
   // window target (full render bounds, a partial clip per band) and reads them back in one call.
   // A separate band-sized FBO broke on the Adreno 220: the driver bins an FBO render by the EGL
@@ -487,6 +487,7 @@ private:
   GLint mJihadRawSc[4], mJihadCacheSc[4], mJihadRawVp[4], mJihadCacheVp[4];   // at the first window draw
   bool mJihadProbed = false;
   gfx::IntSize mJihadTargetSize;                     // the window targets' storage size (round 101)
+  gfx::IntSize mJihadTriedSize; TimeStamp mJihadTriedAt;   // T-670: the size that could not be made, and when it was tried
   UniquePtr<uint8_t[]> mJihadBandScratch;              // one read of the stacked bands, split from here
   size_t mJihadBandScratchSize = 0;                    // its size (T-513: per compositor)
   const mozilla::Atomic<bool>* mJihadCancel = nullptr; // T-513: the frame being read was given up (JihadSetCancel)

@@ -368,9 +368,13 @@ void PannerNode::SetPanningModel(PanningModelType aPanningModel)
   // Jihad: the database of head responses is 10 MB for as long as a panner that
   // asks for it lives, and each such panner is two convolutions. Where the pref
   // says so, the engine pans by equal power; the page still reads what it set.
+  static bool sHrtf = true, sHrtfRead = false;
+  if (!sHrtfRead) {
+    sHrtfRead = true;
+    Preferences::AddBoolVarCache(&sHrtf, "jihad.webaudio.hrtf", true);
+  }
   PanningModelType engineModel = mPanningModel;
-  if (engineModel == PanningModelType::HRTF &&
-      !Preferences::GetBool("jihad.webaudio.hrtf", true)) {
+  if (engineModel == PanningModelType::HRTF && !sHrtf) {
     engineModel = PanningModelType::Equalpower;
   }
   if (engineModel == PanningModelType::HRTF) {

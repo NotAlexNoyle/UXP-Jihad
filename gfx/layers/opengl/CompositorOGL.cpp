@@ -58,6 +58,8 @@
 
 #include "mozilla/gfx/JihadGpuLog.h"   // Jihad (T-512): JIHAD_GPU_LOG
 
+extern "C" void jihad_gpu_give_spare();   // Jihad (T-670), GLTextureImage.cpp
+
 namespace mozilla {
 
 using namespace std;
@@ -152,7 +154,12 @@ CompositorOGL::CreateContext()
   // for and each frame uses its bottom-left part.
   if (!context && getenv("JIHAD_GPU_COMPOSITOR")) {
     nsCString failureId;
-    gfx::IntSize pb(std::max(mSurfaceSize.width, 1100), std::max(mSurfaceSize.height, 1400));
+    // T-670: the page's size is not known yet, and what was made here at 1100x1400 (this surface and the two window targets, 6160 kB each) stood
+    // in the driver for the daemon's life. They start small, and JihadEnsureTargetSize makes them at the frame's size before the first
+    // frame. The modes that draw into this first surface itself, or never re-size, keep the large one.
+    const bool large = getenv("JIHAD_GPU_PB_TARGETS") || getenv("JIHAD_GPU_PASS") || getenv("JIHAD_GPU_KEEP_PB");
+    gfx::IntSize pb(16, 16);
+    if (large) pb = gfx::IntSize(std::max(mSurfaceSize.width, 1100), std::max(mSurfaceSize.height, 1400));
     context = gl::GLContextEGL::CreateEGLPBufferOffscreenContext(
         CreateContextFlags::REQUIRE_COMPAT_PROFILE, pb, SurfaceCaps::ForRGBA(), &failureId);
     mJihadPbSize = pb;
@@ -2226,6 +2233,32 @@ JihadRead565Ok(GLContext* aGL)
   return sJihad565ReadOk == 1;
 }
 
+// T-670: the Adreno 220 refuses to specify a renderbuffer's storage a second time (GL_INVALID_OPERATION; tools/device/gpu-rbmem.c): it keeps its
+// first memory, and a target meant to be larger than that draws garbage while the framebuffer says complete. A target of another size is a new
+// one, and the old memory comes back when its framebuffer goes too.
+static void
+JihadDropTarget(GLContext* gl, GLuint& aFBO, GLuint& aRB)
+{
+  if (aFBO) gl->fDeleteFramebuffers(1, &aFBO);
+  if (aRB) gl->fDeleteRenderbuffers(1, &aRB);
+  aFBO = aRB = 0;
+}
+
+static bool
+JihadMakeTarget(GLContext* gl, GLenum aFormat, int aWidth, int aHeight, GLuint& aFBO, GLuint& aRB, GLenum* aStatus)
+{
+  JihadDropTarget(gl, aFBO, aRB);
+  gl->fGenRenderbuffers(1, &aRB);
+  gl->fBindRenderbuffer(LOCAL_GL_RENDERBUFFER, aRB);
+  gl->fRenderbufferStorage(LOCAL_GL_RENDERBUFFER, aFormat, aWidth, aHeight);
+  gl->fBindRenderbuffer(LOCAL_GL_RENDERBUFFER, 0);
+  gl->fGenFramebuffers(1, &aFBO);
+  gl->fBindFramebuffer(LOCAL_GL_FRAMEBUFFER, aFBO);
+  gl->fFramebufferRenderbuffer(LOCAL_GL_FRAMEBUFFER, LOCAL_GL_COLOR_ATTACHMENT0, LOCAL_GL_RENDERBUFFER, aRB);
+  *aStatus = gl->fCheckFramebufferStatus(LOCAL_GL_FRAMEBUFFER);
+  return *aStatus == LOCAL_GL_FRAMEBUFFER_COMPLETE;
+}
+
 void
 CompositorOGL::JihadLatch565()
 {
@@ -2279,15 +2312,8 @@ CompositorOGL::JihadUse565Target(bool aWhole)
     }
     // the twin at its target's size (on the Adreno 220 every target must match the current surface's size, and
     // the 8888 target does). White once, like the 8888 targets: its first contents are whatever the driver had.
-    if (!mJihad565RB[t]) gl->fGenRenderbuffers(1, &mJihad565RB[t]);
-    gl->fBindRenderbuffer(LOCAL_GL_RENDERBUFFER, mJihad565RB[t]);
-    gl->fRenderbufferStorage(LOCAL_GL_RENDERBUFFER, LOCAL_GL_RGB565, size.width, size.height);
-    gl->fBindRenderbuffer(LOCAL_GL_RENDERBUFFER, 0);
-    if (!mJihad565FBO[t]) gl->fGenFramebuffers(1, &mJihad565FBO[t]);
-    gl->fBindFramebuffer(LOCAL_GL_FRAMEBUFFER, mJihad565FBO[t]);
-    gl->fFramebufferRenderbuffer(LOCAL_GL_FRAMEBUFFER, LOCAL_GL_COLOR_ATTACHMENT0, LOCAL_GL_RENDERBUFFER, mJihad565RB[t]);
-    const GLenum st = gl->fCheckFramebufferStatus(LOCAL_GL_FRAMEBUFFER);
-    if (st != LOCAL_GL_FRAMEBUFFER_COMPLETE) {
+    GLenum st = 0;
+    if (!JihadMakeTarget(gl, LOCAL_GL_RGB565, size.width, size.height, mJihad565FBO[t], mJihad565RB[t], &st)) {
       fprintf(stderr, "[jihad-gpu] drag565: the 565 twin of target %d (%dx%d) is incomplete (0x%x): the lever is off\n", t, size.width, size.height, st);
       gl->fBindFramebuffer(LOCAL_GL_FRAMEBUFFER, mJihadWindowFBO);
       gl->fDeleteFramebuffers(1, &mJihad565FBO[t]);
@@ -2595,46 +2621,70 @@ CompositorOGL::JihadShiftRowsNow(JihadFrameRequest* aReq)
   JihadShiftRows(aReq);
 }
 
-void
+// False: the frame's surface or targets could not be made at this size (the driver out of memory), and the job is to fail. Tried
+// again for a later one, once a second, the pooled textures given back first; the daemon goes on in software when that keeps failing.
+bool
 CompositorOGL::JihadEnsureTargetSize(int aWidth, int aHeight)
 {
   static const bool sPbTargets = getenv("JIHAD_GPU_PB_TARGETS") != nullptr;
-  if (sPbTargets || aWidth <= 0 || aHeight <= 0 || !mJihadTargetRB[0]) {
-    return;   // the pbuffer-sized targets (A/B), or the texture target of the swizzle pass
-  }
-  if (mJihadTargetSize == gfx::IntSize(aWidth, aHeight)) {
-    return;
+  if (sPbTargets || aWidth <= 0 || aHeight <= 0 || mJihadWindowTex) {
+    return true;   // the pbuffer-sized targets (A/B), or the texture target of the swizzle pass
   }
   // the context's surface at the frame's size too (round 104; JIHAD_GPU_KEEP_PB=1 for A/B)
   static const bool sKeepPb = getenv("JIHAD_GPU_KEEP_PB") != nullptr;
-  bool pbOk = false;
-  if (!sKeepPb && mGLContext->GetContextType() == GLContextType::EGL) {
-    pbOk = static_cast<GLContextEGL*>(mGLContext.get())->JihadUsePBufferOfSize(aWidth, aHeight);
-    if (pbOk) mJihadPbSize = gfx::IntSize(aWidth, aHeight);
+  const gfx::IntSize size(aWidth, aHeight);
+  const bool wantPb = !sKeepPb && mGLContext->GetContextType() == GLContextType::EGL;
+  if ((!wantPb || mJihadPbSize == size) && (!mJihadTargetRB[0] || mJihadTargetSize == size)) {
+    return true;
+  }
+  if (mJihadTriedSize == size && !mJihadTriedAt.IsNull() && (TimeStamp::Now() - mJihadTriedAt).ToSeconds() < 1.0) {
+    return false;
+  }
+  mJihadTriedSize = size;
+  mJihadTriedAt = TimeStamp::Now();
+  // device test (JIHAD_GPU_TEST_TARGET_FAIL=<n>): the first n tries fail, the even ones counted down at the surface, the odd ones at the targets
+  static int sTestFails = getenv("JIHAD_GPU_TEST_TARGET_FAIL") ? atoi(getenv("JIHAD_GPU_TEST_TARGET_FAIL")) : 0;
+  const int test = sTestFails > 0 ? sTestFails-- : 0;
+  if (wantPb && mJihadPbSize != size) {
+    if ((test && !(test & 1)) || !static_cast<GLContextEGL*>(mGLContext.get())->JihadUsePBufferOfSize(aWidth, aHeight)) {
+      fprintf(stderr, "[jihad-gpu] no %dx%d surface for the frame: refused, tried again in 1 s%s\n", aWidth, aHeight, test ? " (a test's)" : "");
+      jihad_gpu_give_spare();
+      return false;
+    }
+    mJihadPbSize = size;
+  }
+  if (!mJihadTargetRB[0]) {   // no targets (they were incomplete): the frame is drawn into the surface itself, now of its size
+    mJihadTriedAt = TimeStamp();
+    return true;
+  }
+  if (mJihadReadThread) {   // JIHAD_GPU_READ_THREAD: its context holds the old targets; started again at the next read
+    JihadStopReadThread();
+    mJihadReadInitDone = false;
   }
   mGLContext->MakeCurrent();
-  bool ok = true;
+  bool ok = !test;
+  const int window = mJihadWindowFBO == mJihadTargetFBO[1] ? 1 : 0;
   for (int t = 0; t < 2; ++t) {
     if (!mJihadTargetRB[t]) continue;
-    mGLContext->fBindRenderbuffer(LOCAL_GL_RENDERBUFFER, mJihadTargetRB[t]);
-    mGLContext->fRenderbufferStorage(LOCAL_GL_RENDERBUFFER, 0x8058 /* GL_RGBA8_OES */, aWidth, aHeight);
-    mGLContext->fBindFramebuffer(LOCAL_GL_FRAMEBUFFER, mJihadTargetFBO[t]);
-    const GLenum st = mGLContext->fCheckFramebufferStatus(LOCAL_GL_FRAMEBUFFER);
-    if (st != LOCAL_GL_FRAMEBUFFER_COMPLETE) {
+    GLenum st = 0;
+    if (!JihadMakeTarget(mGLContext, 0x8058 /* GL_RGBA8_OES */, aWidth, aHeight, mJihadTargetFBO[t], mJihadTargetRB[t], &st)) {
       fprintf(stderr, "[jihad-gpu] window target %d at %dx%d: incomplete (0x%x)\n", t, aWidth, aHeight, st);
       ok = false;
+      continue;
     }
     mGLContext->fDisable(LOCAL_GL_SCISSOR_TEST);
     mGLContext->fViewport(0, 0, aWidth, aHeight);
     mGLContext->fClearColor(1.0f, 1.0f, 1.0f, 1.0f);
     mGLContext->fClear(LOCAL_GL_COLOR_BUFFER_BIT);
   }
-  mGLContext->fBindRenderbuffer(LOCAL_GL_RENDERBUFFER, 0);
+  mJihadWindowFBO = mJihadTargetFBO[window];
   mGLContext->fBindFramebuffer(LOCAL_GL_FRAMEBUFFER, mJihadWindowFBO);
-  fprintf(stderr, "[jihad-gpu] window targets %s %dx%d (were %dx%d)%s; the pbuffer %s\n", ok ? "re-sized to" : "FAILED at",
-          aWidth, aHeight, mJihadTargetSize.width, mJihadTargetSize.height, "",
-          pbOk ? "too" : sKeepPb ? "kept (JIHAD_GPU_KEEP_PB)" : "NOT (kept its size)");
-  mJihadTargetSize = gfx::IntSize(aWidth, aHeight);
+  fprintf(stderr, "[jihad-gpu] window targets %s %dx%d (were %dx%d); the pbuffer %s\n", ok ? "re-sized to" : "FAILED at (refused, tried again in 1 s)",
+          aWidth, aHeight, mJihadTargetSize.width, mJihadTargetSize.height, wantPb ? "too" : "kept (JIHAD_GPU_KEEP_PB)");
+  mJihadTargetSize = ok ? size : gfx::IntSize();
+  if (ok) mJihadTriedAt = TimeStamp();
+  else jihad_gpu_give_spare();
+  return ok;
 }
 
 int
@@ -2667,15 +2717,10 @@ CompositorOGL::JihadBeginBandPass(int aWidth, int aRows)
     return 0;
   }
   if (!fbo || w != aWidth) {
-    if (!rb) mGLContext->fGenRenderbuffers(1, &rb);
-    mGLContext->fBindRenderbuffer(LOCAL_GL_RENDERBUFFER, rb);
-    mGLContext->fRenderbufferStorage(LOCAL_GL_RENDERBUFFER, 0x8058 /* GL_RGBA8_OES */, aWidth, rows);
-    mGLContext->fBindRenderbuffer(LOCAL_GL_RENDERBUFFER, 0);
-    if (!fbo) mGLContext->fGenFramebuffers(1, &fbo);
-    mGLContext->fBindFramebuffer(LOCAL_GL_FRAMEBUFFER, fbo);
-    mGLContext->fFramebufferRenderbuffer(LOCAL_GL_FRAMEBUFFER, LOCAL_GL_COLOR_ATTACHMENT0, LOCAL_GL_RENDERBUFFER, rb);
-    const GLenum st = mGLContext->fCheckFramebufferStatus(LOCAL_GL_FRAMEBUFFER);
-    if (st != LOCAL_GL_FRAMEBUFFER_COMPLETE) {
+    GLenum st = 0;
+    if (!JihadMakeTarget(mGLContext, 0x8058 /* GL_RGBA8_OES */, aWidth, rows, fbo, rb, &st)) {
+      JihadDropTarget(mGLContext, fbo, rb);
+      w = 0;
       fprintf(stderr, "[jihad-gpu] band target %dx%d incomplete (0x%x): tried again in 30 s\n", aWidth, rows, st);
       egl->JihadUseFramePBuffer();
       failW = aWidth; failT = TimeStamp::Now();

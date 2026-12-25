@@ -30,7 +30,8 @@ class WebGLRenderbuffer final
     friend class WebGLFBAttachPoint;
 
 public:
-    const GLuint mPrimaryRB;
+    GLuint mPrimaryRB;   // Jihad: a new name where the page specifies the storage again
+    bool mHasStorage = false;
 protected:
     const bool mEmulatePackedDepthStencil;
     GLuint mSecondaryRB;

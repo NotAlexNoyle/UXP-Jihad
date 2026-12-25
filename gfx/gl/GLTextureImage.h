@@ -192,6 +192,7 @@ bool JihadPoolTexture(GLContext* aGL, GLuint aTexture, const gfx::IntSize& aSize
 GLuint JihadTakePooledTexture(GLContext* aGL, const gfx::IntSize& aSize);
 void JihadDropPooledTextures(GLContext* aGL, bool aDelete);
 void JihadFlushRetiredTextures(GLContext* aGL);
+void JihadGiveSpare(GLContext* aGL);   // Jihad (T-670): what jihad_gpu_give_spare asked for
 struct JihadNPixmap;   // Jihad T-636 (JihadNPixmap.h)
 
 class BasicTextureImage

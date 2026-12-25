@@ -8,6 +8,7 @@
 #include <vector>
 #include "mozilla/TimeStamp.h"
 #include "mozilla/StaticMutex.h"
+#include "mozilla/Atomics.h"   // Jihad (T-670)
 #include "GLContext.h"
 #include "gfxContext.h"
 #include "gfxPlatform.h"
@@ -289,6 +290,37 @@ void JihadRetireTexture(GLContext* aGL, GLuint aTexture)
 {
     mozilla::StaticMutexAutoLock lock(sJihadRetireLock);
     sJihadRetired.push_back(std::make_pair(aGL, aTexture));
+}
+
+// Jihad (T-670): the memory guard's thread asks for the pooled textures back when memory is short: 48 tiles are 12 MB, kept for
+// the next page's while a game's one canvas fills the screen. The next job of any compositor gives them, its own and those of
+// every context it shares textures with: the card that filled the pool may be behind another one and be asked for no frame.
+static mozilla::Atomic<uint32_t> sJihadSpareAsked(0);
+extern "C" MOZ_EXPORT void jihad_gpu_give_spare() { sJihadSpareAsked++; }
+
+void JihadGiveSpare(GLContext* aGL)
+{
+    static uint32_t sAnswered = 0;   // the compositor thread's
+    const uint32_t asked = sJihadSpareAsked;
+    if (asked == sAnswered || !aGL) return;
+    std::vector<GLuint> mine;
+    size_t bytes = 0;
+    {
+        mozilla::StaticMutexAutoLock lock(sJihadPoolLock);
+        for (size_t i = 0; i < sJihadPool.size();) {
+            if (sJihadPool[i].gl == aGL || aGL->SharesWith(sJihadPool[i].gl)) {
+                mine.push_back(sJihadPool[i].tex);
+                bytes += (size_t)sJihadPool[i].size.width * sJihadPool[i].size.height * 4;
+                sJihadPool.erase(sJihadPool.begin() + i);
+            } else {
+                ++i;
+            }
+        }
+        if (sJihadPool.empty()) sAnswered = asked;
+    }
+    if (mine.empty() || !aGL->MakeCurrent()) return;
+    aGL->fDeleteTextures((GLsizei)mine.size(), mine.data());
+    fprintf(stderr, "[jihad-gpu] memory is short: %u pooled textures given back, %u kB\n", (unsigned)mine.size(), (unsigned)(bytes / 1024));
 }
 
 void JihadFlushRetiredTextures(GLContext* aGL)
