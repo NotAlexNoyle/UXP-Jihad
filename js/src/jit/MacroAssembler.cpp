@@ -2649,6 +2649,14 @@ MacroAssembler::branchIfNotInterpretedConstructor(Register fun, Register scratch
 }
 
 void
+MacroAssembler::branchIfNotConstructor(Register fun, Register scratch, Label* label)
+{
+    // As above, for a function of any kind.
+    load32(Address(fun, JSFunction::offsetOfNargs()), scratch);
+    branchTest32(Assembler::Zero, scratch, Imm32(IMM32_16ADJ(JSFunction::CONSTRUCTOR)), label);
+}
+
+void
 MacroAssembler::maybeBranchTestType(MIRType type, MDefinition* maybeDef, Register tag, Label* label)
 {
     if (!maybeDef || maybeDef->mightBeType(type)) {

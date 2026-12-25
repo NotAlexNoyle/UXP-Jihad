@@ -5373,11 +5373,18 @@ SuperEnvFunction(JSContext* cx, HandleObject env, HandleScript script, jsbytecod
 JSObject*
 js::SuperBaseOperation(JSContext* cx, HandleObject env, HandleScript script, jsbytecode* pc)
 {
-    JSFunction& callee = SuperEnvFunction(cx, env, script, pc);
-    MOZ_ASSERT(callee.allowSuperProperty());
-    MOZ_ASSERT(callee.nonLazyScript()->needsHomeObject());
+    RootedObject callee(cx, &SuperEnvFunction(cx, env, script, pc));
+    return SuperBaseOfFunction(cx, callee);
+}
 
-    RootedObject home(cx, &callee.getExtendedSlot(FunctionExtended::METHOD_HOMEOBJECT_SLOT).toObject());
+JSObject*
+js::SuperBaseOfFunction(JSContext* cx, HandleObject callee)
+{
+    JSFunction& fun = callee->as<JSFunction>();
+    MOZ_ASSERT(fun.allowSuperProperty());
+    MOZ_ASSERT(fun.nonLazyScript()->needsHomeObject());
+
+    RootedObject home(cx, &fun.getExtendedSlot(FunctionExtended::METHOD_HOMEOBJECT_SLOT).toObject());
     RootedObject superBase(cx);
     if (!GetPrototype(cx, home, &superBase))
         return nullptr;
@@ -5393,6 +5400,12 @@ JSObject*
 js::SuperFunOperation(JSContext* cx, HandleObject env, HandleScript script, jsbytecode* pc)
 {
     RootedObject callee(cx, &SuperEnvFunction(cx, env, script, pc));
+    return SuperFunOfFunction(cx, callee);
+}
+
+JSObject*
+js::SuperFunOfFunction(JSContext* cx, HandleObject callee)
+{
     MOZ_ASSERT(callee->as<JSFunction>().isClassConstructor());
     MOZ_ASSERT(callee->as<JSFunction>().nonLazyScript()->isDerivedClassConstructor());
 
@@ -5484,7 +5497,10 @@ JSObject*
 js::ObjWithProtoOperation(JSContext* cx, HandleValue proto)
 {
     RootedObject protoObj(cx, proto.toObjectOrNull());
-    return NewObjectWithGivenProto<PlainObject>(cx, protoObj);
+    // A singleton, as the prototype of an ordinary function is
+    // (ResolveInterpretedFunctionPrototype): type information then knows each
+    // method by itself, and Ion can inline it.
+    return NewObjectWithGivenProto(cx, &PlainObject::class_, protoObj, SingletonObject);
 }
 
 bool

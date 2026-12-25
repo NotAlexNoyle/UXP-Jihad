@@ -19,6 +19,9 @@ function ObjectStaticAssign(target, firstSource) {
     // Steps 5.b.i-ii.
     var from = ToObject(nextSource);
 
+    // Jihad: in one call, for an ordinary source and target.
+    if (CopyOwnProperties(to, from, null, true)) continue;
+
     // Steps 5.b.iii-iv.
     var keys = OwnPropertyKeys(
       from,

@@ -667,6 +667,225 @@ intrinsic_DecompileArg(JSContext* cx, unsigned argc, Value* vp)
     return true;
 }
 
+// Whether no property of |id| can be found from |obj| on, without running any
+// code to know it.
+static bool
+ProtoChainHasNoProperty(JSObject* obj, jsid id)
+{
+    for (; obj; obj = obj->staticPrototype()) {
+        if (!obj->isNative() || obj->hasUncacheableProto())
+            return false;
+        const Class* clasp = obj->getClass();
+        if (clasp->getResolve() || clasp->getOpsLookupProperty())
+            return false;
+        if (obj->as<NativeObject>().lookupPure(id))
+            return false;
+    }
+    return true;
+}
+
+// Add |id| to |obj|, a plain object that does not have it, if that is all there
+// is to do: no prototype's cache or constructor's type is waiting for it.
+static bool
+TryAddPlainProperty(JSContext* cx, HandlePlainObject obj, HandleId id, HandleValue value,
+                    bool* added)
+{
+    *added = false;
+    if (!obj->nonProxyIsExtensible() || obj->isDelegate() || obj->groupRaw()->newScript())
+        return true;
+
+    Shape* shape = obj->addDataProperty(cx, id, SHAPE_INVALID_SLOT, JSPROP_ENUMERATE);
+    if (!shape)
+        return false;
+    obj->setSlotWithType(cx, shape, value, /* overwriting = */ false);
+    *added = true;
+    return true;
+}
+
+// Give |target|, a plain object without properties, all of |from|'s at once: a
+// shape with the same properties, and copies of the slots. Only when every
+// property of |from| is an ordinary one.
+static bool
+TryCopyAllProperties(JSContext* cx, HandlePlainObject target, HandleNativeObject from, bool isSet,
+                     bool* copied)
+{
+    static const uint32_t MaxSlots = 64;
+
+    RootedShape empty(cx, target->lastProperty());
+    if (!empty->isEmptyShape() || empty->getObjectFlags() || from->inDictionaryMode() ||
+        from->lastProperty()->isEmptyShape() || JSCLASS_RESERVED_SLOTS(from->getClass()) ||
+        from->slotSpan() > MaxSlots || target->isSingleton() || target->groupRaw()->newScript())
+    {
+        return true;
+    }
+
+    RootedShape fromShape(cx, from->lastProperty());
+    CopyPropertiesCache::Entry& entry = cx->caches.copyPropertiesCache.entryFor(fromShape, empty);
+    bool known = entry.from == fromShape && entry.empty == empty;
+
+    if (!known || isSet) {
+        uint32_t count = from->slotSpan();
+        for (Shape* shape = fromShape; !shape->isEmptyShape(); shape = shape->previous()) {
+            if (!shape->hasSlot() || shape->attributes() != JSPROP_ENUMERATE ||
+                !shape->hasDefaultGetter() || !shape->hasDefaultSetter() ||
+                count == 0 || shape->slot() != --count)
+            {
+                return true;
+            }
+            if (isSet && !ProtoChainHasNoProperty(target->staticPrototype(), shape->propid()))
+                return true;
+        }
+        if (count != 0)
+            return true;
+    }
+
+    if (known) {
+        if (!target->setLastProperty(cx, entry.result))
+            return false;
+    } else {
+        Rooted<GCVector<jsid, 8>> ids(cx, GCVector<jsid, 8>(cx));
+        for (Shape* shape = fromShape; !shape->isEmptyShape(); shape = shape->previous()) {
+            if (!ids.append(shape->propid()))
+                return false;
+        }
+        for (size_t i = ids.length(); i > 0; i--) {
+            Shape* shape = target->addDataProperty(cx, ids[i - 1], SHAPE_INVALID_SLOT,
+                                                   JSPROP_ENUMERATE);
+            if (!shape)
+                return false;
+            MOZ_RELEASE_ASSERT(shape->slot() == ids.length() - i);
+        }
+        if (!target->inDictionaryMode()) {
+            // (Looked up again: the cache may have been purged.)
+            CopyPropertiesCache::Entry& made =
+                cx->caches.copyPropertiesCache.entryFor(fromShape, empty);
+            made.from = fromShape;
+            made.empty = empty;
+            made.result = target->lastProperty();
+        }
+    }
+
+    for (Shape* shape = fromShape; !shape->isEmptyShape(); shape = shape->previous()) {
+        const Value& value = from->getSlot(shape->slot());
+        target->setSlot(shape->slot(), value);
+        AddTypePropertyId(cx, target, shape->propid(), value);
+    }
+    *copied = true;
+    return true;
+}
+
+// CopyOwnProperties(target, source, excluded or null, isSet): copy source's own
+// enumerable properties to target, by defining them or (isSet) by setting them,
+// but for those excluded has. Returns false, with nothing done, for a source
+// whose properties cannot all be read without running code.
+static bool
+intrinsic_CopyOwnProperties(JSContext* cx, unsigned argc, Value* vp)
+{
+    CallArgs args = CallArgsFromVp(argc, vp);
+    MOZ_ASSERT(args.length() == 4);
+    args.rval().setBoolean(false);
+
+    if (!args[0].toObject().is<PlainObject>() || !args[1].toObject().isNative())
+        return true;
+    if (args[2].isObject() && !args[2].toObject().is<PlainObject>())
+        return true;
+
+    RootedPlainObject target(cx, &args[0].toObject().as<PlainObject>());
+    RootedNativeObject from(cx, &args[1].toObject().as<NativeObject>());
+    bool isSet = args[3].toBoolean();
+
+    // No indexed properties, whose place is before the others, and none that a
+    // hook of the class makes as it is asked for.
+    const Class* clasp = from->getClass();
+    if (target == from || from->getDenseInitializedLength() > 0 || from->isIndexed() ||
+        from->is<TypedArrayObject>() || clasp->getOpsEnumerate() || clasp->getEnumerate() ||
+        clasp->getResolve() || clasp->getOpsLookupProperty())
+    {
+        return true;
+    }
+
+    PlainObject* excluded = args[2].isObject() ? &args[2].toObject().as<PlainObject>() : nullptr;
+    if (!excluded) {
+        bool copied = false;
+        if (!TryCopyAllProperties(cx, target, from, isSet, &copied))
+            return false;
+        if (copied) {
+            args.rval().setBoolean(true);
+            return true;
+        }
+        excluded = args[2].isObject() ? &args[2].toObject().as<PlainObject>() : nullptr;
+    }
+
+    Rooted<GCVector<Shape*, 8>> shapes(cx, GCVector<Shape*, 8>(cx));
+    RootedShape fromShape(cx, from->lastProperty());
+    // Last to first, as the shapes are: the symbols' after the strings'.
+    for (bool symbols : { true, false }) {
+        for (Shape::Range<NoGC> range(fromShape); !range.empty(); range.popFront()) {
+            Shape& shape = range.front();
+            // (Setting may run code, which can change what is enumerable.)
+            if (JSID_IS_SYMBOL(shape.propid()) != symbols || (!shape.enumerable() && !isSet))
+                continue;
+            if (!shape.hasSlot() || !shape.hasDefaultGetter())
+                return true;
+            if (excluded && excluded->lookupPure(shape.propid()))
+                continue;
+            if (!shapes.append(&shape))
+                return false;
+        }
+    }
+
+    RootedId id(cx);
+    RootedValue value(cx);
+    RootedValue receiver(cx, ObjectValue(*target));
+    for (size_t i = shapes.length(); i > 0; i--) {
+        id = shapes[i - 1]->propid();
+        if (!isSet) {
+            value = from->getSlot(shapes[i - 1]->slot());
+            if (!target->lookupPure(id)) {
+                bool added;
+                if (!TryAddPlainProperty(cx, target, id, value, &added))
+                    return false;
+                if (added)
+                    continue;
+            }
+            if (!NativeDefineProperty(cx, target, id, value, nullptr, nullptr, JSPROP_ENUMERATE))
+                return false;
+            continue;
+        }
+
+        // A setter may have changed |from|.
+        if (MOZ_LIKELY(from->lastProperty() == fromShape)) {
+            if (!shapes[i - 1]->enumerable())
+                continue;
+            value = from->getSlot(shapes[i - 1]->slot());
+        } else {
+            Rooted<PropertyDescriptor> desc(cx);
+            if (!GetOwnPropertyDescriptor(cx, from, id, &desc))
+                return false;
+            if (!desc.object() || !desc.enumerable())
+                continue;
+            if (!GetProperty(cx, from, from, id, &value))
+                return false;
+        }
+        if (ProtoChainHasNoProperty(target, id)) {
+            bool added;
+            if (!TryAddPlainProperty(cx, target, id, value, &added))
+                return false;
+            if (added)
+                continue;
+        }
+        ObjectOpResult result;
+        if (!SetProperty(cx, target, id, value, receiver, result) ||
+            !result.checkStrictErrorOrWarning(cx, target, id, true))
+        {
+            return false;
+        }
+    }
+
+    args.rval().setBoolean(true);
+    return true;
+}
+
 static bool
 intrinsic_DefineDataProperty(JSContext* cx, unsigned argc, Value* vp)
 {
@@ -2437,6 +2656,7 @@ static const JSFunctionSpec intrinsic_functions[] = {
                     IntrinsicIsConstructing),
     JS_INLINABLE_FN("SubstringKernel", intrinsic_SubstringKernel,       3,0,
                     IntrinsicSubstringKernel),
+    JS_FN("CopyOwnProperties",       intrinsic_CopyOwnProperties,       4,0),
     JS_INLINABLE_FN("_DefineDataProperty",              intrinsic_DefineDataProperty,      4,0,
                     IntrinsicDefineDataProperty),
     JS_INLINABLE_FN("ObjectHasPrototype",               intrinsic_ObjectHasPrototype,      2,0,

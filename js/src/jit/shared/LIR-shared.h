@@ -597,6 +597,60 @@ class LSpreadCall : public LCallInstructionHelper<BOX_PIECES, 2 * BOX_PIECES + 1
     }
 };
 
+class LSuperObject : public LInstructionHelper<1, 1, 1>
+{
+  public:
+    LIR_HEADER(SuperObject)
+
+    LSuperObject(const LAllocation& callee, const LDefinition& temp) {
+        setOperand(0, callee);
+        setTemp(0, temp);
+    }
+    const LAllocation* callee() {
+        return getOperand(0);
+    }
+    const LDefinition* temp() {
+        return getTemp(0);
+    }
+    MSuperObject* mir() const {
+        return mir_->toSuperObject();
+    }
+};
+
+class LGuardSuperNewTarget : public LInstructionHelper<0, 1, 1>
+{
+  public:
+    LIR_HEADER(GuardSuperNewTarget)
+
+    LGuardSuperNewTarget(const LAllocation& newTarget, const LDefinition& temp) {
+        setOperand(0, newTarget);
+        setTemp(0, temp);
+    }
+    const LAllocation* newTarget() {
+        return getOperand(0);
+    }
+    const LDefinition* temp() {
+        return getTemp(0);
+    }
+};
+
+class LCallGetPropertySuper : public LCallInstructionHelper<BOX_PIECES, BOX_PIECES + 1, 0>
+{
+  public:
+    LIR_HEADER(CallGetPropertySuper)
+
+    static const size_t Receiver = 0;
+    static const size_t Object = BOX_PIECES;
+
+    LCallGetPropertySuper(const LBoxAllocation& receiver, const LAllocation& object) {
+        setBoxOperand(Receiver, receiver);
+        setOperand(Object, object);
+    }
+    MCallGetPropertySuper* mir() const {
+        return mir_->toCallGetPropertySuper();
+    }
+};
+
 class LOptimizeSpreadCall : public LCallInstructionHelper<1, BOX_PIECES, 0>
 {
   public:

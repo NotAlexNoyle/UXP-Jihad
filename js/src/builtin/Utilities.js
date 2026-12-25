@@ -258,6 +258,10 @@ function CopyDataProperties(target, source, excluded) {
     // Step 4.a.
     source = ToObject(source);
 
+    // Jihad: at once, where no code can run between the steps.
+    if (CopyOwnProperties(target, source, excluded, false))
+        return;
+
     // Step 4.b.
     var keys = OwnPropertyKeys(source, JSITER_OWNONLY | JSITER_HIDDEN | JSITER_SYMBOLS);
 
@@ -288,6 +292,10 @@ function CopyDataPropertiesUnfiltered(target, source) {
 
     // Step 4.a.
     source = ToObject(source);
+
+    // Jihad: at once, where no code can run between the steps.
+    if (CopyOwnProperties(target, source, null, false))
+        return;
 
     // Step 4.b.
     var keys = OwnPropertyKeys(source, JSITER_OWNONLY | JSITER_HIDDEN | JSITER_SYMBOLS);

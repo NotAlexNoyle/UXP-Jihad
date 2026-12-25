@@ -122,8 +122,11 @@ namespace jit {
     _(NewArrayIterator)                                                     \
     _(NewLexicalEnvironment)                                                \
     _(CopyLexicalEnvironment)                                               \
-    _(SpreadCall)                                                           \
     _(OptimizeSpreadCall)                                                   \
+    _(SpreadCall)                                                           \
+    _(SuperObject)                                                          \
+    _(GuardSuperNewTarget)                                                  \
+    _(CallGetPropertySuper)                                                 \
     _(NewSingletonCallObject)                                               \
     _(NewStringObject)                                                      \
     _(ObjectState)                                                          \

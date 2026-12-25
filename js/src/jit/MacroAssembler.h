@@ -1106,6 +1106,7 @@ class MacroAssembler : public MacroAssemblerSpecific
                                    Register scratch, Label* label);
 
     void branchIfNotInterpretedConstructor(Register fun, Register scratch, Label* label);
+    void branchIfNotConstructor(Register fun, Register scratch, Label* label);
 
     inline void branchTestObjClass(Condition cond, Register obj, Register scratch, const js::Class* clasp,
                                    Label* label);

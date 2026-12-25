@@ -88,8 +88,11 @@ class LIRGenerator : public LIRGeneratorSpecific
     void visitNewArrayIterator(MNewArrayIterator* ins);
     void visitNewLexicalEnvironment(MNewLexicalEnvironment* ins);
     void visitCopyLexicalEnvironment(MCopyLexicalEnvironment* ins);
-    void visitSpreadCall(MSpreadCall* ins);
     void visitOptimizeSpreadCall(MOptimizeSpreadCall* ins);
+    void visitSpreadCall(MSpreadCall* ins);
+    void visitSuperObject(MSuperObject* ins);
+    void visitGuardSuperNewTarget(MGuardSuperNewTarget* ins);
+    void visitCallGetPropertySuper(MCallGetPropertySuper* ins);
     void visitNewSingletonCallObject(MNewSingletonCallObject* ins);
     void visitNewStringObject(MNewStringObject* ins);
     void visitNewDerivedTypedObject(MNewDerivedTypedObject* ins);

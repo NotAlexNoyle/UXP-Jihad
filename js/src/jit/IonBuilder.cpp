@@ -1590,6 +1590,7 @@ IonBuilder::traverseBytecode()
               case JSOP_TONUMERIC:
               case JSOP_TOID:
               case JSOP_TOSTRING:
+              case JSOP_CHECKTHIS:
                 // These ops may leave their input on the stack without setting
                 // the ImplicitlyUsed flag. If this value will be popped immediately,
                 // we may replace it with |undefined|, but the difference is
@@ -2270,6 +2271,28 @@ IonBuilder::inspectOpcode(JSOp op)
 
       case JSOP_INITELEM_INC:
         return jsop_initelem_inc();
+
+      case JSOP_SPREADNEW:
+      case JSOP_SPREADSUPERCALL:
+        return jsop_spreadnew();
+
+      case JSOP_SUPERBASE:
+        return jsop_superobject(false);
+
+      case JSOP_SUPERFUN:
+        return jsop_superobject(true);
+
+      case JSOP_GETPROP_SUPER:
+        return jsop_getprop_super(info().getAtom(pc)->asPropertyName());
+
+      case JSOP_CHECKTHIS:
+        return jsop_checkthis();
+
+      case JSOP_CHECKTHISREINIT:
+        return jsop_checkthisreinit();
+
+      case JSOP_CHECKRETURN:
+        return jsop_checkreturn();
 
       default:
         break;
@@ -4703,7 +4726,7 @@ IonBuilder::processReturn(JSOp op)
 
       case JSOP_RETRVAL:
         // Return undefined eagerly if script doesn't use return value.
-        if (script()->noScriptRval()) {
+        if (script()->noScriptRval() && !script()->isDerivedClassConstructor()) {
             MInstruction* ins = MConstant::New(alloc(), UndefinedValue());
             current->add(ins);
             def = ins;
@@ -6800,7 +6823,7 @@ IonBuilder::createThisScripted(MDefinition* callee, MDefinition* newTarget)
 }
 
 JSObject*
-IonBuilder::getSingletonPrototype(JSFunction* target)
+IonBuilder::getSingletonPrototype(JSObject* target)
 {
     TypeSet::ObjectKey* targetKey = TypeSet::ObjectKey::get(target);
     if (targetKey->unknownProperties())
@@ -6813,13 +6836,14 @@ IonBuilder::getSingletonPrototype(JSFunction* target)
 }
 
 MDefinition*
-IonBuilder::createThisScriptedSingleton(JSFunction* target, MDefinition* callee)
+IonBuilder::createThisScriptedSingleton(JSFunction* target, MDefinition* callee,
+                                        JSObject* newTarget)
 {
     if (!target->hasScript())
         return nullptr;
 
     // Get the singleton prototype (if exists)
-    JSObject* proto = getSingletonPrototype(target);
+    JSObject* proto = getSingletonPrototype(newTarget ? newTarget : target);
     if (!proto)
         return nullptr;
 
@@ -6915,10 +6939,30 @@ IonBuilder::createThisScriptedBaseline(MDefinition* callee)
 MDefinition*
 IonBuilder::createThis(JSFunction* target, MDefinition* callee, MDefinition* newTarget)
 {
+    // An odd new.target of super() is left to Baseline, once met.
+    if (JSOp(*pc) == JSOP_SUPERCALL && !(target && (target->isNative() ||
+                                                    target->isBoundFunction() ||
+                                                    target->isDerivedClassConstructor())))
+    {
+        if (script()->failedSpreadCall()) {
+            abort("super() whose new.target is no ordinary function");
+            return nullptr;
+        }
+        JSObject* constructor = constantObject(newTarget);
+        if (!constructor || !constructor->is<JSFunction>() ||
+            !constructor->as<JSFunction>().isInterpreted() ||
+            !constructor->as<JSFunction>().isConstructor())
+        {
+            current->add(MGuardSuperNewTarget::New(alloc(), newTarget));
+        }
+    }
+
     // Create |this| for unknown target.
     if (!target) {
-        if (MDefinition* createThis = createThisScriptedBaseline(callee))
-            return createThis;
+        if (JSOp(*pc) != JSOP_SUPERCALL) {
+            if (MDefinition* createThis = createThisScriptedBaseline(callee))
+                return createThis;
+        }
 
         MCreateThis* createThis = MCreateThis::New(alloc(), callee, newTarget);
         current->add(createThis);
@@ -6943,12 +6987,22 @@ IonBuilder::createThis(JSFunction* target, MDefinition* callee, MDefinition* new
         return constant(MagicValue(JS_UNINITIALIZED_LEXICAL));
     }
 
-    // Try baking in the prototype.
-    if (MDefinition* createThis = createThisScriptedSingleton(target, callee))
-        return createThis;
+    // Try baking in the prototype. A super call makes the object of the class
+    // |new| was used with, not one of the callee's.
+    if (JSOp(*pc) != JSOP_SUPERCALL) {
+        if (MDefinition* createThis = createThisScriptedSingleton(target, callee))
+            return createThis;
 
-    if (MDefinition* createThis = createThisScriptedBaseline(callee))
-        return createThis;
+        if (MDefinition* createThis = createThisScriptedBaseline(callee))
+            return createThis;
+    } else if (JSObject* constructor = constantObject(newTarget)) {
+        if (constructor->is<JSFunction>() && constructor->as<JSFunction>().isInterpreted() &&
+            constructor->isSingleton())
+        {
+            if (MDefinition* createThis = createThisScriptedSingleton(target, callee, constructor))
+                return createThis;
+        }
+    }
 
     return createThisScripted(callee, newTarget);
 }
@@ -7153,6 +7207,143 @@ IonBuilder::jsop_spreadcall()
 
     TemporaryTypeSet* types = bytecodeTypes(pc);
     return pushTypeBarrier(apply, types, BarrierKind::TypeSet);
+}
+
+bool
+IonBuilder::jsop_spreadnew()
+{
+    MDefinition* newTarget = current->pop();
+    MDefinition* array = current->pop();
+    MDefinition* thisv = current->pop();
+    MDefinition* callee = current->pop();
+    thisv->setImplicitlyUsedUnchecked();
+
+    MSpreadCall* ins = MSpreadCall::New(alloc(), callee, array, newTarget);
+    current->add(ins);
+    current->push(ins);
+    return resumeAfter(ins) && pushTypeBarrier(ins, bytecodeTypes(pc), BarrierKind::TypeSet);
+}
+
+// The object |def| always is, if it is known.
+JSObject*
+IonBuilder::constantObject(MDefinition* def)
+{
+    if (MConstant* constant = def->maybeConstantValue())
+        return constant->type() == MIRType::Object ? &constant->toObject() : nullptr;
+    return nullptr;
+}
+
+bool
+IonBuilder::jsop_superobject(bool superFun)
+{
+    JSFunction* fun = info().funMaybeLazy();
+    if (!fun || fun->isArrow())
+        return abort("super outside of its method");
+
+    // Of a function there is one of, the home object and its prototype are
+    // known, until its prototype is set.
+    if (fun->isSingleton() && !info().isAnalysis()) {
+        JSObject* home = fun;
+        if (!superFun) {
+            const Value& v = fun->getExtendedSlot(FunctionExtended::METHOD_HOMEOBJECT_SLOT);
+            home = v.isObject() ? checkNurseryObject(&v.toObject()) : nullptr;
+        }
+        if (home && home->isSingleton() && !home->hasDynamicPrototype()) {
+            JSObject* proto = checkNurseryObject(home->staticPrototype());
+            if (proto && (!superFun || (proto->is<JSFunction>() &&
+                                        proto->as<JSFunction>().isConstructor())) &&
+                TypeSet::ObjectKey::get(home)->hasStableClassAndProto(constraints()))
+            {
+                pushConstant(ObjectValue(*proto));
+                return true;
+            }
+        }
+    }
+
+    MSuperObject* ins = MSuperObject::New(alloc(), getCallee(), superFun);
+    current->add(ins);
+    current->push(ins);
+    return true;
+}
+
+bool
+IonBuilder::jsop_getprop_super(PropertyName* name)
+{
+    MDefinition* obj = current->pop();
+    MDefinition* receiver = current->pop();
+
+    // A method known by itself. The types say what the property would be, not
+    // that it is there, so that is seen to here.
+    if (JSObject* base = constantObject(obj)) {
+        jsid id = NameToId(name);
+        if (JSObject* singleton = testSingletonProperty(base, id)) {
+            for (JSObject* holder = base; holder && holder->isNative();
+                 holder = holder->staticPrototype())
+            {
+                if (Shape* shape = holder->as<NativeObject>().lookupPure(id)) {
+                    if (shape->hasSlot() && shape->hasDefaultGetter() &&
+                        holder->as<NativeObject>().getSlot(shape->slot()) == ObjectValue(*singleton))
+                    {
+                        obj->setImplicitlyUsedUnchecked();
+                        receiver->setImplicitlyUsedUnchecked();
+                        pushConstant(ObjectValue(*singleton));
+                        return true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    MCallGetPropertySuper* ins = MCallGetPropertySuper::New(alloc(), receiver, obj, name);
+    current->add(ins);
+    current->push(ins);
+    return resumeAfter(ins);
+}
+
+bool
+IonBuilder::jsop_checkthis()
+{
+    MDefinition* thisv = current->peek(-1);
+    if (thisv->type() == MIRType::MagicUninitializedLexical)
+        return abort("|this| used before super()");
+
+    if (thisv->type() == MIRType::Value) {
+        current->pop();
+        MLexicalCheck* check = MLexicalCheck::New(alloc(), thisv);
+        current->add(check);
+        if (failedLexicalCheck_)
+            check->setNotMovableUnchecked();
+        current->push(check);
+    }
+    return true;
+}
+
+bool
+IonBuilder::jsop_checkthisreinit()
+{
+    MDefinition* thisv = current->peek(-1);
+    if (thisv->type() != MIRType::MagicUninitializedLexical)
+        return abort("super() where |this| may be initialized");
+    thisv->setImplicitlyUsedUnchecked();
+    return true;
+}
+
+bool
+IonBuilder::jsop_checkreturn()
+{
+    // The interpreter and Baseline read the slot here, so it must not be taken
+    // for unused in a resume point before.
+    MDefinition* rval = current->getSlot(info().returnValueSlot());
+    if (rval->type() != MIRType::Undefined)
+        return abort("derived class constructor that returns a value");
+    rval->setImplicitlyUsedUnchecked();
+    if (!jsop_checkthis())
+        return false;
+    MDefinition* thisv = current->pop();
+    thisv->setImplicitlyUsedUnchecked();
+    current->setSlot(info().returnValueSlot(), thisv);
+    return true;
 }
 
 bool
@@ -8150,7 +8341,15 @@ IonBuilder::jsop_initelem_array()
             HeapTypeSetKey elemTypes = initializer->property(JSID_VOID);
             if (!TypeSetIncludes(elemTypes.maybeTypes(), value->type(), value->resultTypeSet())) {
                 elemTypes.freeze(constraints());
-                needStub = true;
+                // Jihad: a check of the value where it may be of a type the
+                // array holds already, as jsop_setelem does. In
+                // |[a, b] = [b, a]| the variables may be undefined as far as
+                // this pass knows (the iterator's end), and the two stores
+                // were calls that took 40 times the rest of the loop.
+                needStub = !elemTypes.maybeTypes() ||
+                           PropertyWriteNeedsTypeBarrier(alloc(), constraints(), current,
+                                                         &obj, nullptr, &value,
+                                                         /* canModify = */ true);
             }
         }
     }
@@ -8258,7 +8457,9 @@ IonBuilder::jsop_initprop(PropertyName* name)
         // inlined |this|: rewriteParameters unboxed the caller's this
         // parameter infallibly and buildInline installed it in the this slot.
         // Both satisfy ObjectPolicy<0>.
-        MOZ_ASSERT(obj->isNullarySharedStub() || obj->type() == MIRType::Object);
+        // (Jihad: or the |this| of a class field's initialiser, boxed.)
+        MOZ_ASSERT(obj->isNullarySharedStub() || obj->type() == MIRType::Object ||
+                   obj->type() == MIRType::Value);
         useSlowPath = true;
     }
 
@@ -14088,6 +14289,13 @@ IonBuilder::jsop_functionthis()
 {
     MOZ_ASSERT(info().funMaybeLazy());
     MOZ_ASSERT(!info().funMaybeLazy()->isArrow());
+
+    if (script()->isDerivedClassConstructor()) {
+        // |this| begins uninitialized, whoever calls (JSOP_CHECKTHISREINIT).
+        current->getSlot(info().thisSlot())->setImplicitlyUsedUnchecked();
+        pushConstant(MagicValue(JS_UNINITIALIZED_LEXICAL));
+        return true;
+    }
 
     if (script()->strict() || info().funMaybeLazy()->isSelfHostedBuiltin()) {
         // No need to wrap primitive |this| in strict mode or self-hosted code.

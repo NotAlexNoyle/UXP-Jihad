@@ -384,10 +384,12 @@ class IonBuilder
 
     void maybeMarkEmpty(MDefinition* ins);
 
-    JSObject* getSingletonPrototype(JSFunction* target);
+    JSObject* getSingletonPrototype(JSObject* target);
+    JSObject* constantObject(MDefinition* def);
 
     MDefinition* createThisScripted(MDefinition* callee, MDefinition* newTarget);
-    MDefinition* createThisScriptedSingleton(JSFunction* target, MDefinition* callee);
+    MDefinition* createThisScriptedSingleton(JSFunction* target, MDefinition* callee,
+                                             JSObject* newTarget = nullptr);
     MDefinition* createThisScriptedBaseline(MDefinition* callee);
     MDefinition* createThis(JSFunction* target, MDefinition* callee, MDefinition* newTarget);
     MInstruction* createNamedLambdaObject(MDefinition* callee, MDefinition* envObj);
@@ -780,6 +782,12 @@ class IonBuilder
     [[nodiscard]] bool jsop_initelem();
     [[nodiscard]] bool jsop_initelem_array();
     [[nodiscard]] bool jsop_initelem_inc();
+    [[nodiscard]] bool jsop_spreadnew();
+    [[nodiscard]] bool jsop_superobject(bool superFun);
+    [[nodiscard]] bool jsop_getprop_super(PropertyName* name);
+    [[nodiscard]] bool jsop_checkthis();
+    [[nodiscard]] bool jsop_checkthisreinit();
+    [[nodiscard]] bool jsop_checkreturn();
     [[nodiscard]] bool jsop_spreadcall();
     [[nodiscard]] bool jsop_optimize_spreadcall();
     void jsop_pushlexicalenv(uint32_t index);

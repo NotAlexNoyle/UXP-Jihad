@@ -322,6 +322,33 @@ LIRGenerator::visitSpreadCall(MSpreadCall* ins)
 }
 
 void
+LIRGenerator::visitSuperObject(MSuperObject* ins)
+{
+    LSuperObject* lir = new(alloc()) LSuperObject(useRegister(ins->callee()), temp());
+    define(lir, ins);
+    assignSafepoint(lir, ins);
+}
+
+void
+LIRGenerator::visitGuardSuperNewTarget(MGuardSuperNewTarget* ins)
+{
+    LGuardSuperNewTarget* lir =
+        new(alloc()) LGuardSuperNewTarget(useRegister(ins->newTarget()), temp());
+    assignSnapshot(lir, Bailout_SpreadCall);
+    add(lir, ins);
+}
+
+void
+LIRGenerator::visitCallGetPropertySuper(MCallGetPropertySuper* ins)
+{
+    LCallGetPropertySuper* lir =
+        new(alloc()) LCallGetPropertySuper(useBoxAtStart(ins->receiver()),
+                                           useRegisterAtStart(ins->object()));
+    defineReturn(lir, ins);
+    assignSafepoint(lir, ins);
+}
+
+void
 LIRGenerator::visitOptimizeSpreadCall(MOptimizeSpreadCall* ins)
 {
     LOptimizeSpreadCall* lir = new(alloc()) LOptimizeSpreadCall(useBoxAtStart(ins->array()));

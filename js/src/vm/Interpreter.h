@@ -600,6 +600,13 @@ SuperBaseOperation(JSContext* cx, HandleObject env, HandleScript script, jsbytec
 JSObject*
 SuperFunOperation(JSContext* cx, HandleObject env, HandleScript script, jsbytecode* pc);
 
+// The same, of a function already found.
+JSObject*
+SuperBaseOfFunction(JSContext* cx, HandleObject callee);
+
+JSObject*
+SuperFunOfFunction(JSContext* cx, HandleObject callee);
+
 bool
 GetPropertySuperOperation(JSContext* cx, HandleValue receiver, HandleObject obj,
                           HandlePropertyName name, MutableHandleValue rval);

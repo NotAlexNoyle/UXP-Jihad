@@ -211,8 +211,11 @@ class CodeGenerator final : public CodeGeneratorSpecific
     void visitNewArrayIterator(LNewArrayIterator* lir);
     void visitNewLexicalEnvironment(LNewLexicalEnvironment* lir);
     void visitCopyLexicalEnvironment(LCopyLexicalEnvironment* lir);
-    void visitSpreadCall(LSpreadCall* lir);
     void visitOptimizeSpreadCall(LOptimizeSpreadCall* lir);
+    void visitSpreadCall(LSpreadCall* lir);
+    void visitSuperObject(LSuperObject* lir);
+    void visitGuardSuperNewTarget(LGuardSuperNewTarget* lir);
+    void visitCallGetPropertySuper(LCallGetPropertySuper* lir);
     void visitNewSingletonCallObject(LNewSingletonCallObject* lir);
     void visitNewStringObject(LNewStringObject* lir);
     void visitNewDerivedTypedObject(LNewDerivedTypedObject* lir);

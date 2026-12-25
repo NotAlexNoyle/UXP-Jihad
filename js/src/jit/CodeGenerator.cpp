@@ -5891,6 +5891,64 @@ CodeGenerator::visitSpreadCall(LSpreadCall* lir)
     callVM(SpreadCallInfo, lir);
 }
 
+typedef JSObject* (*SuperOfFunctionFn)(JSContext*, HandleObject);
+static const VMFunction SuperBaseOfFunctionInfo =
+    FunctionInfo<SuperOfFunctionFn>(js::SuperBaseOfFunction, "SuperBaseOfFunction");
+static const VMFunction SuperFunOfFunctionInfo =
+    FunctionInfo<SuperOfFunctionFn>(js::SuperFunOfFunction, "SuperFunOfFunction");
+
+void
+CodeGenerator::visitSuperObject(LSuperObject* lir)
+{
+    Register callee = ToRegister(lir->callee());
+    Register output = ToRegister(lir->output());
+    Register temp = ToRegister(lir->temp());
+
+    // As BaselineCompiler::emitSuperOperation. The call is for a class whose
+    // base is no JSFunction (a DOM interface, a proxy), and to throw.
+    bool superFun = lir->mir()->superFun();
+    OutOfLineCode* ool = oolCallVM(superFun ? SuperFunOfFunctionInfo : SuperBaseOfFunctionInfo, lir,
+                                   ArgList(callee), StoreRegisterTo(output));
+    if (superFun) {
+        masm.loadObjProto(callee, output);
+        masm.branchPtr(Assembler::BelowOrEqual, output, ImmWord(1), ool->entry());
+        masm.branchTestObjClass(Assembler::NotEqual, output, temp, &JSFunction::class_, ool->entry());
+        masm.branchIfNotConstructor(output, temp, ool->entry());
+    } else {
+        size_t home = FunctionExtended::offsetOfExtendedSlot(FunctionExtended::METHOD_HOMEOBJECT_SLOT);
+        masm.unboxObject(Address(callee, home), output);
+        masm.loadObjProto(output, output);
+        masm.branchPtr(Assembler::BelowOrEqual, output, ImmWord(1), ool->entry());
+    }
+    masm.bind(ool->rejoin());
+}
+
+void
+CodeGenerator::visitGuardSuperNewTarget(LGuardSuperNewTarget* lir)
+{
+    Register newTarget = ToRegister(lir->newTarget());
+    Register temp = ToRegister(lir->temp());
+
+    Label bail;
+    masm.branchTestObjClass(Assembler::NotEqual, newTarget, temp, &JSFunction::class_, &bail);
+    masm.branchIfNotInterpretedConstructor(newTarget, temp, &bail);
+    bailoutFrom(&bail, lir->snapshot());
+}
+
+typedef bool (*GetPropertySuperFn)(JSContext*, HandleValue, HandleObject, HandlePropertyName,
+                                   MutableHandleValue);
+static const VMFunction GetPropertySuperInfo =
+    FunctionInfo<GetPropertySuperFn>(js::GetPropertySuperOperation, "GetPropertySuperOperation");
+
+void
+CodeGenerator::visitCallGetPropertySuper(LCallGetPropertySuper* lir)
+{
+    pushArg(ImmGCPtr(lir->mir()->name()));
+    pushArg(ToRegister(lir->getOperand(LCallGetPropertySuper::Object)));
+    pushArg(ToValue(lir, LCallGetPropertySuper::Receiver));
+    callVM(GetPropertySuperInfo, lir);
+}
+
 typedef bool (*OptimizeSpreadCallFn)(JSContext*, HandleValue, bool*);
 static const VMFunction OptimizeSpreadCallInfo =
     FunctionInfo<OptimizeSpreadCallFn>(OptimizeSpreadCall, "OptimizeSpreadCall");

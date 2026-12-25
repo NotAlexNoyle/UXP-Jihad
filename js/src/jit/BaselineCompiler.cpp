@@ -4818,7 +4818,7 @@ BaselineCompiler::emitSuperOperation(bool superFun)
         if (superFun) {
             Register scratch = R2.scratchReg();
             masm.branchTestObjClass(Assembler::NotEqual, reg, scratch, &JSFunction::class_, &slow);
-            masm.branchIfNotInterpretedConstructor(reg, scratch, &slow);
+            masm.branchIfNotConstructor(reg, scratch, &slow);
         }
         masm.tagValue(JSVAL_TYPE_OBJECT, reg, R0);
         masm.jump(&done);

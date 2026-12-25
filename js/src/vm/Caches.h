@@ -364,6 +364,37 @@ class AddPropertyCache
     size_t sizeOfExcludingThis(mozilla::MallocSizeOf mallocSizeOf) const { return mallocSizeOf(entries_.get()); }
 };
 
+/*
+ * Jihad: the shape an empty object gets when all of another object's properties are copied to it (object spread,
+ * Object.assign). Only for sources whose properties are all ordinary ones, and whose slots the copy has in the same
+ * order. Purged as AddPropertyCache is.
+ */
+class CopyPropertiesCache
+{
+  public:
+    struct Entry {
+        Shape* from;
+        Shape* empty;
+        Shape* result;
+    };
+
+  private:
+    static const size_t NumEntries = 64;
+    Entry entries_[NumEntries];
+
+  public:
+    CopyPropertiesCache() {
+        purge();
+    }
+    Entry& entryFor(Shape* from, Shape* empty) {
+        HashNumber h = mozilla::HashGeneric(from, empty);
+        return entries_[(h ^ (h >> 16)) & (NumEntries - 1)];
+    }
+    void purge() {
+        mozilla::PodArrayZero(entries_);
+    }
+};
+
 class ContextCaches
 {
     UniquePtr<js::MathCache> mathCache_;
@@ -380,6 +411,7 @@ class ContextCaches
     js::LazyScriptCache lazyScriptCache;
     js::LargeScopeNamesCache largeScopeNamesCache;
     js::AddPropertyCache addPropertyCache;
+    js::CopyPropertiesCache copyPropertiesCache;
 
     bool init();
 

@@ -11951,6 +11951,86 @@ class MSpreadCall
     }
 };
 
+// The constructor super() calls, or the object super.name begins at, for a
+// function that is not an arrow function. Bails out where there is none.
+class MSuperObject
+  : public MUnaryInstruction,
+    public SingleObjectPolicy::Data
+{
+    bool superFun_;
+
+    MSuperObject(MDefinition* callee, bool superFun)
+      : MUnaryInstruction(callee), superFun_(superFun)
+    {
+        setResultType(MIRType::Object);
+        setGuard();
+    }
+
+  public:
+    INSTRUCTION_HEADER(SuperObject)
+    TRIVIAL_NEW_WRAPPERS
+    NAMED_OPERANDS((0, callee))
+
+    bool superFun() const {
+        return superFun_;
+    }
+    AliasSet getAliasSet() const override {
+        return AliasSet::Load(AliasSet::ObjectFields | AliasSet::FixedSlot);
+    }
+};
+
+// super() makes its object of new.target's |prototype|, in a step that has no
+// resume point of its own: only where reading that runs no code, so of an
+// ordinary function. (Reflect.construct can give a proxy or a bound function.)
+class MGuardSuperNewTarget
+  : public MUnaryInstruction,
+    public SingleObjectPolicy::Data
+{
+    explicit MGuardSuperNewTarget(MDefinition* newTarget)
+      : MUnaryInstruction(newTarget)
+    {
+        setGuard();
+    }
+
+  public:
+    INSTRUCTION_HEADER(GuardSuperNewTarget)
+    TRIVIAL_NEW_WRAPPERS
+    NAMED_OPERANDS((0, newTarget))
+
+    AliasSet getAliasSet() const override {
+        return AliasSet::None();
+    }
+};
+
+// super.name: the property found from |object| on, read for |receiver|.
+class MCallGetPropertySuper
+  : public MBinaryInstruction,
+    public MixPolicy<BoxPolicy<0>, ObjectPolicy<1> >::Data
+{
+    CompilerPropertyName name_;
+
+    MCallGetPropertySuper(MDefinition* receiver, MDefinition* object, PropertyName* name)
+      : MBinaryInstruction(receiver, object), name_(name)
+    {
+        setResultType(MIRType::Value);
+    }
+
+  public:
+    INSTRUCTION_HEADER(CallGetPropertySuper)
+    TRIVIAL_NEW_WRAPPERS
+    NAMED_OPERANDS((0, receiver), (1, object))
+
+    PropertyName* name() const {
+        return name_;
+    }
+    bool possiblyCalls() const override {
+        return true;
+    }
+    bool appendRoots(MRootList& roots) const override {
+        return roots.append(name_);
+    }
+};
+
 class MNewCallObjectBase : public MNullaryInstruction
 {
     CompilerGCPointer<CallObject*> templateObj_;

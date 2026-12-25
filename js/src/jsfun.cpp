@@ -2095,6 +2095,16 @@ NewFunctionClone(JSContext* cx, HandleFunction fun, NewObjectKind newKind,
     return clone;
 }
 
+bool
+js::SetPrototypeOfNewFunction(JSContext* cx, HandleFunction fun, HandleObject proto)
+{
+    MOZ_ASSERT(fun->isSingleton());
+    // A shape of its own: caches take a shape to say the prototype.
+    return NativeObject::generateOwnShape(cx, fun) &&
+           JSObject::splicePrototype(cx, fun, &JSFunction::class_,
+                                     Rooted<TaggedProto>(cx, TaggedProto(proto)));
+}
+
 JSFunction*
 js::CloneFunctionReuseScript(JSContext* cx, HandleFunction fun, HandleObject enclosingEnv,
                              gc::AllocKind allocKind /* = FUNCTION */ ,

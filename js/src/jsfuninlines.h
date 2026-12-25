@@ -49,6 +49,9 @@ CanReuseFunctionForClone(JSContext* cx, HandleFunction fun)
     return true;
 }
 
+[[nodiscard]] extern bool
+SetPrototypeOfNewFunction(JSContext* cx, HandleFunction fun, HandleObject proto);
+
 inline JSFunction*
 CloneFunctionObjectIfNotSingleton(JSContext* cx, HandleFunction fun, HandleObject parent,
                                   HandleObject proto = nullptr,
@@ -67,11 +70,11 @@ CloneFunctionObjectIfNotSingleton(JSContext* cx, HandleFunction fun, HandleObjec
      * the function's script.
      */
     if (CanReuseFunctionForClone(cx, fun)) {
-        RootedObject obj(cx, SkipEnvironmentObjects(parent));
-        ObjectOpResult succeeded;
-        if (proto && !SetPrototype(cx, fun, proto, succeeded))
+        // Jihad: nothing has seen this function yet, so its prototype (a
+        // derived class's base) is given to it without making its type
+        // information unknown, which would keep the class from being inlined.
+        if (proto && proto != fun->staticPrototype() && !SetPrototypeOfNewFunction(cx, fun, proto))
             return nullptr;
-        MOZ_ASSERT(!proto || succeeded);
         fun->setEnvironment(parent);
         return fun;
     }
