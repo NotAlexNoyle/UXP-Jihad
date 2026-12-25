@@ -26,6 +26,11 @@
     _(AtomicsXor)                   \
     _(AtomicsIsLockFree)            \
                                     \
+    _(BigInt)                       \
+    _(BigIntAsIntN)                 \
+    _(BigIntAsUintN)                \
+    _(Number)                       \
+                                    \
     _(IntlIsCollator)               \
     _(IntlIsDateTimeFormat)         \
     _(IntlIsNumberFormat)           \

@@ -1541,8 +1541,11 @@ jit::BailoutIonToBaseline(JSContext* cx, JitActivation* activation, JitFrameIter
     // Get the RInstructionResults from the JitActivation if the frame got
     // recovered ahead of the bailout.
     SnapshotIterator snapIter(iter, activation->bailoutData()->machineState());
+    const bool wasThrowing = cx->isExceptionPending();
     if (!snapIter.initInstructionResults(recoverBailout)) {
-        ReportOutOfMemory(cx);
+        // Jihad: a BigInt too long to hold is made here for the first time, and throws its own error.
+        if (wasThrowing || !cx->isExceptionPending())
+            ReportOutOfMemory(cx);
         return BAILOUT_RETURN_FATAL_ERROR;
     }
 

@@ -328,6 +328,11 @@ class LIRGenerator : public LIRGeneratorSpecific
     void visitModuleMetadata(MModuleMetadata* ins);
     void visitDynamicImport(MDynamicImport* ins);
     void visitToNumeric(MToNumeric* ins);
+    void visitBigIntWord(MBigIntWord* ins);
+    void visitBigIntFromWords(MBigIntFromWords* ins);
+    void visitBigIntBinary(MBigIntBinary* ins);
+    void visitBigIntCompare(MBigIntCompare* ins);
+    void visitUint32MulHigh(MUint32MulHigh* ins);
 };
 
 } // namespace jit

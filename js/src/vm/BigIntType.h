@@ -88,6 +88,12 @@ class BigInt final : public js::gc::TenuredCell {
     return offsetof(BigInt, lengthSignAndReservedBits_);
   }
 
+  static constexpr size_t offsetOfInlineDigits() {
+    return offsetof(BigInt, inlineDigits_);
+  }
+  static constexpr size_t JitLengthShift = LengthShift;
+  static constexpr size_t JitSignBit = SignBit;
+
   void initializeDigitsToZero();
 
   void traceChildren(JSTracer* trc);

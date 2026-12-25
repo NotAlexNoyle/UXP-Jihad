@@ -4788,3 +4788,41 @@ LIRGenerator::visitUnknownValue(MUnknownValue* ins)
 {
     MOZ_CRASH("Can not lower unknown value.");
 }
+
+// Jihad (T-673)
+void
+LIRGenerator::visitBigIntWord(MBigIntWord* ins)
+{
+    MOZ_ASSERT(ins->input()->type() == MIRType::BigInt);
+    define(new(alloc()) LBigIntWord(useRegister(ins->input()), temp()), ins);
+}
+
+void
+LIRGenerator::visitBigIntFromWords(MBigIntFromWords* ins)
+{
+    LBigIntFromWords* lir = new(alloc()) LBigIntFromWords(useRegister(ins->low()), useRegister(ins->high()), temp(), temp());
+    define(lir, ins);
+    assignSafepoint(lir, ins);
+}
+
+void
+LIRGenerator::visitBigIntBinary(MBigIntBinary* ins)
+{
+    LBigIntBinary* lir = new(alloc()) LBigIntBinary(useRegisterAtStart(ins->lhs()), useRegisterAtStart(ins->rhs()));
+    defineReturn(lir, ins);
+    assignSafepoint(lir, ins);
+}
+
+void
+LIRGenerator::visitBigIntCompare(MBigIntCompare* ins)
+{
+    LBigIntCompare* lir = new(alloc()) LBigIntCompare(useRegisterAtStart(ins->lhs()), useRegisterAtStart(ins->rhs()),
+                                                      tempFixed(CallTempReg0));
+    defineReturn(lir, ins);
+}
+
+void
+LIRGenerator::visitUint32MulHigh(MUint32MulHigh* ins)
+{
+    define(new(alloc()) LUint32MulHigh(useRegister(ins->lhs()), useRegister(ins->rhs()), temp()), ins);
+}

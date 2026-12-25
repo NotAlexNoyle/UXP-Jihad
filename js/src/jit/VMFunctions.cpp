@@ -1371,5 +1371,62 @@ typedef bool (*ToNumericFn)(JSContext*, HandleValue, MutableHandleValue);
 const VMFunction ToNumberInfo = FunctionInfo<ToNumericFn>(DoToNumeric, "ToNumber");
 const VMFunction ToNumericInfo = FunctionInfo<ToNumericFn>(DoToNumeric<true>, "ToNumeric");
 
+JS::BigInt*
+BigIntFromWords(JSContext* cx, int32_t low, int32_t high, bool isSigned)
+{
+    const uint64_t bits = uint64_t(uint32_t(high)) << 32 | uint32_t(low);
+    return isSigned ? JS::BigInt::createFromInt64(cx, int64_t(bits)) : JS::BigInt::createFromUint64(cx, bits);
+}
+
+JS::BigInt*
+BigIntBinary(JSContext* cx, JS::HandleBigInt lhs, JS::HandleBigInt rhs, int32_t op)
+{
+    switch (JSOp(op)) {
+      case JSOP_ADD: return JS::BigInt::add(cx, lhs, rhs);
+      case JSOP_SUB: return JS::BigInt::sub(cx, lhs, rhs);
+      case JSOP_MUL: return JS::BigInt::mul(cx, lhs, rhs);
+      case JSOP_BITAND: return JS::BigInt::bitAnd(cx, lhs, rhs);
+      case JSOP_BITOR: return JS::BigInt::bitOr(cx, lhs, rhs);
+      case JSOP_BITXOR: return JS::BigInt::bitXor(cx, lhs, rhs);
+      case JSOP_LSH: return JS::BigInt::lsh(cx, lhs, rhs);
+      case JSOP_RSH: return JS::BigInt::rsh(cx, lhs, rhs);
+      default: MOZ_CRASH("unexpected BigInt operation");
+    }
+}
+
+int32_t
+BigIntWord(JS::BigInt* bi, int32_t index)
+{
+    typedef JS::BigInt::Digit Digit;
+    const size_t perDigit = sizeof(Digit) / sizeof(uint32_t);
+    const size_t length = bi->digitLength() * perDigit;
+    auto word = [&](size_t i) -> uint32_t {
+        return i < length ? uint32_t(uint64_t(bi->digit(i / perDigit)) >> (32 * (i % perDigit))) : 0;
+    };
+    if (!bi->isNegative())
+        return int32_t(word(index));
+    // Two's complement: every bit turned over, and one added.
+    bool carry = true;
+    for (int32_t i = 0; i < index; i++)
+        carry = carry && !word(i);
+    return int32_t(~word(index) + (carry ? 1 : 0));
+}
+
+bool
+BigIntCompare(JS::BigInt* lhs, JS::BigInt* rhs, int32_t op)
+{
+    switch (JSOp(op)) {
+      case JSOP_EQ:
+      case JSOP_STRICTEQ: return JS::BigInt::equal(lhs, rhs);
+      case JSOP_NE:
+      case JSOP_STRICTNE: return !JS::BigInt::equal(lhs, rhs);
+      case JSOP_LT: return JS::BigInt::compare(lhs, rhs) < 0;
+      case JSOP_LE: return JS::BigInt::compare(lhs, rhs) <= 0;
+      case JSOP_GT: return JS::BigInt::compare(lhs, rhs) > 0;
+      case JSOP_GE: return JS::BigInt::compare(lhs, rhs) >= 0;
+      default: MOZ_CRASH("unexpected BigInt comparison");
+    }
+}
+
 } // namespace jit
 } // namespace js

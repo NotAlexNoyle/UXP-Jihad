@@ -1735,6 +1735,7 @@ class MacroAssembler : public MacroAssemblerSpecific
 
     void newGCString(Register result, Register temp, Label* fail);
     void newGCFatInlineString(Register result, Register temp, Label* fail);
+    void newGCBigInt(Register result, Register temp, Label* fail);   // Jihad
 
     // Compares two strings for equality based on the JSOP.
     // This checks for identical pointers, atoms and length and fails for everything else.

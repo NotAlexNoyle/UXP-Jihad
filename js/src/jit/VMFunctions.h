@@ -271,6 +271,8 @@ template <> struct TypeToDataType<JSString*> { static const DataType result = Ty
 template <> struct TypeToDataType<JSFlatString*> { static const DataType result = Type_Object; };
 template <> struct TypeToDataType<HandleObject> { static const DataType result = Type_Handle; };
 template <> struct TypeToDataType<HandleString> { static const DataType result = Type_Handle; };
+template <> struct TypeToDataType<JS::BigInt*> { static const DataType result = Type_Object; };
+template <> struct TypeToDataType<JS::HandleBigInt> { static const DataType result = Type_Handle; };
 template <> struct TypeToDataType<HandlePropertyName> { static const DataType result = Type_Handle; };
 template <> struct TypeToDataType<HandleFunction> { static const DataType result = Type_Handle; };
 template <> struct TypeToDataType<Handle<NativeObject*> > { static const DataType result = Type_Handle; };
@@ -329,6 +331,9 @@ template <> struct TypeToArgProperties<Handle<LexicalScope*> > {
 template <> struct TypeToArgProperties<Handle<Scope*> > {
     static const uint32_t result = TypeToArgProperties<Scope*>::result | VMFunction::ByRef;
 };
+template <> struct TypeToArgProperties<JS::HandleBigInt> {
+    static const uint32_t result = TypeToArgProperties<JS::BigInt*>::result | VMFunction::ByRef;
+};
 template <> struct TypeToArgProperties<HandleScript> {
     static const uint32_t result = TypeToArgProperties<JSScript*>::result | VMFunction::ByRef;
 };
@@ -380,6 +385,9 @@ template <> struct TypeToRootType<HandleShape> {
     static const uint32_t result = VMFunction::RootCell;
 };
 template <> struct TypeToRootType<HandleObjectGroup> {
+    static const uint32_t result = VMFunction::RootCell;
+};
+template <> struct TypeToRootType<JS::HandleBigInt> {
     static const uint32_t result = VMFunction::RootCell;
 };
 template <> struct TypeToRootType<HandleScript> {
@@ -805,6 +813,12 @@ CheckIsCallable(JSContext* cx, HandleValue v, CheckIsCallableKind kind);
 
 extern const VMFunction ToNumberInfo;
 extern const VMFunction ToNumericInfo;
+
+// Jihad (T-673): for JihadBigInt.cpp. The first two make BigInts; the others neither collect nor throw.
+JS::BigInt* BigIntFromWords(JSContext* cx, int32_t low, int32_t high, bool isSigned);
+JS::BigInt* BigIntBinary(JSContext* cx, JS::HandleBigInt lhs, JS::HandleBigInt rhs, int32_t op);
+int32_t BigIntWord(JS::BigInt* bi, int32_t index);
+bool BigIntCompare(JS::BigInt* lhs, JS::BigInt* rhs, int32_t op);
 
 } // namespace jit
 } // namespace js

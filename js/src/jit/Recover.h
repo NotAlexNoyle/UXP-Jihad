@@ -106,7 +106,9 @@ namespace jit {
     _(ObjectState)                              \
     _(ArrayState)                               \
     _(AtomicIsLockFree)                         \
-    _(AssertRecoveredOnBailout)
+    _(AssertRecoveredOnBailout)                 \
+    _(BigIntFromWords)                          \
+    _(BigIntBinary)
 
 class RResumePoint;
 class SnapshotIterator;
@@ -247,6 +249,9 @@ class RRsh final : public RInstruction
 
 class RUrsh final : public RInstruction
 {
+  private:
+    bool isWord_;
+
   public:
     RINSTRUCTION_HEADER_NUM_OP_(Ursh, 2)
 
@@ -268,6 +273,7 @@ class RAdd final : public RInstruction
 {
   private:
     bool isFloatOperation_;
+    bool isWord_;
 
   public:
     RINSTRUCTION_HEADER_NUM_OP_(Add, 2)
@@ -279,6 +285,7 @@ class RSub final : public RInstruction
 {
   private:
     bool isFloatOperation_;
+    bool isWord_;
 
   public:
     RINSTRUCTION_HEADER_NUM_OP_(Sub, 2)
@@ -657,6 +664,28 @@ class RAssertRecoveredOnBailout final : public RInstruction
 {
   public:
     RINSTRUCTION_HEADER_NUM_OP_(AssertRecoveredOnBailout, 1)
+
+    [[nodiscard]] bool recover(JSContext* cx, SnapshotIterator& iter) const override;
+};
+
+class RBigIntFromWords final : public RInstruction
+{
+  private:
+    bool isSigned_;
+
+  public:
+    RINSTRUCTION_HEADER_NUM_OP_(BigIntFromWords, 2)
+
+    [[nodiscard]] bool recover(JSContext* cx, SnapshotIterator& iter) const override;
+};
+
+class RBigIntBinary final : public RInstruction
+{
+  private:
+    uint8_t jsop_;
+
+  public:
+    RINSTRUCTION_HEADER_NUM_OP_(BigIntBinary, 2)
 
     [[nodiscard]] bool recover(JSContext* cx, SnapshotIterator& iter) const override;
 };

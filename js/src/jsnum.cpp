@@ -27,6 +27,7 @@
 #include "jsstr.h"
 #include "jstypes.h"
 
+#include "jit/InlinableNatives.h"
 #include "js/Conversions.h"
 #include "vm/GlobalObject.h"
 #include "vm/StringBuffer.h"
@@ -1074,7 +1075,8 @@ js::InitNumberClass(JSContext* cx, HandleObject obj)
     numberProto->as<NumberObject>().setPrimitiveValue(0);
 
     RootedFunction ctor(cx);
-    ctor = GlobalObject::createConstructor(cx, Number, cx->names().Number, 1);
+    ctor = GlobalObject::createConstructor(cx, Number, cx->names().Number, 1,
+                                           gc::AllocKind::FUNCTION, &jit::JitInfo_Number);
     if (!ctor)
         return nullptr;
 

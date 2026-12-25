@@ -9,6 +9,7 @@
 
 #include "builtin/TypedObject.h"
 #include "gc/Tracer.h"
+#include "jit/InlinableNatives.h"
 #include "js/TracingAPI.h"
 #include "vm/ArrayBufferObject.h"
 #include "vm/BigIntType.h"
@@ -208,7 +209,7 @@ BigIntObject::asIntN(JSContext* cx, unsigned argc, Value* vp)
 }
 
 const ClassSpec BigIntObject::classSpec_ = {
-    GenericCreateConstructor<BigIntConstructor, 1, gc::AllocKind::FUNCTION>,
+    GenericCreateConstructor<BigIntConstructor, 1, gc::AllocKind::FUNCTION, &jit::JitInfo_BigInt>,
     CreateBigIntPrototype,
     BigIntObject::staticMethods,
     nullptr,
@@ -238,7 +239,7 @@ const JSFunctionSpec BigIntObject::methods[] = {
 };
 
 const JSFunctionSpec BigIntObject::staticMethods[] = {
-    JS_FN("asUintN", asUintN, 2, 0),
-    JS_FN("asIntN", asIntN, 2, 0),
+    JS_INLINABLE_FN("asUintN", asUintN, 2, 0, BigIntAsUintN),
+    JS_INLINABLE_FN("asIntN", asIntN, 2, 0, BigIntAsIntN),
     JS_FS_END
 };

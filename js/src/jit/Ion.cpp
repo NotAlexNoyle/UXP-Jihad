@@ -46,6 +46,7 @@
 #include "jit/PerfSpewer.h"
 #include "jit/RangeAnalysis.h"
 #include "jit/ScalarReplacement.h"
+#include "jit/JihadBigInt.h"
 #include "jit/Sink.h"
 #include "jit/StupidAllocator.h"
 #include "jit/ValueNumbering.h"
@@ -1686,6 +1687,22 @@ OptimizeMIR(MIRGenerator* mir)
 
         if (mir->shouldCancel("GVN"))
             return false;
+
+        // Jihad (T-673): BigInt sums cut to 64 bits, in words; what they leave is folded in its turn.
+        bool foldedWords = false;
+        if (!mir->compilingWasm() && !JitOptions.disableBigIntWords && !FoldBigIntWords(mir, graph, &foldedWords))
+            return false;
+        if (foldedWords) {
+            gs.spewPass("Fold BigInt words");
+            AssertExtendedGraphCoherency(graph);
+            if (!gvn.run(ValueNumberer::UpdateAliasAnalysis))
+                return false;
+            gs.spewPass("GVN after BigInt words");
+            AssertExtendedGraphCoherency(graph);
+
+            if (mir->shouldCancel("GVN after BigInt words"))
+                return false;
+        }
     }
 
     if (mir->optimizationInfo().licmEnabled()) {

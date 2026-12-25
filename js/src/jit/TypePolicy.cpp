@@ -414,6 +414,27 @@ template bool StringPolicy<2>::staticAdjustInputs(TempAllocator& alloc, MInstruc
 
 template <unsigned Op>
 bool
+BigIntPolicy<Op>::staticAdjustInputs(TempAllocator& alloc, MInstruction* ins)
+{
+    MDefinition* in = ins->getOperand(Op);
+    if (in->type() == MIRType::BigInt)
+        return true;
+
+    if (in->type() != MIRType::Value)
+        in = BoxAt(alloc, ins, in);
+
+    MUnbox* replace = MUnbox::New(alloc, in, MIRType::BigInt, MUnbox::Fallible);
+    ins->block()->insertBefore(ins, replace);
+    ins->replaceOperand(Op, replace);
+
+    return replace->typePolicy()->adjustInputs(alloc, replace);
+}
+
+template bool BigIntPolicy<0>::staticAdjustInputs(TempAllocator& alloc, MInstruction* ins);
+template bool BigIntPolicy<1>::staticAdjustInputs(TempAllocator& alloc, MInstruction* ins);
+
+template <unsigned Op>
+bool
 ConvertToStringPolicy<Op>::staticAdjustInputs(TempAllocator& alloc, MInstruction* ins)
 {
     MDefinition* in = ins->getOperand(Op);
@@ -1095,6 +1116,8 @@ FilterTypeSetPolicy::adjustInputs(TempAllocator& alloc, MInstruction* ins)
 #define TEMPLATE_TYPE_POLICY_LIST(_)                                    \
     _(BoxExceptPolicy<0, MIRType::Object>)                              \
     _(BoxPolicy<0>)                                                     \
+    _(BigIntPolicy<0>)                                                  \
+    _(MixPolicy<BigIntPolicy<0>, BigIntPolicy<1> >)                     \
     _(ConvertToInt32Policy<0>)                                          \
     _(ConvertToStringPolicy<0>)                                         \
     _(ConvertToStringPolicy<2>)                                         \

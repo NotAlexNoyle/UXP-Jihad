@@ -296,6 +296,11 @@ namespace jit {
     _(WasmCall)                                                             \
     _(WasmSelect)                                                           \
     _(WasmReinterpret)                                                      \
+    _(BigIntWord)                                                           \
+    _(BigIntFromWords)                                                      \
+    _(BigIntBinary)                                                         \
+    _(BigIntCompare)                                                        \
+    _(Uint32MulHigh)                                                        \
     _(WasmTruncateToInt64)
 
 // Forward declarations of MIR types.

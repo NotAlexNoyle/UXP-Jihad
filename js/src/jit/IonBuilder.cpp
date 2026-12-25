@@ -15,6 +15,7 @@
 #include "jit/BaselineInspector.h"
 #include "jit/Ion.h"
 #include "jit/IonOptimizationLevels.h"
+#include "jit/JihadBigInt.h"
 #include "jit/JitSpewer.h"
 #include "jit/Lowering.h"
 #include "jit/MIRGraph.h"
@@ -4798,6 +4799,8 @@ IonBuilder::jsop_bitnot()
     MDefinition* input = current->pop();
 
     if (!forceInlineCaches()) {
+        if (!bigIntTryBinary(&emitted, JSOP_BITNOT, nullptr, input) || emitted)
+            return emitted;
         if (!bitnotTrySpecialized(&emitted, input) || emitted)
             return emitted;
     }
@@ -4820,6 +4823,12 @@ IonBuilder::jsop_bitop(JSOp op)
     // Pop inputs.
     MDefinition* right = current->pop();
     MDefinition* left = current->pop();
+
+    if (!forceInlineCaches()) {
+        bool emitted = false;
+        if (!bigIntTryBinary(&emitted, op, left, right) || emitted)
+            return emitted;
+    }
 
     MBinaryBitwiseInstruction* ins;
     switch (op) {
@@ -5137,6 +5146,80 @@ IonBuilder::arithTrySharedStub(bool* emitted, JSOp op,
     return true;
 }
 
+// Jihad (T-673): BigInts of 64 bits in pairs of words, see JihadBigInt.cpp.
+bool
+IonBuilder::canUseBigIntWords()
+{
+    if (!JihadBigIntPairs || JitOptions.disableBigIntWords)
+        return false;
+
+    // In a script that catches, an operation whose result is too long to hold must throw where it stands. (Every loop has a note.)
+    if (script()->hasTrynotes()) {
+        TryNoteArray* notes = script()->trynotes();
+        for (uint32_t i = 0; i < notes->length; i++) {
+            uint8_t kind = notes->vector[i].kind;
+            if (kind == JSTRY_CATCH || kind == JSTRY_FINALLY || kind == JSTRY_DESTRUCTURING_ITERCLOSE)
+                return false;
+        }
+    }
+    return true;
+}
+
+MInstruction*
+IonBuilder::bigIntFromInt64(int64_t value)
+{
+    MConstant* low = MConstant::New(alloc(), Int32Value(int32_t(uint32_t(uint64_t(value)))));
+    current->add(low);
+    MConstant* high = MConstant::New(alloc(), Int32Value(int32_t(uint32_t(uint64_t(value) >> 32))));
+    current->add(high);
+    MBigIntFromWords* ins = MBigIntFromWords::New(alloc(), low, high, true);
+    current->add(ins);
+    return ins;
+}
+
+bool
+IonBuilder::bigIntTryBinary(bool* emitted, JSOp op, MDefinition* left, MDefinition* right)
+{
+    MOZ_ASSERT(*emitted == false);
+
+    if (!canUseBigIntWords() || right->type() != MIRType::BigInt)
+        return true;
+    if (op == JSOP_NEG) {
+        // -x is 0 - x: a BigInt has no negative zero.
+        left = bigIntFromInt64(0);
+        op = JSOP_SUB;
+    } else if (op == JSOP_BITNOT) {
+        left = bigIntFromInt64(-1);
+        op = JSOP_SUB;
+    }
+    if (left->type() != MIRType::BigInt)
+        return true;
+
+    switch (op) {
+      case JSOP_ADD:
+      case JSOP_SUB:
+      case JSOP_MUL:
+      case JSOP_BITAND:
+      case JSOP_BITOR:
+      case JSOP_BITXOR:
+        break;
+      case JSOP_LSH:
+      case JSOP_RSH:
+        if (!MBigIntBinary::isCountBelow64(right))
+            return true;
+        break;
+      default:
+        // A division may be by zero.
+        return true;
+    }
+
+    MBigIntBinary* ins = MBigIntBinary::New(alloc(), left, right, op);
+    current->add(ins);
+    current->push(ins);
+    *emitted = true;
+    return true;
+}
+
 bool
 IonBuilder::jsop_binary_arith(JSOp op, MDefinition* left, MDefinition* right)
 {
@@ -5148,6 +5231,9 @@ IonBuilder::jsop_binary_arith(JSOp op, MDefinition* left, MDefinition* right)
     trackTypeInfo(TrackedTypeSite::Operand, right->type(), right->resultTypeSet());
 
     if (!forceInlineCaches()) {
+        if (!bigIntTryBinary(&emitted, JSOp(*pc) == JSOP_NEG ? JSOP_NEG : op, left, right) || emitted)
+            return emitted;
+
         if (!binaryArithTryConcat(&emitted, op, left, right) || emitted)
             return emitted;
 
@@ -7386,6 +7472,14 @@ IonBuilder::jsop_compare(JSOp op, MDefinition* left, MDefinition* right)
     bool emitted = false;
 
     if (!forceInlineCaches()) {
+        // Jihad (T-673)
+        if (canUseBigIntWords() && left->type() == MIRType::BigInt && right->type() == MIRType::BigInt) {
+            MBigIntCompare* ins = MBigIntCompare::New(alloc(), left, right, op);
+            current->add(ins);
+            current->push(ins);
+            return true;
+        }
+
         if (!compareTrySpecialized(&emitted, op, left, right) || emitted)
             return emitted;
         if (!compareTryBitwise(&emitted, op, left, right) || emitted)

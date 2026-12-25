@@ -8351,6 +8351,84 @@ class LDebugCheckSelfHosted : public LCallInstructionHelper<BOX_PIECES, BOX_PIEC
     }
 };
 
+// Jihad (T-673)
+class LBigIntWord : public LInstructionHelper<1, 1, 1>
+{
+  public:
+    LIR_HEADER(BigIntWord)
+
+    LBigIntWord(const LAllocation& input, const LDefinition& temp) {
+        setOperand(0, input);
+        setTemp(0, temp);
+    }
+    const LAllocation* input() { return getOperand(0); }
+    const LDefinition* temp() { return getTemp(0); }
+    MBigIntWord* mir() const { return mir_->toBigIntWord(); }
+};
+
+class LBigIntFromWords : public LInstructionHelper<1, 2, 2>
+{
+  public:
+    LIR_HEADER(BigIntFromWords)
+
+    LBigIntFromWords(const LAllocation& low, const LAllocation& high, const LDefinition& temp1, const LDefinition& temp2) {
+        setOperand(0, low);
+        setOperand(1, high);
+        setTemp(0, temp1);
+        setTemp(1, temp2);
+    }
+    const LAllocation* low() { return getOperand(0); }
+    const LAllocation* high() { return getOperand(1); }
+    const LDefinition* temp1() { return getTemp(0); }
+    const LDefinition* temp2() { return getTemp(1); }
+    MBigIntFromWords* mir() const { return mir_->toBigIntFromWords(); }
+};
+
+class LBigIntBinary : public LCallInstructionHelper<1, 2, 0>
+{
+  public:
+    LIR_HEADER(BigIntBinary)
+
+    LBigIntBinary(const LAllocation& lhs, const LAllocation& rhs) {
+        setOperand(0, lhs);
+        setOperand(1, rhs);
+    }
+    const LAllocation* lhs() { return getOperand(0); }
+    const LAllocation* rhs() { return getOperand(1); }
+    MBigIntBinary* mir() const { return mir_->toBigIntBinary(); }
+};
+
+class LBigIntCompare : public LCallInstructionHelper<1, 2, 1>
+{
+  public:
+    LIR_HEADER(BigIntCompare)
+
+    LBigIntCompare(const LAllocation& lhs, const LAllocation& rhs, const LDefinition& temp) {
+        setOperand(0, lhs);
+        setOperand(1, rhs);
+        setTemp(0, temp);
+    }
+    const LAllocation* lhs() { return getOperand(0); }
+    const LAllocation* rhs() { return getOperand(1); }
+    const LDefinition* temp() { return getTemp(0); }
+    MBigIntCompare* mir() const { return mir_->toBigIntCompare(); }
+};
+
+class LUint32MulHigh : public LInstructionHelper<1, 2, 1>
+{
+  public:
+    LIR_HEADER(Uint32MulHigh)
+
+    LUint32MulHigh(const LAllocation& lhs, const LAllocation& rhs, const LDefinition& temp) {
+        setOperand(0, lhs);
+        setOperand(1, rhs);
+        setTemp(0, temp);
+    }
+    const LAllocation* lhs() { return getOperand(0); }
+    const LAllocation* rhs() { return getOperand(1); }
+    const LDefinition* temp() { return getTemp(0); }
+};
+
 } // namespace jit
 } // namespace js
 

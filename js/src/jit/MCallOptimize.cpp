@@ -147,6 +147,14 @@ IonBuilder::inlineNativeCall(CallInfo& callInfo, JSFunction* target)
         return inlineMathRandom(callInfo);
       case InlinableNative::MathImul:
         return inlineMathImul(callInfo);
+      case InlinableNative::BigInt:
+        return inlineBigInt(callInfo);
+      case InlinableNative::BigIntAsIntN:
+        return inlineBigIntAsN(callInfo, true);
+      case InlinableNative::BigIntAsUintN:
+        return inlineBigIntAsN(callInfo, false);
+      case InlinableNative::Number:
+        return inlineNumber(callInfo);
       case InlinableNative::MathFRound:
         return inlineMathFRound(callInfo);
       case InlinableNative::MathSin:
@@ -1214,6 +1222,142 @@ IonBuilder::inlineMathImul(CallInfo& callInfo)
     MMul* ins = MMul::New(alloc(), first, second, MIRType::Int32, MMul::Integer);
     current->add(ins);
     current->push(ins);
+    return InliningStatus_Inlined;
+}
+
+// Jihad (T-673): BigInt(x), BigInt.asIntN(64 or 32, x), BigInt.asUintN(64 or 32, x) and Number(x), see JihadBigInt.cpp.
+IonBuilder::InliningStatus
+IonBuilder::inlineBigInt(CallInfo& callInfo)
+{
+    if (!canUseBigIntWords() || callInfo.argc() != 1 || callInfo.constructing())
+        return InliningStatus_NotInlined;
+    if (getInlineReturnType() != MIRType::BigInt)
+        return InliningStatus_NotInlined;
+
+    MDefinition* arg = callInfo.getArg(0);
+    MConstant* number = arg->maybeConstantValue();
+    int64_t value;
+    if (number && number->type() == MIRType::Int32) {
+        value = number->toInt32();
+    } else if (number && number->type() == MIRType::Double) {
+        // A number with a fraction throws; one of 2^63 and more is left to the call.
+        const double d = number->toDouble();
+        if (!(d > -9223372036854775808.0 && d < 9223372036854775808.0) || double(int64_t(d)) != d)
+            return InliningStatus_NotInlined;
+        value = int64_t(d);
+    } else if (arg->type() == MIRType::Int32) {
+        callInfo.setImplicitlyUsedUnchecked();
+        // The words are used in sums that wrap; the number itself must not. The bit
+        // operations' numbers, a shift count's |b & 63| among them, are cut as it is.
+        MDefinition* low = arg;
+        if (!arg->isBitAnd() && !arg->isBitOr() && !arg->isBitXor() && !arg->isLsh() && !arg->isRsh()) {
+            low = MLimitedTruncate::New(alloc(), arg, MDefinition::NoTruncate);
+            current->add(low->toInstruction());
+        }
+        MConstant* count = MConstant::New(alloc(), Int32Value(31));
+        current->add(count);
+        MRsh* high = MRsh::New(alloc(), low, count, MIRType::Int32);
+        current->add(high);
+        MBigIntFromWords* ins = MBigIntFromWords::New(alloc(), low, high, true);
+        current->add(ins);
+        current->push(ins);
+        return InliningStatus_Inlined;
+    } else {
+        return InliningStatus_NotInlined;
+    }
+
+    callInfo.setImplicitlyUsedUnchecked();
+    current->push(bigIntFromInt64(value));
+    return InliningStatus_Inlined;
+}
+
+IonBuilder::InliningStatus
+IonBuilder::inlineBigIntAsN(CallInfo& callInfo, bool isSigned)
+{
+    if (!canUseBigIntWords() || callInfo.argc() != 2 || callInfo.constructing())
+        return InliningStatus_NotInlined;
+    if (getInlineReturnType() != MIRType::BigInt || callInfo.getArg(1)->type() != MIRType::BigInt)
+        return InliningStatus_NotInlined;
+    MConstant* bits = callInfo.getArg(0)->maybeConstantValue();
+    if (!bits || bits->type() != MIRType::Int32 || (bits->toInt32() != 64 && bits->toInt32() != 32))
+        return InliningStatus_NotInlined;
+
+    callInfo.setImplicitlyUsedUnchecked();
+
+    MBigIntWord* low = MBigIntWord::New(alloc(), callInfo.getArg(1), 0);
+    current->add(low);
+    MInstruction* high;
+    if (bits->toInt32() == 64) {
+        high = MBigIntWord::New(alloc(), callInfo.getArg(1), 1);
+    } else if (isSigned) {
+        MConstant* count = MConstant::New(alloc(), Int32Value(31));
+        current->add(count);
+        high = MRsh::New(alloc(), low, count, MIRType::Int32);
+    } else {
+        high = MConstant::New(alloc(), Int32Value(0));
+    }
+    current->add(high);
+    MBigIntFromWords* ins = MBigIntFromWords::New(alloc(), low, high, isSigned);
+    current->add(ins);
+    current->push(ins);
+    return InliningStatus_Inlined;
+}
+
+IonBuilder::InliningStatus
+IonBuilder::inlineNumber(CallInfo& callInfo)
+{
+    if (!canUseBigIntWords() || callInfo.argc() != 1 || callInfo.constructing())
+        return InliningStatus_NotInlined;
+    MIRType returnType = getInlineReturnType();
+    if (returnType != MIRType::Int32 && returnType != MIRType::Double)
+        return InliningStatus_NotInlined;
+    if (!callInfo.getArg(0)->isBigIntFromWords())
+        return InliningStatus_NotInlined;
+
+    MBigIntFromWords* bi = callInfo.getArg(0)->toBigIntFromWords();
+    MDefinition* low = bi->low();
+    MDefinition* high = bi->high();
+    callInfo.setImplicitlyUsedUnchecked();
+
+    // The high word is the sign of the low one: BigInt.asIntN(32, x).
+    if (bi->isSigned() && high->isRsh() && high->toRsh()->lhs() == low) {
+        MConstant* count = high->toRsh()->rhs()->maybeConstantValue();
+        if (count && count->type() == MIRType::Int32 && count->toInt32() == 31) {
+            if (returnType == MIRType::Int32) {
+                current->push(low);
+            } else {
+                MToDouble* number = MToDouble::New(alloc(), low);
+                current->add(number);
+                current->push(number);
+            }
+            return InliningStatus_Inlined;
+        }
+    }
+
+    // high * 2^32 is exact, so the sum is rounded once.
+    MInstruction* highNumber;
+    if (bi->isSigned())
+        highNumber = MToDouble::New(alloc(), high);
+    else
+        highNumber = MWasmUnsignedToDouble::New(alloc(), high);
+    current->add(highNumber);
+    MConstant* scale = MConstant::New(alloc(), DoubleValue(4294967296.0));
+    current->add(scale);
+    MMul* scaled = MMul::New(alloc(), highNumber, scale, MIRType::Double);
+    current->add(scaled);
+    MWasmUnsignedToDouble* lowNumber = MWasmUnsignedToDouble::New(alloc(), low);
+    current->add(lowNumber);
+    MAdd* sum = MAdd::New(alloc(), scaled, lowNumber, MIRType::Double);
+    current->add(sum);
+    if (returnType == MIRType::Double) {
+        current->push(sum);
+        return InliningStatus_Inlined;
+    }
+
+    // Only int32s were seen: anything else bails out, and is seen.
+    MToInt32* number = MToInt32::New(alloc(), sum);
+    current->add(number);
+    current->push(number);
     return InliningStatus_Inlined;
 }
 

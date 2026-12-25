@@ -62,6 +62,7 @@ struct DefaultJitOptions
     bool disableScalarReplacement;
     bool disableCacheIR;
     bool disableSharedStubs;
+    bool disableBigIntWords;   // Jihad (T-673)
     bool disableSincos;
     bool eagerCompilation;
     bool forceInlineCaches;

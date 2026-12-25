@@ -4935,6 +4935,7 @@ class MRsh : public MShiftInstruction
 class MUrsh : public MShiftInstruction
 {
     bool bailoutsDisabled_;
+    bool isWord_ = false;     // as in MBinaryArithInstruction
 
     MUrsh(MDefinition* left, MDefinition* right, MIRType type)
       : MShiftInstruction(left, right, type),
@@ -4958,6 +4959,11 @@ class MUrsh : public MShiftInstruction
 
     bool bailoutsDisabled() const {
         return bailoutsDisabled_;
+    }
+
+    void setIsWord() { isWord_ = true; }
+    bool congruentTo(const MDefinition* ins) const override {
+        return ins->isUrsh() && ins->toUrsh()->isWord_ == isWord_ && binaryCongruentTo(ins);
     }
 
     bool fallible() const;
@@ -5076,6 +5082,11 @@ class MBinaryArithInstruction
     // exact reciprocal.
     bool mustPreserveNaN_;
 
+    // Jihad: the result is the sum's low 32 bits by definition (JihadBigInt.cpp), and
+    // a bailout that makes it again cuts it too. Int32 additions elsewhere leave the
+    // whole sum to be made again, which range analysis counts on.
+    bool isWord_ = false;
+
   public:
     MBinaryArithInstruction(MDefinition* left, MDefinition* right)
       : MBinaryInstruction(left, right),
@@ -5103,6 +5114,9 @@ class MBinaryArithInstruction
         specialization_ = type;
         setResultType(type);
     }
+    void setIsWord() { isWord_ = true; }
+    bool isWord() const { return isWord_; }
+
     void setInt32Specialization() {
         specialization_ = MIRType::Int32;
         setResultType(MIRType::Int32);
@@ -5114,6 +5128,8 @@ class MBinaryArithInstruction
         if (!binaryCongruentTo(ins))
             return false;
         const auto* other = static_cast<const MBinaryArithInstruction*>(ins);
+        if (other->isWord() != isWord())
+            return false;
         return other->mustPreserveNaN_ == mustPreserveNaN_;
     }
     AliasSet getAliasSet() const override {
@@ -13156,6 +13172,166 @@ class MUnknownValue : public MNullaryInstruction
   public:
     INSTRUCTION_HEADER(UnknownValue)
     TRIVIAL_NEW_WRAPPERS
+};
+
+// Jihad (T-673): BigInts of 64 bits in pairs of 32-bit words, see JihadBigInt.cpp.
+
+// A word of the BigInt's two's complement form, which goes on for ever: 0 is the lowest.
+class MBigIntWord
+  : public MUnaryInstruction,
+    public BigIntPolicy<0>::Data
+{
+    uint32_t index_;
+
+    MBigIntWord(MDefinition* input, uint32_t index)
+      : MUnaryInstruction(input), index_(index)
+    {
+        setResultType(MIRType::Int32);
+        setMovable();
+    }
+
+  public:
+    INSTRUCTION_HEADER(BigIntWord)
+    TRIVIAL_NEW_WRAPPERS
+
+    uint32_t index() const { return index_; }
+
+    bool congruentTo(const MDefinition* ins) const override {
+        return ins->isBigIntWord() && ins->toBigIntWord()->index() == index() && congruentIfOperandsEqual(ins);
+    }
+    AliasSet getAliasSet() const override {
+        return AliasSet::None();   // a BigInt never changes
+    }
+};
+
+// The BigInt whose 64 bits are the two words.
+class MBigIntFromWords
+  : public MBinaryInstruction,
+    public MixPolicy<IntPolicy<0>, IntPolicy<1> >::Data
+{
+    bool isSigned_;
+
+    MBigIntFromWords(MDefinition* low, MDefinition* high, bool isSigned)
+      : MBinaryInstruction(low, high), isSigned_(isSigned)
+    {
+        setResultType(MIRType::BigInt);
+        setMovable();
+    }
+
+  public:
+    INSTRUCTION_HEADER(BigIntFromWords)
+    TRIVIAL_NEW_WRAPPERS
+    NAMED_OPERANDS((0, low), (1, high))
+
+    bool isSigned() const { return isSigned_; }
+
+    bool congruentTo(const MDefinition* ins) const override {
+        return ins->isBigIntFromWords() && ins->toBigIntFromWords()->isSigned() == isSigned() && congruentIfOperandsEqual(ins);
+    }
+    AliasSet getAliasSet() const override {
+        return AliasSet::None();
+    }
+
+    [[nodiscard]] bool writeRecoverData(CompactBufferWriter& writer) const override;
+    bool canRecoverOnBailout() const override {
+        return true;
+    }
+
+    ALLOW_CLONE(MBigIntFromWords)
+};
+
+// An operation on two BigInts, all of its result. IonBuilder makes one only of what cannot throw but for a result too long to hold.
+class MBigIntBinary
+  : public MBinaryInstruction,
+    public MixPolicy<BigIntPolicy<0>, BigIntPolicy<1> >::Data
+{
+    JSOp jsop_;
+
+    MBigIntBinary(MDefinition* left, MDefinition* right, JSOp jsop)
+      : MBinaryInstruction(left, right), jsop_(jsop)
+    {
+        setResultType(MIRType::BigInt);
+    }
+
+  public:
+    INSTRUCTION_HEADER(BigIntBinary)
+    TRIVIAL_NEW_WRAPPERS
+
+    JSOp jsop() const { return jsop_; }
+
+    // Whether a shift's count is known to be 0 to 63.
+    static bool isCountBelow64(MDefinition* count);
+
+    // Whether the low 64 bits of the result come from the low 64 bits of the operands.
+    bool foldsToWords() const {
+        return jsop_ != JSOP_LSH && jsop_ != JSOP_RSH ? true : isCountBelow64(rhs());
+    }
+
+    bool congruentTo(const MDefinition* ins) const override {
+        return ins->isBigIntBinary() && ins->toBigIntBinary()->jsop() == jsop() && congruentIfOperandsEqual(ins);
+    }
+    AliasSet getAliasSet() const override {
+        return AliasSet::None();
+    }
+
+    [[nodiscard]] bool writeRecoverData(CompactBufferWriter& writer) const override;
+    bool canRecoverOnBailout() const override {
+        return true;
+    }
+
+    ALLOW_CLONE(MBigIntBinary)
+};
+
+class MBigIntCompare
+  : public MBinaryInstruction,
+    public MixPolicy<BigIntPolicy<0>, BigIntPolicy<1> >::Data
+{
+    JSOp jsop_;
+
+    MBigIntCompare(MDefinition* left, MDefinition* right, JSOp jsop)
+      : MBinaryInstruction(left, right), jsop_(jsop)
+    {
+        setResultType(MIRType::Boolean);
+        setMovable();
+    }
+
+  public:
+    INSTRUCTION_HEADER(BigIntCompare)
+    TRIVIAL_NEW_WRAPPERS
+
+    JSOp jsop() const { return jsop_; }
+
+    bool congruentTo(const MDefinition* ins) const override {
+        return ins->isBigIntCompare() && ins->toBigIntCompare()->jsop() == jsop() && congruentIfOperandsEqual(ins);
+    }
+    AliasSet getAliasSet() const override {
+        return AliasSet::None();
+    }
+};
+
+// The high word of the product of two unsigned words.
+class MUint32MulHigh
+  : public MBinaryInstruction,
+    public NoTypePolicy::Data
+{
+    MUint32MulHigh(MDefinition* left, MDefinition* right)
+      : MBinaryInstruction(left, right)
+    {
+        setResultType(MIRType::Int32);
+        setMovable();
+        setCommutative();
+    }
+
+  public:
+    INSTRUCTION_HEADER(Uint32MulHigh)
+    TRIVIAL_NEW_WRAPPERS
+
+    bool congruentTo(const MDefinition* ins) const override {
+        return congruentIfOperandsEqual(ins);
+    }
+    AliasSet getAliasSet() const override {
+        return AliasSet::None();
+    }
 };
 
 #undef INSTRUCTION_HEADER

@@ -311,11 +311,14 @@ MUrsh::writeRecoverData(CompactBufferWriter& writer) const
 {
     MOZ_ASSERT(canRecoverOnBailout());
     writer.writeUnsigned(uint32_t(RInstruction::Recover_Ursh));
+    writer.writeByte(isWord_);
     return true;
 }
 
 RUrsh::RUrsh(CompactBufferReader& reader)
-{ }
+{
+    isWord_ = reader.readByte();
+}
 
 bool
 RUrsh::recover(JSContext* cx, SnapshotIterator& iter) const
@@ -327,6 +330,13 @@ RUrsh::recover(JSContext* cx, SnapshotIterator& iter) const
     RootedValue result(cx);
     if (!js::UrshOperation(cx, &lhs, &rhs, &result)) {
         return false;
+    }
+
+    if (isWord_) {
+        int32_t word;
+        if (!ToInt32(cx, result, &word))
+            return false;
+        result.setInt32(word);
     }
 
     iter.storeInstructionResult(result);
@@ -376,12 +386,14 @@ MAdd::writeRecoverData(CompactBufferWriter& writer) const
     MOZ_ASSERT(canRecoverOnBailout());
     writer.writeUnsigned(uint32_t(RInstruction::Recover_Add));
     writer.writeByte(specialization_ == MIRType::Float32);
+    writer.writeByte(isWord());
     return true;
 }
 
 RAdd::RAdd(CompactBufferReader& reader)
 {
     isFloatOperation_ = reader.readByte();
+    isWord_ = reader.readByte();
 }
 
 bool
@@ -400,6 +412,13 @@ RAdd::recover(JSContext* cx, SnapshotIterator& iter) const
     if (isFloatOperation_ && !RoundFloat32(cx, result, &result))
         return false;
 
+    if (isWord_) {
+        int32_t word;
+        if (!ToInt32(cx, result, &word))
+            return false;
+        result.setInt32(word);
+    }
+
     iter.storeInstructionResult(result);
     return true;
 }
@@ -410,12 +429,14 @@ MSub::writeRecoverData(CompactBufferWriter& writer) const
     MOZ_ASSERT(canRecoverOnBailout());
     writer.writeUnsigned(uint32_t(RInstruction::Recover_Sub));
     writer.writeByte(specialization_ == MIRType::Float32);
+    writer.writeByte(isWord());
     return true;
 }
 
 RSub::RSub(CompactBufferReader& reader)
 {
     isFloatOperation_ = reader.readByte();
+    isWord_ = reader.readByte();
 }
 
 bool
@@ -433,6 +454,13 @@ RSub::recover(JSContext* cx, SnapshotIterator& iter) const
     // rounded to a Float32.
     if (isFloatOperation_ && !RoundFloat32(cx, result, &result))
         return false;
+
+    if (isWord_) {
+        int32_t word;
+        if (!ToInt32(cx, result, &word))
+            return false;
+        result.setInt32(word);
+    }
 
     iter.storeInstructionResult(result);
     return true;
@@ -1590,5 +1618,65 @@ RAtomicIsLockFree::recover(JSContext* cx, SnapshotIterator& iter) const
 
     RootedValue rootedResult(cx, js::Int32Value(result));
     iter.storeInstructionResult(rootedResult);
+    return true;
+}
+
+// Jihad (T-673)
+bool
+MBigIntFromWords::writeRecoverData(CompactBufferWriter& writer) const
+{
+    MOZ_ASSERT(canRecoverOnBailout());
+    writer.writeUnsigned(uint32_t(RInstruction::Recover_BigIntFromWords));
+    writer.writeByte(isSigned_);
+    return true;
+}
+
+RBigIntFromWords::RBigIntFromWords(CompactBufferReader& reader)
+{
+    isSigned_ = reader.readByte();
+}
+
+bool
+RBigIntFromWords::recover(JSContext* cx, SnapshotIterator& iter) const
+{
+    // Words that were recovered themselves are the numbers of uncut sums.
+    int32_t low = JS::ToInt32(iter.read().toNumber());
+    int32_t high = JS::ToInt32(iter.read().toNumber());
+
+    JS::BigInt* result = BigIntFromWords(cx, low, high, isSigned_);
+    if (!result)
+        return false;
+
+    RootedValue value(cx, BigIntValue(result));
+    iter.storeInstructionResult(value);
+    return true;
+}
+
+bool
+MBigIntBinary::writeRecoverData(CompactBufferWriter& writer) const
+{
+    MOZ_ASSERT(canRecoverOnBailout());
+    writer.writeUnsigned(uint32_t(RInstruction::Recover_BigIntBinary));
+    writer.writeByte(uint8_t(jsop_));
+    return true;
+}
+
+RBigIntBinary::RBigIntBinary(CompactBufferReader& reader)
+{
+    jsop_ = reader.readByte();
+}
+
+bool
+RBigIntBinary::recover(JSContext* cx, SnapshotIterator& iter) const
+{
+    JS::RootedBigInt lhs(cx, iter.read().toBigInt());
+    JS::RootedBigInt rhs(cx, iter.read().toBigInt());
+
+    JS::BigInt* result = BigIntBinary(cx, lhs, rhs, jsop_);
+    if (!result)
+        return false;
+
+    RootedValue value(cx, BigIntValue(result));
+    iter.storeInstructionResult(value);
     return true;
 }

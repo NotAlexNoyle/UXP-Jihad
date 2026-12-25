@@ -12351,5 +12351,199 @@ JihadConcatStubAppend(MacroAssembler& masm, Register lhs, Register rhs, Register
     masm.bind(&ropeAsBefore);
 }
 
+// Jihad (T-673): BigInts of 64 bits in pairs of 32-bit words, see JihadBigInt.cpp.
+class OutOfLineBigIntWord : public OutOfLineCodeBase<CodeGenerator>
+{
+    LBigIntWord* ins_;
+
+  public:
+    explicit OutOfLineBigIntWord(LBigIntWord* ins)
+      : ins_(ins)
+    { }
+
+    void accept(CodeGenerator* codegen) {
+        codegen->visitOutOfLineBigIntWord(this);
+    }
+    LBigIntWord* ins() const {
+        return ins_;
+    }
+};
+
+void
+CodeGenerator::visitBigIntWord(LBigIntWord* ins)
+{
+    Register input = ToRegister(ins->input());
+    Register temp = ToRegister(ins->temp());
+    Register output = ToRegister(ins->output());
+    const uint32_t index = ins->mir()->index();
+    const uint32_t shift = JS::BigInt::JitLengthShift;
+    const uint32_t digits = JS::BigInt::offsetOfInlineDigits();
+
+    OutOfLineBigIntWord* ool = new(alloc()) OutOfLineBigIntWord(ins);
+    addOutOfLineCode(ool, ins->mir());
+
+    // Up to 64 bits here. The two words lie one after the other whether a digit is a word or two; where there is one
+    // digit of 32 bits the second word is not written, and none is where there is no digit.
+    static_assert(JS::BigInt::JitSignBit == 1, "the sign is the lowest bit");
+    masm.load32(Address(input, JS::BigInt::offsetOfLengthSignAndReservedBits()), temp);
+    masm.branch32(Assembler::AboveOrEqual, temp, Imm32(int32_t(64 / (sizeof(JS::BigInt::Digit) * 8) + 1) << shift), ool->entry());
+
+    Label done;
+    if (index >= 2) {
+        // All above is the sign.
+        masm.move32(temp, output);
+        masm.and32(Imm32(1), output);
+        masm.neg32(output);
+    } else {
+        const int32_t digitsNeeded = sizeof(JS::BigInt::Digit) == 4 ? int32_t(index) + 1 : 1;
+        if (index == 0) {
+            masm.move32(Imm32(0), output);
+            masm.branch32(Assembler::Below, temp, Imm32(digitsNeeded << shift), &done);
+            masm.load32(Address(input, digits), output);
+            masm.branchTest32(Assembler::Zero, temp, Imm32(1), &done);
+            masm.neg32(output);
+        } else {
+            Label have;
+            masm.move32(Imm32(0), output);
+            masm.branch32(Assembler::Below, temp, Imm32(digitsNeeded << shift), &have);
+            masm.load32(Address(input, digits + 4), output);
+            masm.bind(&have);
+            masm.branchTest32(Assembler::Zero, temp, Imm32(1), &done);
+            // Turned over, and the one added comes this far where the low word is 0.
+            masm.not32(output);
+            masm.load32(Address(input, digits), temp);
+            masm.branchTest32(Assembler::NonZero, temp, temp, &done);
+            masm.add32(Imm32(1), output);
+        }
+    }
+    masm.bind(&done);
+    masm.bind(ool->rejoin());
+}
+
+void
+CodeGenerator::visitOutOfLineBigIntWord(OutOfLineBigIntWord* ool)
+{
+    LBigIntWord* ins = ool->ins();
+    Register input = ToRegister(ins->input());
+    Register temp = ToRegister(ins->temp());
+    Register output = ToRegister(ins->output());
+
+    saveVolatile(output);
+    masm.setupUnalignedABICall(output);
+    masm.passABIArg(input);
+    masm.move32(Imm32(ins->mir()->index()), temp);
+    masm.passABIArg(temp);
+    masm.callWithABI(JS_FUNC_TO_DATA_PTR(void*, js::jit::BigIntWord));
+    masm.storeCallInt32Result(output);
+    restoreVolatile(output);
+    masm.jump(ool->rejoin());
+}
+
+typedef JS::BigInt* (*BigIntFromWordsFn)(JSContext*, int32_t, int32_t, bool);
+static const VMFunction BigIntFromWordsInfo =
+    FunctionInfo<BigIntFromWordsFn>(js::jit::BigIntFromWords, "BigIntFromWords");
+
+void
+CodeGenerator::visitBigIntFromWords(LBigIntFromWords* ins)
+{
+    Register low = ToRegister(ins->low());
+    Register high = ToRegister(ins->high());
+    Register temp1 = ToRegister(ins->temp1());
+    Register temp2 = ToRegister(ins->temp2());
+    Register output = ToRegister(ins->output());
+    const bool isSigned = ins->mir()->isSigned();
+    const uint32_t shift = JS::BigInt::JitLengthShift;
+    const uint32_t digits = JS::BigInt::offsetOfInlineDigits();
+
+    OutOfLineCode* ool = oolCallVM(BigIntFromWordsInfo, ins, ArgList(low, high, Imm32(isSigned)), StoreRegisterTo(output));
+
+    masm.newGCBigInt(output, temp1, ool->entry());
+
+    // The magnitude
+    masm.move32(low, temp1);
+    masm.move32(high, temp2);
+    if (isSigned) {
+        Label positive;
+        masm.branch32(Assembler::GreaterThanOrEqual, high, Imm32(0), &positive);
+        masm.not32(temp2);
+        masm.neg32(temp1);
+        masm.branchTest32(Assembler::NonZero, temp1, temp1, &positive);
+        masm.add32(Imm32(1), temp2);
+        masm.bind(&positive);
+    }
+    masm.store32(temp1, Address(output, digits));
+    masm.store32(temp2, Address(output, digits + 4));
+
+    // The length in digits and the sign: no digit is 0 (and has no sign, as high is not negative then).
+    Label haveLength;
+    if (sizeof(JS::BigInt::Digit) == 4) {
+        Label one;
+        masm.branchTest32(Assembler::Zero, temp2, temp2, &one);
+        masm.move32(Imm32(2 << shift), temp1);
+        masm.jump(&haveLength);
+        masm.bind(&one);
+    } else {
+        masm.or32(temp2, temp1);
+    }
+    masm.branchTest32(Assembler::Zero, temp1, temp1, &haveLength);
+    masm.move32(Imm32(1 << shift), temp1);
+    masm.bind(&haveLength);
+    if (isSigned) {
+        Label positive;
+        masm.branch32(Assembler::GreaterThanOrEqual, high, Imm32(0), &positive);
+        masm.or32(Imm32(JS::BigInt::JitSignBit), temp1);
+        masm.bind(&positive);
+    }
+    masm.storePtr(temp1, Address(output, JS::BigInt::offsetOfLengthSignAndReservedBits()));
+
+    masm.bind(ool->rejoin());
+}
+
+typedef JS::BigInt* (*BigIntBinaryFn)(JSContext*, JS::HandleBigInt, JS::HandleBigInt, int32_t);
+static const VMFunction BigIntBinaryInfo = FunctionInfo<BigIntBinaryFn>(js::jit::BigIntBinary, "BigIntBinary");
+
+void
+CodeGenerator::visitBigIntBinary(LBigIntBinary* ins)
+{
+    pushArg(Imm32(ins->mir()->jsop()));
+    pushArg(ToRegister(ins->rhs()));
+    pushArg(ToRegister(ins->lhs()));
+    callVM(BigIntBinaryInfo, ins);
+}
+
+void
+CodeGenerator::visitBigIntCompare(LBigIntCompare* ins)
+{
+    Register temp = ToRegister(ins->temp());
+
+    masm.setupUnalignedABICall(temp);
+    masm.passABIArg(ToRegister(ins->lhs()));
+    masm.passABIArg(ToRegister(ins->rhs()));
+    masm.move32(Imm32(ins->mir()->jsop()), temp);
+    masm.passABIArg(temp);
+    masm.callWithABI(JS_FUNC_TO_DATA_PTR(void*, js::jit::BigIntCompare));
+    masm.storeCallBoolResult(ToRegister(ins->output()));
+}
+
+void
+CodeGenerator::visitUint32MulHigh(LUint32MulHigh* ins)
+{
+    Register lhs = ToRegister(ins->lhs());
+    Register rhs = ToRegister(ins->rhs());
+    Register temp = ToRegister(ins->temp());
+    Register output = ToRegister(ins->output());
+#if defined(JS_CODEGEN_ARM)
+    masm.ma_umull(lhs, rhs, output, temp);
+#elif defined(JS_CODEGEN_X64)
+    masm.movl(lhs, output);
+    masm.movl(rhs, temp);
+    masm.imulq(temp, output);
+    masm.shrq(Imm32(32), output);
+#else
+    (void)lhs; (void)rhs; (void)temp; (void)output;
+    MOZ_CRASH("JihadBigIntPairs is false here");
+#endif
+}
+
 } // namespace jit
 } // namespace js

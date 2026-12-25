@@ -6176,3 +6176,26 @@ jit::PropertyWriteNeedsTypeBarrier(TempAllocator& alloc, CompilerConstraintList*
     *pobj = AddGroupGuard(alloc, current, *pobj, excluded, /* bailOnEquality = */ true);
     return false;
 }
+
+bool
+js::jit::MBigIntBinary::isCountBelow64(MDefinition* count)
+{
+    if (count->isConstant()) {
+        int64_t value;
+        return count->type() == MIRType::BigInt && JS::BigInt::isInt64(count->toConstant()->toBigInt(), &value) &&
+               value >= 0 && value < 64;
+    }
+    if (!count->isBigIntFromWords())
+        return false;
+    MDefinition* low = count->toBigIntFromWords()->low();
+    MDefinition* high = count->toBigIntFromWords()->high();
+    // The high word is none, or the low word's sign: what BigInt(x) of an int32 is made of.
+    const bool highIsSign = high->isRsh() && high->toRsh()->lhs() == low && high->toRsh()->rhs()->isConstant() &&
+                            high->toRsh()->rhs()->type() == MIRType::Int32 && high->toRsh()->rhs()->toConstant()->toInt32() == 31;
+    if (!highIsSign && !(high->isConstant() && high->type() == MIRType::Int32 && high->toConstant()->toInt32() == 0))
+        return false;
+    auto below64 = [](MDefinition* def) {
+        return def->isConstant() && def->type() == MIRType::Int32 && def->toConstant()->toInt32() >= 0 && def->toConstant()->toInt32() < 64;
+    };
+    return below64(low) || (low->isBitAnd() && low->type() == MIRType::Int32 && (below64(low->toBitAnd()->lhs()) || below64(low->toBitAnd()->rhs())));
+}

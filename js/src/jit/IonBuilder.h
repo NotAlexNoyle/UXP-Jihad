@@ -515,6 +515,11 @@ class IonBuilder
     // jsop_bitnot helpers.
     [[nodiscard]] bool bitnotTrySpecialized(bool* emitted, MDefinition* input);
 
+    // Jihad (T-673): BigInts of 64 bits in pairs of words, see JihadBigInt.cpp.
+    bool canUseBigIntWords();
+    MInstruction* bigIntFromInt64(int64_t value);
+    [[nodiscard]] bool bigIntTryBinary(bool* emitted, JSOp op, MDefinition* left, MDefinition* right);
+
     // jsop_inc_or_dec helpers.
     MDefinition* unaryArithConvertToBinary(JSOp op, MDefinition::Opcode* defOp);
     [[nodiscard]] bool unaryArithTrySpecialized(bool* emitted, JSOp op, MDefinition* value);
@@ -861,6 +866,9 @@ class IonBuilder
     InliningStatus inlineMathPow(CallInfo& callInfo);
     InliningStatus inlineMathRandom(CallInfo& callInfo);
     InliningStatus inlineMathImul(CallInfo& callInfo);
+    InliningStatus inlineNumber(CallInfo& callInfo);
+    InliningStatus inlineBigIntAsN(CallInfo& callInfo, bool isSigned);
+    InliningStatus inlineBigInt(CallInfo& callInfo);
     InliningStatus inlineMathFRound(CallInfo& callInfo);
     InliningStatus inlineMathFunction(CallInfo& callInfo, MMathFunction::Function function);
 

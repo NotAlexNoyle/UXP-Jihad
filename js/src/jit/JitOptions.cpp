@@ -122,6 +122,9 @@ DefaultJitOptions::DefaultJitOptions()
     // Toggles whether shared stubs are used in Ionmonkey.
     SET_DEFAULT(disableSharedStubs, false);
 
+    // Jihad: 64-bit BigInt sums in pairs of words (JihadBigInt.cpp)
+    SET_DEFAULT(disableBigIntWords, false);
+
     // Toggles whether sincos optimization is globally disabled.
     // See bug984018: The MacOS is the only one that has the sincos fast.
     #if defined(XP_MACOSX)

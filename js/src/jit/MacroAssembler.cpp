@@ -882,6 +882,12 @@ MacroAssembler::newGCFatInlineString(Register result, Register temp, Label* fail
 }
 
 void
+MacroAssembler::newGCBigInt(Register result, Register temp, Label* fail)
+{
+    allocateNonObject(result, temp, js::gc::AllocKind::BIGINT, fail);
+}
+
+void
 MacroAssembler::copySlotsFromTemplate(Register obj, const NativeObject* templateObj,
                                       uint32_t start, uint32_t end)
 {

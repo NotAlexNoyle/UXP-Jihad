@@ -403,6 +403,11 @@
     _(WasmCall)                     \
     _(WasmCallI64)                  \
     _(WasmUint32ToDouble)           \
-    _(WasmUint32ToFloat32)
+    _(WasmUint32ToFloat32)          \
+    _(BigIntWord)                   \
+    _(BigIntFromWords)              \
+    _(BigIntBinary)                 \
+    _(BigIntCompare)                \
+    _(Uint32MulHigh)
 
 #endif /* jit_shared_LOpcodes_shared_h */
