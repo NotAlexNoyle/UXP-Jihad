@@ -160,6 +160,51 @@ BigInt* BigInt::createUninitialized(ExclusiveContext* cx, size_t length,
   return x;
 }
 
+BigInt* BigInt::createSmall(ExclusiveContext* cx, uint64_t magnitude, bool isNegative) {
+  BigInt* x = Allocate<BigInt>(cx);
+  if (!x) {
+    return nullptr;
+  }
+  const size_t length = !magnitude ? 0 : DigitBits == 32 && (magnitude >> 32) ? 2 : 1;
+  x->lengthSignAndReservedBits_ = (length << LengthShift) | (isNegative && length ? SignBit : 0);
+  x->inlineDigits_[0] = static_cast<Digit>(magnitude);
+  if (DigitBits == 32) {
+    x->inlineDigits_[DigitBits == 32 ? 1 : 0] = static_cast<Digit>(magnitude >> 32);
+  }
+  return x;
+}
+
+BigInt* BigInt::create128(ExclusiveContext* cx, uint64_t high, uint64_t low, bool isNegative) {
+  if (!high) {
+    return createSmall(cx, low, isNegative);
+  }
+  const size_t length = DigitBits == 64 ? 2 : (high >> 32) ? 4 : 3;
+  BigInt* x = createUninitialized(cx, length, isNegative);
+  if (!x) {
+    return nullptr;
+  }
+  if (DigitBits == 64) {
+    x->setDigit(0, low);
+    x->setDigit(1, high);
+  } else {
+    x->setDigit(0, static_cast<Digit>(low));
+    x->setDigit(1, static_cast<Digit>(low >> 32));
+    x->setDigit(2, static_cast<Digit>(high));
+    if (length == 4) {
+      x->setDigit(3, static_cast<Digit>(high >> 32));
+    }
+  }
+  return x;
+}
+
+BigInt* BigInt::addSmall(ExclusiveContext* cx, uint64_t x, bool xNegative, uint64_t y, bool yNegative) {
+  if (xNegative == yNegative) {
+    const uint64_t sum = x + y;
+    return create128(cx, sum < x, sum, xNegative);
+  }
+  return x >= y ? createSmall(cx, x - y, xNegative) : createSmall(cx, y - x, yNegative);
+}
+
 void BigInt::initializeDigitsToZero() {
   auto digs = digits();
   std::uninitialized_fill_n(digs.begin(), digs.Length(), 0);
@@ -205,6 +250,10 @@ BigInt* BigInt::negativeOne(ExclusiveContext* cx) {
 BigInt* BigInt::neg(ExclusiveContext* cx, HandleBigInt x) {
   if (x->isZero()) {
     return x;
+  }
+
+  if (x->isSmall()) {
+    return createSmall(cx, x->smallMagnitude(), !x->isNegative());
   }
 
   BigInt* result = copy(cx, x);
@@ -443,6 +492,11 @@ void BigInt::multiplyAccumulate(BigInt* multiplicand, Digit multiplier,
 }
 
 inline int8_t BigInt::absoluteCompare(BigInt* x, BigInt* y) {
+  if (x->isSmall() && y->isSmall()) {
+    const uint64_t a = x->smallMagnitude(), b = y->smallMagnitude();
+    return a == b ? 0 : a > b ? 1 : -1;
+  }
+
   MOZ_ASSERT(!x->digitLength() || x->digit(x->digitLength() - 1));
   MOZ_ASSERT(!y->digitLength() || y->digit(y->digitLength() - 1));
 
@@ -1014,6 +1068,10 @@ BigInt* BigInt::absoluteSubOne(ExclusiveContext* cx, HandleBigInt x,
 }
 
 BigInt* BigInt::inc(ExclusiveContext* cx, HandleBigInt x) {
+  if (x->isSmall()) {
+    return addSmall(cx, x->smallMagnitude(), x->isNegative(), 1, false);
+  }
+
   if (x->isZero()) {
     return one(cx);
   }
@@ -1027,6 +1085,10 @@ BigInt* BigInt::inc(ExclusiveContext* cx, HandleBigInt x) {
 }
 
 BigInt* BigInt::dec(ExclusiveContext* cx, HandleBigInt x) {
+  if (x->isSmall()) {
+    return addSmall(cx, x->smallMagnitude(), x->isNegative(), 1, true);
+  }
+
   if (x->isZero()) {
     return negativeOne(cx);
   }
@@ -1512,6 +1574,9 @@ BigInt* BigInt::createFromDouble(ExclusiveContext* cx, double d) {
 
   int exponent = mozilla::ExponentComponent(d);
   MOZ_ASSERT(exponent >= 0);
+  if (exponent < 63) {
+    return createSmall(cx, static_cast<uint64_t>(static_cast<int64_t>(Abs(d))), d < 0);
+  }
   int length = exponent / DigitBits + 1;
   BigInt* result = createUninitialized(cx, length, d < 0);
   if (!result) {
@@ -1580,43 +1645,11 @@ BigInt* BigInt::createFromDouble(ExclusiveContext* cx, double d) {
 }
 
 BigInt* BigInt::createFromUint64(ExclusiveContext* cx, uint64_t n) {
-  if (n == 0) {
-    return zero(cx);
-  }
-
-  const bool isNegative = false;
-
-  if (DigitBits == 32) {
-    Digit low = n;
-    Digit high = n >> 32;
-    size_t length = high ? 2 : 1;
-
-    BigInt* res = createUninitialized(cx, length, isNegative);
-    if (!res) {
-      return nullptr;
-    }
-    res->setDigit(0, low);
-    if (high) {
-      res->setDigit(1, high);
-    }
-    return res;
-  }
-
-  return createFromDigit(cx, n, isNegative);
+  return createSmall(cx, n, false);
 }
 
 BigInt* BigInt::createFromInt64(ExclusiveContext* cx, int64_t n) {
-  BigInt* res = createFromUint64(cx, Abs(n));
-  if (!res) {
-    return nullptr;
-  }
-
-  if (n < 0) {
-    res->lengthSignAndReservedBits_ |= SignBit;
-  }
-  MOZ_ASSERT(res->isNegative() == (n < 0));
-
-  return res;
+  return createSmall(cx, Abs(n), n < 0);
 }
 
 // BigInt proposal section 5.1.2
@@ -1653,6 +1686,9 @@ BigInt* BigInt::copy(ExclusiveContext* cx, HandleBigInt x) {
 // BigInt proposal section 1.1.7
 BigInt* BigInt::add(ExclusiveContext* cx, HandleBigInt x, HandleBigInt y) {
   bool xNegative = x->isNegative();
+  if (x->isSmall() && y->isSmall()) {
+    return addSmall(cx, x->smallMagnitude(), xNegative, y->smallMagnitude(), y->isNegative());
+  }
 
   // x + y == x + y
   // -x + -y == -(x + y)
@@ -1672,6 +1708,9 @@ BigInt* BigInt::add(ExclusiveContext* cx, HandleBigInt x, HandleBigInt y) {
 // BigInt proposal section 1.1.8
 BigInt* BigInt::sub(ExclusiveContext* cx, HandleBigInt x, HandleBigInt y) {
   bool xNegative = x->isNegative();
+  if (x->isSmall() && y->isSmall()) {
+    return addSmall(cx, x->smallMagnitude(), xNegative, y->smallMagnitude(), !y->isNegative());
+  }
   if (xNegative != y->isNegative()) {
     // x - (-y) == x + y
     // (-x) - y == -(x + y)
@@ -1697,6 +1736,18 @@ BigInt* BigInt::mul(ExclusiveContext* cx, HandleBigInt x, HandleBigInt y) {
 
   unsigned resultLength = x->digitLength() + y->digitLength();
   bool resultNegative = x->isNegative() != y->isNegative();
+  if (x->isSmall() && y->isSmall()) {
+    const uint64_t a = x->smallMagnitude(), b = y->smallMagnitude();
+    const uint64_t aLow = uint32_t(a), aHigh = a >> 32, bLow = uint32_t(b), bHigh = b >> 32;
+    const uint64_t low = aLow * bLow;
+    if (!(aHigh | bHigh)) {
+      return createSmall(cx, low, resultNegative);
+    }
+    const uint64_t mid1 = aLow * bHigh, mid2 = aHigh * bLow;
+    const uint64_t mid = (low >> 32) + uint32_t(mid1) + uint32_t(mid2);
+    return create128(cx, aHigh * bHigh + (mid1 >> 32) + (mid2 >> 32) + (mid >> 32),
+                     (mid << 32) | uint32_t(low), resultNegative);
+  }
   RootedBigInt result(cx,
                       createUninitialized(cx, resultLength, resultNegative));
   if (!result) {
@@ -1731,6 +1782,10 @@ BigInt* BigInt::div(ExclusiveContext* cx, HandleBigInt x, HandleBigInt y) {
 
   if (absoluteCompare(x, y) < 0) {
     return zero(cx);
+  }
+
+  if (x->isSmall() && y->isSmall()) {
+    return createSmall(cx, x->smallMagnitude() / y->smallMagnitude(), x->isNegative() != y->isNegative());
   }
 
   RootedBigInt quotient(cx);
@@ -1778,6 +1833,10 @@ BigInt* BigInt::mod(ExclusiveContext* cx, HandleBigInt x, HandleBigInt y) {
   // quotient of x and y.
   if (absoluteCompare(x, y) < 0) {
     return x;
+  }
+
+  if (x->isSmall() && y->isSmall()) {
+    return createSmall(cx, x->smallMagnitude() % y->smallMagnitude(), x->isNegative());
   }
 
   if (y->digitLength() == 1) {
@@ -1915,6 +1974,10 @@ BigInt* BigInt::lshByAbsolute(ExclusiveContext* cx, HandleBigInt x, HandleBigInt
     return nullptr;
   }
   Digit shift = y->digit(0);
+  if (shift < 64 && x->isSmall()) {
+    const uint64_t magnitude = x->smallMagnitude();
+    return create128(cx, magnitude >> (64 - shift), magnitude << shift, x->isNegative());
+  }
   int digitShift = static_cast<int>(shift / DigitBits);
   int bitsShift = static_cast<int>(shift % DigitBits);
   int length = x->digitLength();
@@ -1964,6 +2027,15 @@ BigInt* BigInt::rshByAbsolute(ExclusiveContext* cx, HandleBigInt x, HandleBigInt
     return rshByMaximum(cx, x->isNegative());
   }
   Digit shift = y->digit(0);
+  if (x->isSmall()) {
+    if (shift >= 64) {
+      return rshByMaximum(cx, x->isNegative());
+    }
+    // A negative number is rounded down: -m >> s == -(((m - 1) >> s) + 1).
+    const uint64_t magnitude = x->smallMagnitude();
+    return x->isNegative() ? createSmall(cx, ((magnitude - 1) >> shift) + 1, true)
+                           : createSmall(cx, magnitude >> shift, false);
+  }
   int length = x->digitLength();
   int digitShift = static_cast<int>(shift / DigitBits);
   int bitsShift = static_cast<int>(shift % DigitBits);
@@ -2050,6 +2122,16 @@ BigInt* BigInt::rsh(ExclusiveContext* cx, HandleBigInt x, HandleBigInt y) {
 
 // BigInt proposal section 1.1.17. BigInt::bitwiseAND ( x, y )
 BigInt* BigInt::bitAnd(ExclusiveContext* cx, HandleBigInt x, HandleBigInt y) {
+  if (x->isSmall() && y->isSmall()) {
+    int64_t xInt, yInt;
+    if (!x->isNegative() && !y->isNegative()) {
+      return createSmall(cx, x->smallMagnitude() & y->smallMagnitude(), false);
+    }
+    if (isInt64(x, &xInt) && isInt64(y, &yInt)) {
+      return createFromInt64(cx, xInt & yInt);
+    }
+  }
+
   if (x->isZero()) {
     return x;
   }
@@ -2096,6 +2178,16 @@ BigInt* BigInt::bitAnd(ExclusiveContext* cx, HandleBigInt x, HandleBigInt y) {
 
 // BigInt proposal section 1.1.18. BigInt::bitwiseXOR ( x, y )
 BigInt* BigInt::bitXor(ExclusiveContext* cx, HandleBigInt x, HandleBigInt y) {
+  if (x->isSmall() && y->isSmall()) {
+    int64_t xInt, yInt;
+    if (!x->isNegative() && !y->isNegative()) {
+      return createSmall(cx, x->smallMagnitude() ^ y->smallMagnitude(), false);
+    }
+    if (isInt64(x, &xInt) && isInt64(y, &yInt)) {
+      return createFromInt64(cx, xInt ^ yInt);
+    }
+  }
+
   if (x->isZero()) {
     return y;
   }
@@ -2140,6 +2232,16 @@ BigInt* BigInt::bitXor(ExclusiveContext* cx, HandleBigInt x, HandleBigInt y) {
 
 // BigInt proposal section 1.1.19. BigInt::bitwiseOR ( x, y )
 BigInt* BigInt::bitOr(ExclusiveContext* cx, HandleBigInt x, HandleBigInt y) {
+  if (x->isSmall() && y->isSmall()) {
+    int64_t xInt, yInt;
+    if (!x->isNegative() && !y->isNegative()) {
+      return createSmall(cx, x->smallMagnitude() | y->smallMagnitude(), false);
+    }
+    if (isInt64(x, &xInt) && isInt64(y, &yInt)) {
+      return createFromInt64(cx, xInt | yInt);
+    }
+  }
+
   if (x->isZero()) {
     return y;
   }
@@ -2203,8 +2305,9 @@ BigInt* BigInt::bitNot(ExclusiveContext* cx, HandleBigInt x) {
 int64_t BigInt::toInt64(BigInt* x) { return WrapToSigned(toUint64(x)); }
 
 uint64_t BigInt::toUint64(BigInt* x) {
-  if (x->isZero()) {
-    return 0;
+  if (x->isSmall()) {
+    const uint64_t magnitude = x->smallMagnitude();
+    return x->isNegative() ? 0 - magnitude : magnitude;
   }
 
   uint64_t digit = x->digit(0);
@@ -2234,10 +2337,7 @@ bool BigInt::isInt64(BigInt* x, int64_t* result) {
     return true;
   }
 
-  uint64_t magnitude = x->digit(0);
-  if (DigitBits == 32 && length > 1) {
-    magnitude |= static_cast<uint64_t>(x->digit(1)) << 32;
-  }
+  const uint64_t magnitude = x->smallMagnitude();
 
   if (x->isNegative()) {
     constexpr uint64_t Int64MinMagnitude = uint64_t(1) << 63;
@@ -2325,16 +2425,19 @@ BigInt* BigInt::asUintN(ExclusiveContext* cx, HandleBigInt x, uint64_t bits) {
     return zero(cx);
   }
 
+  if (bits <= 64) {
+    uint64_t u64 = toUint64(x);   // two's complement
+    uint64_t mask = uint64_t(-1) >> (64 - bits);
+    if (!x->isNegative() && x->isSmall() && u64 <= mask) {
+      return x;
+    }
+    return createFromUint64(cx, u64 & mask);
+  }
+
   // When truncating a negative number, simulate two's complement.
   if (x->isNegative()) {
     bool resultNegative = false;
     return truncateAndSubFromPowerOfTwo(cx, x, bits, resultNegative);
-  }
-
-  if (bits <= 64) {
-    uint64_t u64 = toUint64(x);
-    uint64_t mask = uint64_t(-1) >> (64 - bits);
-    return createFromUint64(cx, u64 & mask);
   }
 
   if (bits >= MaxBitLength) {
@@ -2349,22 +2452,28 @@ BigInt* BigInt::asUintN(ExclusiveContext* cx, HandleBigInt x, uint64_t bits) {
     return x;
   }
 
+  // Jihad (T-673): two faults were here. For a whole number of digits the mask was all ones shifted by a digit's width, which is nothing defined and
+  // zero on ARM. And a top digit that came out zero was kept: a number no other operation expects, whose text was written in front of its buffer.
   size_t length = CeilDiv(bits, DigitBits);
-  bool isNegative = false;
+  MOZ_ASSERT(length >= 2, "single-digit cases should be handled above");
+  MOZ_ASSERT(length <= x->digitLength());
+  const size_t extraBits = length * DigitBits - bits;
+  Digit top = x->digit(length - 1) & (Digit(-1) >> extraBits);
+  while (!top && --length) {
+    top = x->digit(length - 1);
+  }
+  if (!length) {
+    return zero(cx);
+  }
 
-  BigInt* res = createUninitialized(cx, length, isNegative);
+  BigInt* res = createUninitialized(cx, length, false);
   if (!res) {
     return nullptr;
   }
-
-  MOZ_ASSERT(length >= 2, "single-digit cases should be handled above");
-  MOZ_ASSERT(length <= x->digitLength());
   for (size_t i = 0; i < length - 1; i++) {
     res->setDigit(i, x->digit(i));
   }
-
-  Digit mask = Digit(-1) >> (DigitBits - (bits % DigitBits));
-  res->setDigit(length - 1, x->digit(length - 1) & mask);
+  res->setDigit(length - 1, top);
 
   return res;
 }
@@ -2378,8 +2487,14 @@ BigInt* BigInt::asIntN(ExclusiveContext* cx, HandleBigInt x, uint64_t bits) {
     return zero(cx);
   }
 
-  if (bits == 64) {
-    return createFromInt64(cx, toInt64(x));
+  if (bits <= 64) {
+    const unsigned drop = 64 - bits;
+    const int64_t result = WrapToSigned(toUint64(x) << drop) >> drop;
+    int64_t same;
+    if (isInt64(x, &same) && same == result) {
+      return x;
+    }
+    return createFromInt64(cx, result);
   }
 
   if (bits > MaxBitLength) {
@@ -2812,8 +2927,20 @@ double BigInt::numberValue(BigInt* x) {
     // is rounded: downward (i.e. no change to the bits) if the least
     // significant bit in the significand is zero, upward if it instead is
     // one.
-    if ((shiftedMantissa & ExtraBit) &&
-        (shiftedMantissa & LeastSignificantBit)) {
+    // Jihad (T-673): that rule is for a tie alone: with any bit set below the first one outside, the value is nearer to the upper neighbour.
+    bool roundUp = false;
+    if (shiftedMantissa & ExtraBit) {
+      roundUp = shiftedMantissa & LeastSignificantBit;
+      if (!roundUp) {
+        size_t below = length * DigitBits - msdLeadingZeroes - (SignificandWidth + 2);
+        for (size_t i = 0; below && !roundUp; i++) {
+          const size_t bits = std::min(below, size_t(DigitBits));
+          roundUp = (x->digit(i) << (DigitBits - bits)) != 0;
+          below -= bits;
+        }
+      }
+    }
+    if (roundUp) {
       // We're rounding upward: add to the significand bits.  If they
       // overflow, the exponent must also be increased.  If *that*
       // overflows, return the appropriate infinity.

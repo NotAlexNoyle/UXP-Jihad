@@ -43,6 +43,14 @@ BigIntConstructor(JSContext* cx, unsigned argc, Value* vp)
         return false;
     }
 
+    if (args.get(0).isInt32()) {   // Jihad (T-673)
+        BigInt* bi = BigInt::createFromInt64(cx, args[0].toInt32());
+        if (!bi)
+            return false;
+        args.rval().setBigInt(bi);
+        return true;
+    }
+
     // Step 2.
     RootedValue v(cx, args.get(0));
     if (!ToPrimitive(cx, JSTYPE_NUMBER, &v))
@@ -147,12 +155,14 @@ BigIntObject::asUintN(JSContext* cx, unsigned argc, Value* vp)
 
     // Step 1.
     uint64_t bits;
-    if (!ToIndex(cx, args.get(0), &bits)) {
+    if (args.length() >= 2 && args[0].isInt32() && args[0].toInt32() >= 0) {   // Jihad (T-673)
+        bits = args[0].toInt32();
+    } else if (!ToIndex(cx, args.get(0), &bits)) {
         return false;
     }
 
     // Step 2.
-    RootedBigInt bi(cx, ToBigInt(cx, args.get(1)));
+    RootedBigInt bi(cx, args.get(1).isBigInt() ? args[1].toBigInt() : ToBigInt(cx, args.get(1)));
     if (!bi) {
         return false;
     }
@@ -175,12 +185,14 @@ BigIntObject::asIntN(JSContext* cx, unsigned argc, Value* vp)
 
     // Step 1.
     uint64_t bits;
-    if (!ToIndex(cx, args.get(0), &bits)) {
+    if (args.length() >= 2 && args[0].isInt32() && args[0].toInt32() >= 0) {   // Jihad (T-673)
+        bits = args[0].toInt32();
+    } else if (!ToIndex(cx, args.get(0), &bits)) {
         return false;
     }
 
     // Step 2.
-    RootedBigInt bi(cx, ToBigInt(cx, args.get(1)));
+    RootedBigInt bi(cx, args.get(1).isBigInt() ? args[1].toBigInt() : ToBigInt(cx, args.get(1)));
     if (!bi) {
         return false;
     }

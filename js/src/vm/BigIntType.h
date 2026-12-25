@@ -342,6 +342,26 @@ class BigInt final : public js::gc::TenuredCell {
   static JSLinearString* toStringGeneric(js::ExclusiveContext* cx, Handle<BigInt*>,
                                          unsigned radix);
 
+  // Jihad (T-673): most BigInts are a 64-bit integer (Java's longs, in the code TeaVM makes). Operands of 64 bits of magnitude or less are
+  // worked out in registers, and the result is made once, at its own length.
+  bool isSmall() const { return digitLength() <= 64 / DigitBits; }
+  uint64_t smallMagnitude() const {
+    MOZ_ASSERT(isSmall());
+    const size_t length = digitLength();
+    if (length == 0) {
+      return 0;
+    }
+    uint64_t magnitude = inlineDigits_[0];
+    if (DigitBits == 32 && length > 1) {
+      magnitude |= static_cast<uint64_t>(inlineDigits_[DigitBits == 32 ? 1 : 0]) << 32;
+    }
+    return magnitude;
+  }
+  static_assert(InlineDigitsLength >= 64 / DigitBits, "a small BigInt's digits are inline");
+  static BigInt* createSmall(js::ExclusiveContext* cx, uint64_t magnitude, bool isNegative);
+  static BigInt* create128(js::ExclusiveContext* cx, uint64_t high, uint64_t low, bool isNegative);
+  static BigInt* addSmall(js::ExclusiveContext* cx, uint64_t x, bool xNegative, uint64_t y, bool yNegative);
+
   static BigInt* trimHighZeroDigits(js::ExclusiveContext* cx, Handle<BigInt*> x);
   static BigInt* destructivelyTrimHighZeroDigits(js::ExclusiveContext* cx,
                                                  Handle<BigInt*> x);

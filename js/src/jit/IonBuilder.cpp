@@ -5003,6 +5003,7 @@ SimpleArithOperand(MDefinition* op)
     return !op->mightBeType(MIRType::Object)
         && !op->mightBeType(MIRType::String)
         && !op->mightBeType(MIRType::Symbol)
+        && !op->mightBeType(MIRType::BigInt)   // Jihad (T-673): -x is x times an int32 here: a number was assumed, and each run bailed out
         && !op->mightBeType(MIRType::MagicOptimizedArguments)
         && !op->mightBeType(MIRType::MagicHole)
         && !op->mightBeType(MIRType::MagicIsConstructing);

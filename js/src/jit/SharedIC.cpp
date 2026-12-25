@@ -902,6 +902,26 @@ SharedStubInfo::outerScript(JSContext* cx)
 // BinaryArith_Fallback
 //
 
+// Jihad (T-673): two BigInts have no stub, so each operation comes to the fallback: it is done at once, without what only finds or makes stubs.
+static bool
+BigIntBinaryArith(JSContext* cx, JSOp op, HandleValue lhs, HandleValue rhs, MutableHandleValue ret, bool* done)
+{
+    *done = true;
+    switch (op) {
+      case JSOP_ADD: return BigInt::add(cx, lhs, rhs, ret);
+      case JSOP_SUB: return BigInt::sub(cx, lhs, rhs, ret);
+      case JSOP_MUL: return BigInt::mul(cx, lhs, rhs, ret);
+      case JSOP_DIV: return BigInt::div(cx, lhs, rhs, ret);
+      case JSOP_MOD: return BigInt::mod(cx, lhs, rhs, ret);
+      case JSOP_BITOR: return BigInt::bitOr(cx, lhs, rhs, ret);
+      case JSOP_BITXOR: return BigInt::bitXor(cx, lhs, rhs, ret);
+      case JSOP_BITAND: return BigInt::bitAnd(cx, lhs, rhs, ret);
+      case JSOP_LSH: return BigInt::lsh(cx, lhs, rhs, ret);
+      case JSOP_RSH: return BigInt::rsh(cx, lhs, rhs, ret);
+      default: *done = false; return true;
+    }
+}
+
 static bool
 DoBinaryArithFallback(JSContext* cx, void* payload, ICBinaryArith_Fallback* stub_,
                       HandleValue lhs, HandleValue rhs, MutableHandleValue ret)
@@ -909,11 +929,21 @@ DoBinaryArithFallback(JSContext* cx, void* payload, ICBinaryArith_Fallback* stub
     SharedStubInfo info(cx, payload, stub_->icEntry());
     ICStubCompiler::Engine engine = info.engine();
 
+    jsbytecode* pc = info.pc();
+    JSOp op = JSOp(*pc);
+
+    if (lhs.isBigInt() && rhs.isBigInt()) {
+        bool done;
+        stub_->noteUnoptimizableOperands();
+        if (!BigIntBinaryArith(cx, op, lhs, rhs, ret, &done))
+            return false;
+        if (done)
+            return true;
+    }
+
     // This fallback stub may trigger debug mode toggling.
     DebugModeOSRVolatileStub<ICBinaryArith_Fallback*> stub(engine, info.maybeFrame(), stub_);
 
-    jsbytecode* pc = info.pc();
-    JSOp op = JSOp(*pc);
     FallbackICSpew(cx, stub, "BinaryArith(%s,%d,%d)", CodeName[op],
             int(lhs.isDouble() ? JSVAL_TYPE_DOUBLE : lhs.extractNonDoubleType()),
             int(rhs.isDouble() ? JSVAL_TYPE_DOUBLE : rhs.extractNonDoubleType()));
