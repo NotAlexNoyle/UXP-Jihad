@@ -22,6 +22,11 @@
  * words, and all 296 bytes of GetText, whose offsets the counter relies on): any other player is left alone. Installed
  * once, after the library is loaded and before NP_Initialize; JIHAD_FLASH_TWEAKS=0 (or /tmp/jihad-flash-tweaks-off, a
  * round's A/B) leaves the player as it is.
+ *
+ * And a second one (T-748): its OVERLAY blend loop, scalar where five of its sister modes are NEON, is done by JihadFlashOverlay.h.
+ * Three words: the two unused ones before the loop jump to our stub, the branch table's OVERLAY entry leads there. The bytes read
+ * for it are compared by a sum, and the player's loop is run beside ours on a set of pixels first: any difference, and it stays.
+ * /tmp/jihad-flash-overlay-off leaves this one out alone.
  */
 
 #include <dlfcn.h>
@@ -34,6 +39,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+
+#include "JihadFlashOverlay.h"
 
 namespace {
 
@@ -102,6 +109,63 @@ const uint32_t kReplaceTextHead[4] = {0xe92d47f0, 0xe59f4154, 0xe590c008, 0xe1a0
 const uintptr_t kTableRow = 0x860f34, kReplaceText = 0xc2e80, kThunk = 0x75410, kMethodId = 0xd4b;
 const uintptr_t kGetTextAt = 0x1413d0, kAppendAt = 0x7978ff;
 
+const uintptr_t kBlend = 0x36e600, kBlendHead = 0x80, kBlendEnd = 0x36e954, kBlendEndLen = 20, kOverlay = 0x36fc68, kOverlayLen = 0x1d8;
+const uintptr_t kOverlayEntry = 0x36e66c;
+const uint64_t kBlendSum = 0xb1dcc18bdc3199feULL;   // FNV-1a of the function's head with its branch table, its epilogue, and the loop with the two words before it
+
+const char*
+OverlayInstall(uintptr_t base)
+{
+    uint64_t sum = 0xcbf29ce484222325ULL;
+    const struct { uintptr_t at, len; } parts[] = {{kBlend, kBlendHead}, {kBlendEnd, kBlendEndLen}, {kOverlay, kOverlayLen}};
+    for (const auto& part : parts) {
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(base + part.at);
+        for (uintptr_t i = 0; i < part.len; i++) {
+            sum = (sum ^ p[i]) * 0x100000001b3ULL;
+        }
+    }
+    if (sum != kBlendSum) {
+        return "not this player's loop, left as it is";
+    }
+    // the player's loop beside ours: 512 pixels at each of 12 pairs of alphas, a source each and one for all
+    typedef void (*BlendFn)(const uint16_t*, uint16_t*, int, int, int, void*);
+    const BlendFn stock = reinterpret_cast<BlendFn>(base + kBlend);
+    const uint8_t alphas[12][2] = {{255, 255}, {255, 0}, {0, 255}, {128, 255}, {127, 254}, {1, 1}, {200, 100}, {100, 200}, {64, 255}, {254, 128}, {0, 0}, {37, 253}};
+    enum { kPixels = 512 };
+    static uint16_t src[kPixels * 4], a[kPixels * 4], b[kPixels * 4];
+    uint32_t r = 748;
+    for (int k = 0; k < 24; k++) {
+        for (int i = 0; i < kPixels * 4; i++) {
+            r = r * 1103515245u + 12345u;
+            src[i] = (i & 3) == 3 ? alphas[k / 2][0] : (r >> 8) & 255;
+            a[i] = b[i] = (i & 3) == 3 ? alphas[k / 2][1] : (r >> 16) & 255;
+        }
+        const int n = kPixels - k;   // rows of every length to eight past a whole number of ours
+        stock(src, a, n, 13, k & 1, nullptr);
+        jihad_overlay::Row(src, b, n, k & 1);
+        if (memcmp(a, b, sizeof a)) {
+            return "ours differs from the player's, left as it is";
+        }
+    }
+    const uintptr_t page = (base + kOverlayEntry) & ~uintptr_t(0xfff);
+    const size_t len = base + kOverlay + 8 - page;
+    if (mprotect(reinterpret_cast<void*>(page), len, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        return "mprotect failed, left as it is";
+    }
+    JihadOverlayBack = base + kBlendEnd;
+    uint32_t* veneer = reinterpret_cast<uint32_t*>(base + kOverlay);
+    veneer[0] = 0xe51ff004;   // ldr pc, [pc, #-4]
+    veneer[1] = uint32_t(reinterpret_cast<uintptr_t>(&JihadOverlayStub));
+    __builtin___clear_cache(reinterpret_cast<char*>(veneer), reinterpret_cast<char*>(veneer + 2));
+    uint32_t* entry = reinterpret_cast<uint32_t*>(base + kOverlayEntry);
+    *entry = 0xea00057d;      // b 0x36fc68
+    __builtin___clear_cache(reinterpret_cast<char*>(entry), reinterpret_cast<char*>(entry + 1));
+    if (mprotect(reinterpret_cast<void*>(page), len, PROT_READ | PROT_EXEC) != 0) {
+        return "on; the pages' protection could not be put back";
+    }
+    return "on: the OVERLAY blend in NEON";
+}
+
 }  // namespace
 
 void
@@ -161,6 +225,9 @@ JihadFlashTweaksInstall()
         fprintf(stderr, "[jihad-npapi-child] flash tweaks: not this player (its segments do not hold the sites), left as it is\n");
         return;
     }
+    fprintf(stderr, "[jihad-npapi-child] flash overlay: %s\n",
+            access("/tmp/jihad-flash-overlay-off", F_OK) == 0 ? "off (switched off)"
+            : !inside(kBlend, kOverlay + kOverlayLen - kBlend, PF_R | PF_X) ? "not this player, left as it is" : OverlayInstall(base));
     uint32_t* row = reinterpret_cast<uint32_t*>(base + kTableRow);
     uint8_t* body = reinterpret_cast<uint8_t*>(base + kAppendAt);
     const char* why = nullptr;
