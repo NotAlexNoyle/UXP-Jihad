@@ -139,6 +139,9 @@ typedef UniquePtr<Instance> UniqueInstance;
 bool InitInstanceStaticData();
 void ShutDownInstanceStaticData();
 
+// Jihad: js::JihadRefuseWasmGrowth's time runs
+bool JihadGrowthRefused();
+
 } // namespace wasm
 } // namespace js
 

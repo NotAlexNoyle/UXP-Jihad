@@ -306,15 +306,18 @@ js::JihadRefuseWasmGrowth(int64_t untilMs)
     sRefuseGrowthUntilMs = untilMs;
 }
 
+bool
+wasm::JihadGrowthRefused()
+{
+    return sRefuseGrowthUntilMs && MonotonicMs() < sRefuseGrowthUntilMs;
+}
+
 /* static */ uint32_t
 Instance::growMemory_i32(Instance* instance, uint32_t delta)
 {
     MOZ_ASSERT(!instance->isAsmJS());
 
     JSContext* cx = instance->cx();
-    if (delta && sRefuseGrowthUntilMs && !cx->runtime()->parentRuntime && MonotonicMs() < sRefuseGrowthUntilMs)
-        return uint32_t(-1);
-
     RootedWasmMemoryObject memory(cx, instance->memory_);
 
     uint32_t ret = WasmMemoryObject::grow(memory, delta, cx);

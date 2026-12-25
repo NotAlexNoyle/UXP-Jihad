@@ -1231,6 +1231,13 @@ xpc::SimulateActivityCallback(bool aActive)
     XPCJSContext::ActivityCallback(XPCJSContext::Get(), aActive);
 }
 
+// Jihad: whether script runs on the main thread, and how many times it began to: the memory guard's stop is meant for one run
+static mozilla::Atomic<bool> sJihadRuns(false);
+static mozilla::Atomic<uint32_t> sJihadRunStarts(0);
+// jihad_js_stop_scripts_now: which run of script it is meant for (sJihadRunStarts then), 0: none; and that this run ended by itself
+static mozilla::Atomic<uint32_t> sJihadStopRun(0);
+static mozilla::Atomic<bool> sJihadStopMissed(false);
+
 // static
 void
 XPCJSContext::ActivityCallback(void* arg, bool active)
@@ -1241,6 +1248,11 @@ XPCJSContext::ActivityCallback(void* arg, bool active)
 
     XPCJSContext* self = static_cast<XPCJSContext*>(arg);
     self->mWatchdogManager->RecordContextActivity(active);
+    if (active)
+        sJihadRunStarts++;
+    else if (sJihadStopRun && sJihadStopRun == sJihadRunStarts)
+        sJihadStopMissed = true;
+    sJihadRuns = active;
 }
 
 namespace mozilla { namespace dom { size_t JihadDropBlobPages(); } }   // Jihad: dom/base/File.cpp
@@ -1254,7 +1266,6 @@ namespace mozilla { namespace dom { size_t JihadDropBlobPages(); } }   // Jihad:
 // itself, so a later, innocent script is not stopped by it.
 static mozilla::Atomic<JSContext*> sJihadMainCx(nullptr);
 static mozilla::Atomic<int64_t> sJihadStopUntilMs(0);
-static mozilla::Atomic<bool> sJihadStopAtOnce(false);
 
 static int64_t
 JihadNowMs()
@@ -1265,12 +1276,12 @@ JihadNowMs()
 }
 
 static void
-JihadStopScripts(bool atOnce)
+JihadStopScripts(uint32_t run)
 {
-    sJihadStopAtOnce = atOnce;
+    sJihadStopMissed = false;
+    sJihadStopRun = run;
     sJihadStopUntilMs = JihadNowMs() + 3000;
-    if (atOnce)
-        js::JihadRefuseWasmGrowth(sJihadStopUntilMs);
+    js::JihadRefuseWasmGrowth(sJihadStopUntilMs);
     JSContext* cx = sJihadMainCx;
     if (cx)
         JS_RequestInterruptCallback(cx);
@@ -1279,19 +1290,23 @@ JihadStopScripts(bool atOnce)
 extern "C" MOZ_EXPORT void
 jihad_js_stop_scripts()
 {
-    JihadStopScripts(false);
+    JihadStopScripts(0);
 }
 
 // For a page that takes all the memory there is within a second or two: a WebAssembly module ate 300 MB before it had run
-// for the 2 s asked for in InterruptCallback, was let go on, and the device answered nobody (T-751, m1).
-extern "C" MOZ_EXPORT void
+// for the 2 s asked for in InterruptCallback, was let go on, and the device answered nobody (T-751, m1). It ends only what runs
+// at this moment: a script begun later may be another page's, and keeps the 2 s. 0: nothing ran.
+extern "C" MOZ_EXPORT int
 jihad_js_stop_scripts_now()
 {
-    JihadStopScripts(true);
+    const uint32_t run = sJihadRuns ? uint32_t(sJihadRunStarts) : 0;
+    JihadStopScripts(run);
+    return run != 0;
 }
 
 // The stop last asked for has reached no script yet and its window is open: the interrupt is asked for once more, for one that
-// comes while the thread is outside a WebAssembly module's own code is not seen by the module. 0: nothing more to ask.
+// comes while the thread is outside a WebAssembly module's own code is not seen by the module. 0: nothing more to ask; 2: the
+// run it was meant for has ended by itself (told once).
 extern "C" MOZ_EXPORT int
 jihad_js_stop_again()
 {
@@ -1300,7 +1315,7 @@ jihad_js_stop_again()
     JSContext* cx = sJihadMainCx;
     if (cx)
         JS_RequestInterruptCallback(cx);
-    return 1;
+    return sJihadStopMissed.exchange(false) ? 2 : 1;
 }
 
 // Jihad (T-666, cavekit-eaglercraft.md R2): the memory guard's softer step, before it stops a script. A content script
@@ -1399,6 +1414,27 @@ jihad_js_request_gc(int last)
     }
 }
 
+// The pages malloc has free and keeps for later go back to the system: any thread may ask, no script waits for it but one
+// that wants memory at that moment.
+extern "C" MOZ_EXPORT void
+jihad_malloc_purge()
+{
+#ifdef MOZ_MEMORY
+    jemalloc_free_dirty_pages();
+#endif
+}
+
+// The document this window shows runs no more script, till another takes its place (main thread; aWindow: the outer window)
+extern "C" MOZ_EXPORT void
+jihad_js_block_window(nsISupports* aWindow)
+{
+    nsCOMPtr<nsPIDOMWindowOuter> outer = do_QueryInterface(aWindow);
+    nsGlobalWindow* win = outer ? nsGlobalWindow::Cast(outer)->GetCurrentInnerWindowInternal() : nullptr;
+    JSObject* global = win ? win->GetGlobalJSObject() : nullptr;
+    if (global)
+        xpc::Scriptability::Get(global).Block();
+}
+
 // A collection asked for has not ended yet: what the process holds says nothing of what it would free
 extern "C" MOZ_EXPORT int
 jihad_js_gc_busy()
@@ -1418,7 +1454,7 @@ XPCJSContext::InterruptCallback(JSContext* cx)
         JihadCollect(cx, "in the running script");
     }
 
-    // Asked for at once (jihad_js_stop_scripts_now), whatever content script runs is ended, however short it has run.
+    // Asked for at once (jihad_js_stop_scripts_now), the content script that ran then is ended, however short it has run.
     // Else only a script that has run for 2 s or more in this task: the guard is after a long task, and a script that has
     // just begun inside the window (the window was opened while nothing ran) is not the one that took the memory
     // (Codex review 2026-11-19). The window it ran in is told to the embedder on the next turn of the event loop
@@ -1426,18 +1462,26 @@ XPCJSContext::InterruptCallback(JSContext* cx)
     // newest.
     if (sJihadStopUntilMs && JihadNowMs() < sJihadStopUntilMs &&
         nsContentUtils::IsInitialized() && !nsContentUtils::IsCallerChrome() &&
-        (sJihadStopAtOnce || (!self->mSlowScriptCheckpoint.IsNull() &&
+        ((sJihadStopRun && sJihadStopRun == sJihadRunStarts) || (!self->mSlowScriptCheckpoint.IsNull() &&
                               (TimeStamp::NowLoRes() - self->mSlowScriptCheckpoint).ToSeconds() >= 2.0)))
     {
+        // the run the stop was meant for, not one that has merely run for 2 s in its window
+        const bool now = sJihadStopRun && sJihadStopRun == sJihadRunStarts;
+        sJihadStopRun = 0;
         sJihadStopUntilMs = 0;
         js::JihadRefuseWasmGrowth(0);
         nsGlobalWindow* win = xpc::CurrentWindowOrNull(cx);
         nsCOMPtr<nsPIDOMWindowOuter> outer = win ? win->GetOuterWindow() : nullptr;
+        // Stopped at once, the page runs no more script until the embedder has put it away ("now"): its next timer would
+        // take the memory the stop left.
+        JSObject* global = JS::CurrentGlobalOrNull(cx);
+        if (now && win && global)
+            xpc::Scriptability::Get(global).Block();
         if (outer) {
-            NS_DispatchToMainThread(NS_NewRunnableFunction([outer]() {
+            NS_DispatchToMainThread(NS_NewRunnableFunction([outer, now]() {
                 nsCOMPtr<nsIObserverService> obs = mozilla::services::GetObserverService();
                 if (obs)
-                    obs->NotifyObservers(outer, "jihad-memory-script-stopped", nullptr);
+                    obs->NotifyObservers(outer, "jihad-memory-script-stopped", now ? u"now" : nullptr);
             }));
         }
         fprintf(stderr, "[jihad-bs] memory guard: the running content script stopped\n");
