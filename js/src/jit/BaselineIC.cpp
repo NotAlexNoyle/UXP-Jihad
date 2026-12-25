@@ -4874,6 +4874,11 @@ ICSetPropNativeAddCompiler::generateStubCode(MacroAssembler& masm)
         masm.branchTestObjShape(Assembler::NotEqual, protoReg, scratch, &failureUnstow);
     }
 
+    // Jihad: the chain must end where it ended. A shape does not tell the prototype of an object
+    // whose prototype was changed (UNCACHEABLE_PROTO): a setter or a read-only name may stand further on.
+    masm.loadObjProto(protoChainDepth_ == 0 ? objReg : protoReg, protoReg);
+    masm.branchTestPtr(Assembler::NonZero, protoReg, protoReg, &failureUnstow);
+
     // Shape and type checks succeeded, ok to proceed.
 
     // Load RHS into R0 for TypeUpdate check.

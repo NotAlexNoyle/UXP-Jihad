@@ -3072,6 +3072,10 @@ GenerateAddSlot(JSContext* cx, MacroAssembler& masm, IonCache::StubAttacher& att
         proto = proto->staticPrototype();
     }
 
+    // Jihad: and that the chain ends where it ended (see ICSetPropNativeAddCompiler).
+    masm.loadObjProto(first ? object : protoReg, protoReg);
+    masm.branchTestPtr(Assembler::NonZero, protoReg, protoReg, failures);
+
     // Call a stub to (re)allocate dynamic slots, if necessary.
     uint32_t newNumDynamicSlots = obj->is<UnboxedPlainObject>()
                                   ? obj->as<UnboxedPlainObject>().maybeExpando()->numDynamicSlots()
