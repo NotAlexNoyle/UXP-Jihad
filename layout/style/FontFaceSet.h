@@ -277,6 +277,10 @@ private:
                           bool& aFontSetModified);
   void InsertNonRuleFontFace(FontFace* aFontFace, bool& aFontSetModified);
 
+  // Whether a FontFace which is in none of aRecords uses aEntry too.
+  static bool IsFontEntryUsedOutside(gfxUserFontEntry* aEntry,
+                                     const nsTArray<FontFaceRecord>& aRecords);
+
 #ifdef DEBUG
   bool HasRuleFontFace(FontFace* aFontFace);
 #endif

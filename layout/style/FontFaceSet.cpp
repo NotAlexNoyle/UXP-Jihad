@@ -670,6 +670,22 @@ FontFaceSet::StartLoad(gfxUserFontEntry* aUserFontEntry,
   return rv;
 }
 
+/* static */ bool
+FontFaceSet::IsFontEntryUsedOutside(gfxUserFontEntry* aEntry,
+                                    const nsTArray<FontFaceRecord>& aRecords)
+{
+  for (FontFace* face : static_cast<FontFace::Entry*>(aEntry)->GetFontFaces()) {
+    bool found = false;
+    for (size_t i = 0; i < aRecords.Length() && !found; ++i) {
+      found = aRecords[i].mFontFace == face;
+    }
+    if (!found) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool
 FontFaceSet::UpdateRules(const nsTArray<nsFontFaceRuleContainer>& aRules)
 {
@@ -762,7 +778,11 @@ FontFaceSet::UpdateRules(const nsTArray<nsFontFaceRuleContainer>& aRules)
     for (size_t i = 0; i < count; ++i) {
       RefPtr<FontFace> f = oldRecords[i].mFontFace;
       gfxUserFontEntry* userFontEntry = f->GetUserFontEntry();
-      if (userFontEntry) {
+      // FontFace objects with the same descriptors share one entry and its
+      // loader (see FontFace::Entry::mFontFaces). Where one of them is not
+      // going away, it still waits for this load: without it, it would be
+      // "loading" for ever, and its text invisible or in the fallback font.
+      if (userFontEntry && !IsFontEntryUsedOutside(userFontEntry, oldRecords)) {
         nsFontFaceLoader* loader = userFontEntry->GetLoader();
         if (loader) {
           loader->Cancel();
