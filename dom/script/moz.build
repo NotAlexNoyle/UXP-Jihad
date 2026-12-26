@@ -19,6 +19,7 @@ EXPORTS.mozilla.dom += [
     'ScriptKind.h',
     'ScriptLoader.h',
     'ScriptSettings.h',
+    'ScriptTextBuffer.h',
 ]
 
 SOURCES += [

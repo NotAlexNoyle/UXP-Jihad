@@ -7,8 +7,6 @@
  * Web IDL infrastructure.
  */
 
-callback PromiseJobCallback = void();
-
 [TreatNonCallableAsNull]
 callback AnyCallback = any (any value);
 

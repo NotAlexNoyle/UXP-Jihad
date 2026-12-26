@@ -10,6 +10,7 @@
 #ifndef mozilla_dom_ScriptLoadHandler_h
 #define mozilla_dom_ScriptLoadHandler_h
 
+#include "mozilla/dom/ScriptTextBuffer.h"
 #include "nsIIncrementalStreamLoader.h"
 #include "nsIUnicodeDecoder.h"
 #include "nsAutoPtr.h"
@@ -39,7 +40,7 @@ private:
    * Try to decode some raw data.
    */
   nsresult TryDecodeRawData(const uint8_t* aData, uint32_t aDataLength,
-                            bool aEndOfStream);
+                            bool aEndOfStream, size_t aExpected = 0);
 
   /*
    * Discover the charset by looking at the stream data, the script
@@ -65,8 +66,8 @@ private:
   // Unicode decoder for charset.
   nsCOMPtr<nsIUnicodeDecoder>   mDecoder;
 
-  // Accumulated decoded char buffer.
-  mozilla::Vector<char16_t>     mBuffer;
+  // Accumulated decoded text.
+  ScriptTextBuffer              mText;
 };
 
 } // namespace dom

@@ -62,6 +62,7 @@
 #include "mozilla/dom/Response.h"
 #include "mozilla/dom/ScriptLoader.h"
 #include "mozilla/dom/ScriptSettings.h"
+#include "mozilla/dom/ScriptTextBuffer.h"
 #include "mozilla/dom/SRILogHelper.h"
 #include "mozilla/dom/workers/ServiceWorkerManager.h"
 #include "mozilla/UniquePtr.h"
@@ -526,9 +527,6 @@ public:
   LoaderListener(ScriptLoaderRunnable* aRunnable, uint32_t aIndex)
     : mRunnable(aRunnable)
     , mIndex(aIndex)
-    , mText(nullptr)
-    , mLength(0)
-    , mCapacity(0)
     , mBytes(0)
     , mStatus(NS_OK)
   {
@@ -549,20 +547,22 @@ public:
   }
 
 private:
-  ~LoaderListener() { js_free(mText); }
+  ~LoaderListener() = default;
 
   // Decodes aData behind what there is.
   void
   Decode(nsIIncrementalStreamLoader* aLoader, const uint8_t* aData,
          uint32_t aLength);
 
+  // Ends the loading: there will be no text.
+  void
+  Fail(nsIIncrementalStreamLoader* aLoader, nsresult aStatus);
+
   RefPtr<ScriptLoaderRunnable> mRunnable;
   uint32_t mIndex;
 
   nsCOMPtr<nsIUnicodeDecoder> mDecoder;
-  char16_t* mText;     // from js_malloc, given to the ScriptLoadInfo
-  size_t mLength;
-  size_t mCapacity;
+  ScriptTextBuffer mText;
   uint64_t mBytes;     // as they came, for the limit of a worker's script
   nsresult mStatus;    // the first failure of the decoding
 };
@@ -1459,6 +1459,18 @@ public:
 };
 
 void
+LoaderListener::Fail(nsIIncrementalStreamLoader* aLoader, nsresult aStatus)
+{
+  mStatus = aStatus;
+  mText.Clear();
+  nsCOMPtr<nsIRequest> request;
+  aLoader->GetRequest(getter_AddRefs(request));
+  if (request) {
+    request->Cancel(aStatus);
+  }
+}
+
+void
 LoaderListener::Decode(nsIIncrementalStreamLoader* aLoader,
                        const uint8_t* aData, uint32_t aLength)
 {
@@ -1469,7 +1481,7 @@ LoaderListener::Decode(nsIIncrementalStreamLoader* aLoader,
 
   if (mBytes > GetWorkerScriptMaxSizeInBytes()) {
     // XXX ReportToConsole
-    mStatus = NS_ERROR_DOM_ABORT_ERR;
+    Fail(aLoader, NS_ERROR_DOM_ABORT_ERR);
     return;
   }
 
@@ -1486,44 +1498,25 @@ LoaderListener::Decode(nsIIncrementalStreamLoader* aLoader,
   const char* src = reinterpret_cast<const char*>(aData);
   int32_t srcLength = aLength;
   int32_t room = 0;
-  mStatus = mDecoder->GetMaxLength(src, srcLength, &room);
-  if (NS_FAILED(mStatus)) {
+  nsresult rv = mDecoder->GetMaxLength(src, srcLength, &room);
+  if (NS_FAILED(rv)) {
+    Fail(aLoader, rv);
     return;
   }
 
-  size_t needed = mLength + room;
-  if (needed > mCapacity) {
-    // All of it at once where the length is known (a character a byte, and one
-    // more, at most), so that nothing is copied.
-    size_t capacity = std::max(needed, mCapacity + mCapacity / 2);
-    if (!mText) {
-      nsCOMPtr<nsIRequest> request;
-      aLoader->GetRequest(getter_AddRefs(request));
-      nsCOMPtr<nsIChannel> channel = do_QueryInterface(request);
-      int64_t length = -1;
-      if (channel && NS_SUCCEEDED(channel->GetContentLength(&length)) &&
-          length > 0 && length < 64 * 1024 * 1024) {
-        capacity = std::max(needed, size_t(length) + 16);
-      }
-    }
-    auto text = static_cast<char16_t*>(js_realloc(mText, capacity * sizeof(char16_t)));
-    if (!text && capacity > needed) {
-      // A length that is not so is no reason to fail.
-      capacity = needed;
-      text = static_cast<char16_t*>(js_realloc(mText, capacity * sizeof(char16_t)));
-    }
-    if (!text) {
-      mStatus = NS_ERROR_OUT_OF_MEMORY;
-      return;
-    }
-    mText = text;
-    mCapacity = capacity;
+  char16_t* text =
+    mText.Reserve(room, mText.IsEmpty() ? ScriptTextBuffer::ExpectedLength(aLoader) : 0);
+  if (!text) {
+    Fail(aLoader, NS_ERROR_OUT_OF_MEMORY);
+    return;
   }
 
-  mStatus = mDecoder->Convert(src, &srcLength, mText + mLength, &room);
-  if (NS_SUCCEEDED(mStatus)) {
-    mLength += room;
+  rv = mDecoder->Convert(src, &srcLength, text, &room);
+  if (NS_FAILED(rv)) {
+    Fail(aLoader, rv);
+    return;
   }
+  mText.Wrote(room);
 }
 
 NS_IMETHODIMP
@@ -1548,20 +1541,16 @@ LoaderListener::OnStreamComplete(nsIIncrementalStreamLoader* aLoader,
                                  nsISupports* aContext, nsresult aStatus,
                                  uint32_t aDataLength, const uint8_t* aData)
 {
+  char16_t* text = nullptr;
+  size_t length = 0;
   if (NS_SUCCEEDED(aStatus)) {
     Decode(aLoader, aData, aDataLength);
-    aStatus = mStatus;
-
-    // What was taken for a text that came out shorter goes back.
-    if (mLength && mCapacity - mLength > 2048) {
-      if (void* text = js_realloc(mText, mLength * sizeof(char16_t))) {
-        mText = static_cast<char16_t*>(text);
-        mCapacity = mLength;
-      }
-    }
+    aStatus = NS_SUCCEEDED(mStatus) ? mText.Take(&text, &length) : mStatus;
   }
 
-  return mRunnable->OnStreamComplete(aLoader, mIndex, aStatus, mText, mLength);
+  nsresult rv = mRunnable->OnStreamComplete(aLoader, mIndex, aStatus, text, length);
+  js_free(text);   // null where the ScriptLoadInfo has it
+  return rv;
 }
 
 NS_IMETHODIMP

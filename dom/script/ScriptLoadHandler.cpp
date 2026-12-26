@@ -25,8 +25,7 @@ ScriptLoadHandler::ScriptLoadHandler(ScriptLoader *aScriptLoader,
     mRequest(aRequest),
     mSRIDataVerifier(aSRIDataVerifier),
     mSRIStatus(NS_OK),
-    mDecoder(),
-    mBuffer()
+    mDecoder()
 {}
 
 ScriptLoadHandler::~ScriptLoadHandler()
@@ -55,23 +54,12 @@ ScriptLoadHandler::OnIncrementalData(nsIIncrementalStreamLoader* aLoader,
   // Below we will/shall consume entire data chunk.
   *aConsumedLength = aDataLength;
 
-  // Jihad: room for the whole text at once where its length is known (a
-  // character a byte at most). Grown by doubling, a client's script of 22 MB
-  // was copied from 32 MB to 64 on its way. A failure here is none.
-  if (mBuffer.empty()) {
-    nsCOMPtr<nsIRequest> request;
-    aLoader->GetRequest(getter_AddRefs(request));
-    nsCOMPtr<nsIChannel> channel = do_QueryInterface(request);
-    int64_t length = -1;
-    if (channel && NS_SUCCEEDED(channel->GetContentLength(&length)) &&
-        length > int64_t(aDataLength) && length < 64 * 1024 * 1024) {
-      mozilla::Unused << mBuffer.reserve(size_t(length) + 16);
-    }
-  }
+  // Jihad: room for the whole text at once where its length is known.
+  size_t expected = mText.IsEmpty() ? ScriptTextBuffer::ExpectedLength(aLoader) : 0;
 
   // Decoder has already been initialized. -- trying to decode all loaded bytes.
   nsresult rv = TryDecodeRawData(aData, aDataLength,
-                                 /* aEndOfStream = */ false);
+                                 /* aEndOfStream = */ false, expected);
   NS_ENSURE_SUCCESS(rv, rv);
 
   // If SRI is required for this load, appending new bytes to the hash.
@@ -85,7 +73,8 @@ ScriptLoadHandler::OnIncrementalData(nsIIncrementalStreamLoader* aLoader,
 nsresult
 ScriptLoadHandler::TryDecodeRawData(const uint8_t* aData,
                                     uint32_t aDataLength,
-                                    bool aEndOfStream)
+                                    bool aEndOfStream,
+                                    size_t aExpected)
 {
   int32_t srcLen = aDataLength;
   const char* src = reinterpret_cast<const char *>(aData);
@@ -95,25 +84,16 @@ ScriptLoadHandler::TryDecodeRawData(const uint8_t* aData,
 
   NS_ENSURE_SUCCESS(rv, rv);
 
-  uint32_t haveRead = mBuffer.length();
-
-  CheckedInt<uint32_t> capacity = haveRead;
-  capacity += dstLen;
-
-  if (!capacity.isValid() || !mBuffer.reserve(capacity.value())) {
+  char16_t* dst = mText.Reserve(dstLen, aExpected);
+  if (!dst) {
     return NS_ERROR_OUT_OF_MEMORY;
   }
 
-  rv = mDecoder->Convert(src,
-                         &srcLen,
-                         mBuffer.begin() + haveRead,
-                         &dstLen);
+  rv = mDecoder->Convert(src, &srcLen, dst, &dstLen);
 
   NS_ENSURE_SUCCESS(rv, rv);
 
-  haveRead += dstLen;
-  MOZ_ASSERT(haveRead <= capacity.value(), "mDecoder produced more data than expected");
-  MOZ_ALWAYS_TRUE(mBuffer.resizeUninitialized(haveRead));
+  mText.Wrote(dstLen);
 
   return NS_OK;
 }
@@ -209,12 +189,26 @@ ScriptLoadHandler::OnStreamComplete(nsIIncrementalStreamLoader* aLoader,
                                     uint32_t aDataLength,
                                     const uint8_t* aData)
 {
+  mozilla::Vector<char16_t> buffer;
   if (!mRequest->IsCanceled()) {
     DebugOnly<bool> encoderSet =
       EnsureDecoder(aLoader, aData, aDataLength, /* aEndOfStream = */ true);
     MOZ_ASSERT(encoderSet);
-    DebugOnly<nsresult> rv = TryDecodeRawData(aData, aDataLength,
-                                              /* aEndOfStream = */ true);
+    // Jihad: a text that there was no room for is a failure, no shorter text.
+    nsresult rv = TryDecodeRawData(aData, aDataLength,
+                                   /* aEndOfStream = */ true);
+    char16_t* text;
+    size_t length;
+    if (rv != NS_ERROR_OUT_OF_MEMORY) {
+      rv = mText.Take(&text, &length);
+    }
+    if (rv == NS_ERROR_OUT_OF_MEMORY) {
+      if (NS_SUCCEEDED(aStatus)) {
+        aStatus = rv;
+      }
+    } else if (text) {
+      buffer.replaceRawBuffer(text, length);
+    }
 
     // If SRI is required for this load, appending new bytes to the hash.
     if (mSRIDataVerifier && NS_SUCCEEDED(mSRIStatus)) {
@@ -224,7 +218,7 @@ ScriptLoadHandler::OnStreamComplete(nsIIncrementalStreamLoader* aLoader,
 
   // we have to mediate and use mRequest.
   return mScriptLoader->OnStreamComplete(aLoader, mRequest, aStatus, mSRIStatus,
-                                         mBuffer, mSRIDataVerifier);
+                                         buffer, mSRIDataVerifier);
 }
 
 } // dom namespace

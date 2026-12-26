@@ -142,8 +142,29 @@ public:
   NS_INLINE_DECL_REFCOUNTING(MicroTaskRunnable)
   virtual void Run(AutoSlowOperation& aAso) = 0;
   virtual bool Suppressed() { return false; }
+  // The JS things it holds until it is run.
+  virtual void Trace(JSTracer* aTracer) {}
 protected:
   virtual ~MicroTaskRunnable() = default;
+};
+
+// Those waiting to be run. The JS things they hold are roots, traced from here
+// by CycleCollectedJSContext::TraceBlackJS; a minor collection knows the ones in
+// the nursery by JS::Heap and does not look at the others.
+class MicroTaskQueue final : public std::queue<RefPtr<MicroTaskRunnable>>
+{
+public:
+  void Trace(JSTracer* aTracer)
+  {
+    for (RefPtr<MicroTaskRunnable>& runnable : c) {
+      if (runnable) {
+        runnable->Trace(aTracer);
+      }
+    }
+  }
+
+  // For the one of the suppressed: that of the checkpoint around this one.
+  MicroTaskQueue* mOuter = nullptr;
 };
 
 class CycleCollectedJSContext
@@ -482,8 +503,10 @@ private:
 
   uint32_t mMicroTaskLevel;
 
-  std::queue<RefPtr<MicroTaskRunnable>> mPendingMicroTaskRunnables;
-  std::queue<RefPtr<MicroTaskRunnable>> mDebuggerMicroTaskQueue;
+  MicroTaskQueue mPendingMicroTaskRunnables;
+  MicroTaskQueue mDebuggerMicroTaskQueue;
+  // What the checkpoints under way have put aside, that of the innermost first.
+  MicroTaskQueue* mSuppressedMicroTasks = nullptr;
 
   uint32_t mMicroTaskRecursionDepth;
 

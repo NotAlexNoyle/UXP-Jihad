@@ -473,6 +473,13 @@ CycleCollectedJSContext::~CycleCollectedJSContext()
 
   MOZ_ASSERT(mDebuggerMicroTaskQueue.empty());
   MOZ_ASSERT(mPendingMicroTaskRunnables.empty());
+  // What is left all the same holds JS things and must not outlive the context.
+  while (!mDebuggerMicroTaskQueue.empty()) {
+    mDebuggerMicroTaskQueue.pop();
+  }
+  while (!mPendingMicroTaskRunnables.empty()) {
+    mPendingMicroTaskRunnables.pop();
+  }
 
   mUncaughtRejections.reset();
   mConsumedRejections.reset();
@@ -790,6 +797,12 @@ CycleCollectedJSContext::TraceBlackJS(JSTracer* aTracer, void* aData)
 {
   CycleCollectedJSContext* self = static_cast<CycleCollectedJSContext*>(aData);
 
+  self->mPendingMicroTaskRunnables.Trace(aTracer);
+  self->mDebuggerMicroTaskQueue.Trace(aTracer);
+  for (MicroTaskQueue* queue = self->mSuppressedMicroTasks; queue; queue = queue->mOuter) {
+    queue->Trace(aTracer);
+  }
+
   self->TraceNativeBlackRoots(aTracer);
 }
 
@@ -925,30 +938,45 @@ CycleCollectedJSContext::LargeAllocationFailureCallback(void* aData)
   self->OnLargeAllocationFailure();
 }
 
-// A promise's job until it has run. It is rooted here and not in a
-// PromiseJobCallback: that one is cycle collected, for its life of a moment is
+// A promise's job until it has run, traced from the queue it waits in. It is no
+// callback of WebIDL's: that one is cycle collected, for its life of a moment is
 // put into the table of JS holders and taken out again, and is only let go by
-// the next deferred sweep, with all that the job keeps alive.
+// the next deferred sweep, with all that the job keeps alive. Nor is it a
+// persistent root: every minor collection goes through all of those.
 class PromiseJobRunnable final : public MicroTaskRunnable
 {
 public:
-  PromiseJobRunnable(JSContext* aCx, JS::HandleObject aJob,
-                     JS::HandleObject aAllocationSite,
-                     nsIGlobalObject* aIncumbentGlobal)
-    : mJob(aCx, aJob)
-    , mIncumbentGlobal(aIncumbentGlobal)
+  PromiseJobRunnable(JS::HandleObject aJob, JS::HandleObject aAllocationSite,
+                     JS::HandleObject aIncumbentGlobal)
+    : mJob(aJob)
+    , mAllocationSite(aAllocationSite)
+    , mIncumbentJSGlobal(aIncumbentGlobal)
+    , mIncumbentGlobal(aIncumbentGlobal ? xpc::NativeGlobal(aIncumbentGlobal) : nullptr)
   {
-    if (aAllocationSite) {
-      mAllocationSite.init(aCx, aAllocationSite);
+  }
+
+  virtual void Trace(JSTracer* aTracer) override
+  {
+    JS::TraceEdge(aTracer, &mJob, "PromiseJobRunnable.mJob");
+    if (mAllocationSite) {
+      JS::TraceEdge(aTracer, &mAllocationSite, "PromiseJobRunnable.mAllocationSite");
+    }
+    if (mIncumbentJSGlobal) {
+      JS::TraceEdge(aTracer, &mIncumbentJSGlobal, "PromiseJobRunnable.mIncumbentJSGlobal");
     }
   }
 
 protected:
   virtual void Run(AutoSlowOperation& aAso) override
   {
-    nsIGlobalObject* global = xpc::NativeGlobal(mJob);
+    // It is in no queue any more.
+    JS::RootingContext* rcx = CycleCollectedJSContext::Get()->RootingCx();
+    JS::Rooted<JSObject*> job(rcx, mJob);
+    JS::Rooted<JSObject*> site(rcx, mAllocationSite);
+    JS::Rooted<JSObject*> incumbentJSGlobal(rcx, mIncumbentJSGlobal);
+    nsIGlobalObject* global = xpc::NativeGlobal(job);
     if (global && !global->IsDying()) {
-      Call();
+      Call(job, site);
       aAso.CheckForInterrupt();
     }
   }
@@ -979,12 +1007,12 @@ private:
 
   // As a callback with no arguments whose exceptions are reported, see
   // CallbackObject::CallSetup: the same refusals, the same settings.
-  void Call()
+  void Call(JS::HandleObject aJob, JS::HandleObject aSite)
   {
     AutoMicroTask microTask;
     bool isMainThread = NS_IsMainThread();
 
-    JSObject* realJob = js::UncheckedUnwrap(mJob);
+    JSObject* realJob = js::UncheckedUnwrap(aJob);
     nsIGlobalObject* globalObject;
     nsGlobalWindow* win = isMainThread ? xpc::WindowGlobalOrNull(realJob) : nullptr;
     if (win) {
@@ -1009,22 +1037,23 @@ private:
     }
 
     JSContext* cx = aes.cx();
-    JS::Rooted<JSObject*> site(cx, mAllocationSite.initialized() ? mAllocationSite.get() : nullptr);
     Maybe<JS::AutoSetAsyncStackForNewCalls> asyncStack;
-    if (site) {
-      asyncStack.emplace(cx, site, "promise callback");
+    if (aSite) {
+      asyncStack.emplace(cx, aSite, "promise callback");
     }
 
     // The job may be a wrapper: called in its own compartment, reported in
     // that of the entry.
-    JSAutoCompartment ac(cx, mJob);
-    JS::Rooted<JS::Value> job(cx, JS::ObjectValue(*mJob));
+    JSAutoCompartment ac(cx, aJob);
+    JS::Rooted<JS::Value> job(cx, JS::ObjectValue(*aJob));
     JS::Rooted<JS::Value> rval(cx);
     Unused << JS::Call(cx, JS::UndefinedHandleValue, job, JS::HandleValueArray::empty(), &rval);
   }
 
-  JS::PersistentRooted<JSObject*> mJob;
-  JS::PersistentRooted<JSObject*> mAllocationSite;
+  JS::Heap<JSObject*> mJob;
+  JS::Heap<JSObject*> mAllocationSite;
+  // The native one does not keep it, see CallbackObject.
+  JS::Heap<JSObject*> mIncumbentJSGlobal;
   nsCOMPtr<nsIGlobalObject> mIncumbentGlobal;
 };
 
@@ -1051,11 +1080,8 @@ CycleCollectedJSContext::EnqueuePromiseJobCallback(JSContext* aCx,
   MOZ_ASSERT(aCx == self->Context());
   MOZ_ASSERT(Get() == self);
 
-  nsIGlobalObject* global = nullptr;
-  if (aIncumbentGlobal) {
-    global = xpc::NativeGlobal(aIncumbentGlobal);
-  }
-  RefPtr<MicroTaskRunnable> runnable = new PromiseJobRunnable(aCx, aJob, aAllocationSite, global);
+  RefPtr<MicroTaskRunnable> runnable =
+    new PromiseJobRunnable(aJob, aAllocationSite, aIncumbentGlobal);
   self->DispatchToMicroTask(runnable.forget());
   return true;
 }
@@ -1892,7 +1918,10 @@ CycleCollectedJSContext::PerformMicroTaskCheckPoint()
   bool didProcess = false;
   AutoSlowOperation aso;
 
-  std::queue<RefPtr<MicroTaskRunnable>> suppressed;
+  MicroTaskQueue suppressed;
+  suppressed.mOuter = mSuppressedMicroTasks;
+  mozilla::AutoRestore<MicroTaskQueue*> restoreSuppressed(mSuppressedMicroTasks);
+  mSuppressedMicroTasks = &suppressed;
   for (;;) {
     RefPtr<MicroTaskRunnable> runnable;
     if (!mDebuggerMicroTaskQueue.empty()) {

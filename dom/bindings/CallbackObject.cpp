@@ -73,6 +73,8 @@ CallbackObject::HoldJSObjectsIfMoreThanOneOwner()
   }
 }
 
+// Jihad: PromiseJobRunnable::Call (xpcom/base/CycleCollectedJSContext.cpp) does
+// the same for a promise's job; what is refused here is to be refused there.
 CallbackObject::CallSetup::CallSetup(CallbackObject* aCallback,
                                      ErrorResult& aRv,
                                      const char* aExecutionReason,
