@@ -14650,10 +14650,16 @@ IonBuilder::jsop_setarg(uint32_t arg)
         return true;
     }
 
-    // :TODO: if hasArguments() is true, and the script has a JSOP_SETARG, then
-    // convert all arg accesses to go through the arguments object. (see Bug 957475)
-    if (info().hasArguments())
-	return abort("NYI: arguments & setarg.");
+    // An arguments object which does not alias the formals (strict code, or
+    // parameters with expressions) has its values since the function's start: the
+    // formal is set like any other variable. The arguments usage analysis stops
+    // here, for the object to be made: the baseline code writes a formal to the
+    // frame, where arguments read without an object would find the new value.
+    if (info().hasArguments() &&
+        (!info().needsArgsObj() || info().analysisMode() == Analysis_ArgumentsUsage))
+    {
+        return abort("NYI: arguments & setarg.");
+    }
 
     // Otherwise, if a magic arguments is in use, and it aliases formals, and there exist
     // arguments[...] GETELEM expressions in the script, then SetFrameArgument must be used.

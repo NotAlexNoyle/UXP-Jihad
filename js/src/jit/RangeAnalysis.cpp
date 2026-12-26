@@ -3247,7 +3247,10 @@ RangeAnalysis::removeUnnecessaryBitops()
         MDefinition* folded = ins->foldUnnecessaryBitop();
         if (folded != ins) {
             ins->replaceAllLiveUsesWith(folded);
-            ins->setRecoveredOnBailout();
+            // Not where it is the value of a formal which must be in its place
+            // for the arguments (see CompileInfo::isRecoverableOperand).
+            if (!ins->hasLiveDefUses())
+                ins->setRecoveredOnBailout();
         }
     }
 
