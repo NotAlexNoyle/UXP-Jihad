@@ -34,6 +34,20 @@ js::AtomStateEntry::asPtrUnbarriered() const
 
 namespace js {
 
+static const size_t PrivateNameMarkLength = 2 + 16;
+
+inline bool
+IsPrivateName(JSAtom* atom)
+{
+    return atom->isPrivateName();
+}
+
+inline bool
+IsPrivateName(jsid id)
+{
+    return JSID_IS_ATOM(id) && IsPrivateName(JSID_TO_ATOM(id));
+}
+
 inline jsid
 AtomToId(JSAtom* atom)
 {

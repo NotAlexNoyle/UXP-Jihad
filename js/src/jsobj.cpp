@@ -493,10 +493,14 @@ js::SetIntegrityLevel(JSContext* cx, HandleObject obj, IntegrityLevel level)
 
         for (Shape* shape : shapes) {
             Rooted<StackShape> child(cx, StackShape(shape));
-            child.setAttrs(child.attrs() | GetSealedOrFrozenAttributes(child.attrs(), level));
 
-            if (!JSID_IS_EMPTY(child.get().propid) && level == IntegrityLevel::Frozen)
-                MarkTypePropertyNonWritable(cx, nobj, child.get().propid);
+            // The private fields of a class stay as they are.
+            if (!IsPrivateName(child.get().propid)) {
+                child.setAttrs(child.attrs() | GetSealedOrFrozenAttributes(child.attrs(), level));
+
+                if (!JSID_IS_EMPTY(child.get().propid) && level == IntegrityLevel::Frozen)
+                    MarkTypePropertyNonWritable(cx, nobj, child.get().propid);
+            }
 
             last = cx->zone()->propertyTree.getChild(cx, last, child);
             if (!last)
@@ -2379,6 +2383,8 @@ js::GetPropertyPure(ExclusiveContext* cx, JSObject* obj, jsid id, Value* vp)
         return false;
 
     if (!prop) {
+        if (IsPrivateName(id))
+            return false;
         vp->setUndefined();
         return true;
     }

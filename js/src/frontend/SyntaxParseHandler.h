@@ -635,6 +635,14 @@ FOR_EACH_PARSENODE_SUBCLASS(DECLARE_AS)
         return node == NodePrivateName;
     }
 
+    bool isPrivateMember(Node node) {
+        MOZ_CRASH("the callers abort syntax parsing first");
+    }
+
+    NameNode* privateNameNode(NameNodeType node) {
+        return nullptr;
+    }
+
     bool isArgumentsAnyParentheses(Node node, ExclusiveContext* cx) {
         return node == NodeUnparenthesizedArgumentsName || node == NodeParenthesizedArgumentsName;
     }

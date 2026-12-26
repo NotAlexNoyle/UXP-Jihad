@@ -704,11 +704,72 @@ class UsedNameTracker
     uint32_t scopeCounter_;
 
   public:
+    // The private names (#x) of classes. A use can come before the declaration
+    // and can belong to a class further out, so the uses are kept until the
+    // class around them ends; those of functions which are only syntax parsed
+    // have no node, and are looked up again when the function is compiled.
+    struct PrivateUse
+    {
+        JSAtom* name;
+        NameNode* node;
+        uint32_t offset;
+    };
+
+    enum class PrivateKind : uint8_t { Getter, Setter, Other };
+
+    struct PrivateDeclaration
+    {
+        JSAtom* name;
+        JSAtom* unique;
+        PrivateKind kind;
+        bool isStatic;
+    };
+
+    struct PrivateClass
+    {
+        size_t firstUse;
+        size_t firstDeclaration;
+        PrivateClass* enclosing;
+    };
+
+    Vector<PrivateUse, 0> privateUses;
+    Vector<PrivateDeclaration, 0> privateDeclarations;
+
+    // The innermost class whose body is being parsed.
+    PrivateClass* privateClass;
+
+    // How many uses were seen, whatever became of them.
+    uint32_t privateUseCount;
+
+    // Whether what is parsed belongs to what a class extends. That is inside
+    // the class's scope, but does not see the class's private names.
+    bool inClassHeritage;
+
+  private:
+    // The scope around all that is parsed, for eval and for functions compiled
+    // later than the class around them.
+    Scope* const* enclosingScope_;
+
+  public:
     explicit UsedNameTracker(ExclusiveContext* cx)
       : map_(cx),
         scriptCounter_(0),
-        scopeCounter_(0)
+        scopeCounter_(0),
+        privateUses(cx),
+        privateDeclarations(cx),
+        privateClass(nullptr),
+        privateUseCount(0),
+        inClassHeritage(false),
+        enclosingScope_(nullptr)
     { }
+
+    void setEnclosingScope(HandleScope scope) {
+        enclosingScope_ = scope.address();
+    }
+
+    // The property key of the private name |name| in the classes around all
+    // that is parsed, or null.
+    JSAtom* lookupPrivateName(JSAtom* name) const;
 
     [[nodiscard]] bool init() {
         return map_.init();
@@ -747,12 +808,20 @@ class UsedNameTracker
         friend class UsedNameTracker;
         uint32_t scriptId;
         uint32_t scopeId;
+        size_t privateUses;
+        size_t privateDeclarations;
+        PrivateClass* privateClass;
+        bool inClassHeritage;
     };
 
     RewindToken getRewindToken() const {
         RewindToken token;
         token.scriptId = scriptCounter_;
         token.scopeId = scopeCounter_;
+        token.privateUses = privateUses.length();
+        token.privateDeclarations = privateDeclarations.length();
+        token.privateClass = privateClass;
+        token.inClassHeritage = inClassHeritage;
         return token;
     }
 
@@ -766,6 +835,10 @@ class UsedNameTracker
         RewindToken token;
         token.scriptId = 0;
         token.scopeId = 0;
+        token.privateUses = 0;
+        token.privateDeclarations = 0;
+        token.privateClass = nullptr;
+        token.inClassHeritage = false;
         rewind(token);
     }
 };
@@ -1224,6 +1297,12 @@ FOR_EACH_PARSENODE_SUBCLASS(DECLARE_TYPE)
 
     inline bool abortIfSyntaxParser();
 
+    // Fold the constants of a part of a tree while the rest is being parsed,
+    // for the sake of memory. The nodes this drops are used again, so nothing
+    // is folded if the part has uses of private names (|privateUses| is how
+    // many were seen before it): their nodes are kept until the class ends.
+    [[nodiscard]] inline bool foldEarly(Node* node, uint32_t privateUses);
+
   public:
     /* Public entry points for parsing. */
     Node statement(YieldHandling yieldHandling);
@@ -1666,10 +1745,15 @@ FOR_EACH_PARSENODE_SUBCLASS(DECLARE_TYPE)
                       PropertyNameContext propertyNameContext,
                       const mozilla::Maybe<DeclarationKind>& maybeDecl, ListNodeType propList,
                       MutableHandleAtom propAtom);
+    bool notePrivateUse(HandlePropertyName name, NameNodeType node);
+    bool declarePrivateName(HandleAtom name, UsedNameTracker::PrivateKind kind, bool isStatic,
+                            uint32_t offset, NameNodeType node, MutableHandleAtom unique);
+    bool finishPrivateNames(UsedNameTracker::PrivateClass& names, TokenPos classPos);
     Node propertyOrMethodName(YieldHandling yieldHandling,
                               PropertyNameContext propertyNameContext,
                               const mozilla::Maybe<DeclarationKind>& maybeDecl, ListNodeType propList,
-                              PropertyType* propType, MutableHandleAtom propAtom);
+                              PropertyType* propType, MutableHandleAtom propAtom,
+                              bool* isPrivate = nullptr);
     UnaryNodeType computedPropertyName(YieldHandling yieldHandling,
                                        const mozilla::Maybe<DeclarationKind>& maybeDecl, ListNodeType literal);
     ListNodeType arrayInitializer(YieldHandling yieldHandling, PossibleError* possibleError);

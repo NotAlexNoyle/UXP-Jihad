@@ -36,7 +36,9 @@ js::AutoEnterPolicy::reportErrorIfExceptionIsNotPending(JSContext* cx, jsid id)
         JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, JSMSG_OBJECT_ACCESS_DENIED);
     } else {
         RootedValue idVal(cx, IdToValue(id));
-        JSString* str = ValueToSource(cx, idVal);
+        JSString* str = IsPrivateName(id)
+                        ? PrivateNameInSource(cx, JSID_TO_ATOM(id))
+                        : ValueToSource(cx, idVal);
         if (!str) {
             return;
         }
@@ -103,6 +105,16 @@ Proxy::getPropertyDescriptor(JSContext* cx, HandleObject proxy, HandleId id,
     return handler->getPropertyDescriptor(cx, proxy, id, desc);
 }
 
+// A DOM object with a handler of its own, e.g. localStorage, takes any string
+// for the name of an entry, so the private names of classes are kept from it:
+// it has none, and cannot be given one.
+static inline bool
+KeepsPrivateNameFrom(const BaseProxyHandler* handler, jsid id)
+{
+    return MOZ_UNLIKELY(IsPrivateName(id)) && handler->family() &&
+           handler->family() == GetDOMProxyHandlerFamily();
+}
+
 bool
 Proxy::getOwnPropertyDescriptor(JSContext* cx, HandleObject proxy, HandleId id,
                                 MutableHandle<PropertyDescriptor> desc)
@@ -111,6 +123,8 @@ Proxy::getOwnPropertyDescriptor(JSContext* cx, HandleObject proxy, HandleId id,
 
     const BaseProxyHandler* handler = proxy->as<ProxyObject>().handler();
     desc.object().set(nullptr); // default result if we refuse to perform this action
+    if (KeepsPrivateNameFrom(handler, id))
+        return true;
     AutoEnterPolicy policy(cx, handler, proxy, id, BaseProxyHandler::GET_PROPERTY_DESCRIPTOR, true);
     if (!policy.allowed())
         return policy.returnValue();
@@ -123,6 +137,10 @@ Proxy::defineProperty(JSContext* cx, HandleObject proxy, HandleId id,
 {
     JS_CHECK_RECURSION(cx, return false);
     const BaseProxyHandler* handler = proxy->as<ProxyObject>().handler();
+    if (KeepsPrivateNameFrom(handler, id)) {
+        ReportPrivateNameError(cx, id, JSMSG_PRIVATE_SET_MISSING);
+        return false;
+    }
     AutoEnterPolicy policy(cx, handler, proxy, id, BaseProxyHandler::SET, true);
     if (!policy.allowed()) {
         if (!policy.returnValue())
@@ -234,6 +252,8 @@ Proxy::has(JSContext* cx, HandleObject proxy, HandleId id, bool* bp)
     JS_CHECK_RECURSION(cx, return false);
     const BaseProxyHandler* handler = proxy->as<ProxyObject>().handler();
     *bp = false; // default result if we refuse to perform this action
+    if (KeepsPrivateNameFrom(handler, id))
+        return true;
     AutoEnterPolicy policy(cx, handler, proxy, id, BaseProxyHandler::GET, true);
     if (!policy.allowed())
         return policy.returnValue();
@@ -262,6 +282,8 @@ Proxy::hasOwn(JSContext* cx, HandleObject proxy, HandleId id, bool* bp)
     JS_CHECK_RECURSION(cx, return false);
     const BaseProxyHandler* handler = proxy->as<ProxyObject>().handler();
     *bp = false; // default result if we refuse to perform this action
+    if (KeepsPrivateNameFrom(handler, id))
+        return true;
     AutoEnterPolicy policy(cx, handler, proxy, id, BaseProxyHandler::GET, true);
     if (!policy.allowed())
         return policy.returnValue();
@@ -283,6 +305,10 @@ Proxy::get(JSContext* cx, HandleObject proxy, HandleValue receiver_, HandleId id
     JS_CHECK_RECURSION(cx, return false);
     const BaseProxyHandler* handler = proxy->as<ProxyObject>().handler();
     vp.setUndefined(); // default result if we refuse to perform this action
+    if (KeepsPrivateNameFrom(handler, id)) {
+        ReportPrivateNameError(cx, id, JSMSG_PRIVATE_GET_MISSING);
+        return false;
+    }
     AutoEnterPolicy policy(cx, handler, proxy, id, BaseProxyHandler::GET, true);
     if (!policy.allowed())
         return policy.returnValue();
@@ -314,6 +340,10 @@ Proxy::set(JSContext* cx, HandleObject proxy, HandleId id, HandleValue v, Handle
 {
     JS_CHECK_RECURSION(cx, return false);
     const BaseProxyHandler* handler = proxy->as<ProxyObject>().handler();
+    if (KeepsPrivateNameFrom(handler, id)) {
+        ReportPrivateNameError(cx, id, JSMSG_PRIVATE_SET_MISSING);
+        return false;
+    }
     AutoEnterPolicy policy(cx, handler, proxy, id, BaseProxyHandler::SET, true);
     if (!policy.allowed()) {
         if (!policy.returnValue())

@@ -35,6 +35,7 @@
 #include "vm/StopIterationObject.h"
 #include "vm/TypedArrayCommon.h"
 
+#include "jsatominlines.h"
 #include "jsscriptinlines.h"
 
 #include "vm/NativeObject-inl.h"
@@ -83,6 +84,10 @@ static inline bool
 Enumerate(JSContext* cx, HandleObject pobj, jsid id,
           bool enumerable, unsigned flags, Maybe<IdSet>& ht, AutoIdVector* props)
 {
+    // The private names of classes are in no list.
+    if (MOZ_UNLIKELY(IsPrivateName(id)))
+        return true;
+
     // Allow duplicate properties from Proxy's [[OwnPropertyKeys]].
     bool proxyOwnProperty = pobj->is<ProxyObject>() && (flags & JSITER_OWNONLY);
 

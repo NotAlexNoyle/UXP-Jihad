@@ -20,6 +20,7 @@
 
 #include "mozilla/ArrayUtils.h"  // mozilla::ArrayLength
 #include "mozilla/Sprintf.h"
+#include "mozilla/TypeTraits.h"
 
 #include <new>
 
@@ -437,6 +438,146 @@ UsedNameTracker::rewind(RewindToken token)
 
     for (UsedNameMap::Range r = map_.all(); !r.empty(); r.popFront())
         r.front().value().resetToScope(token.scriptId, token.scopeId);
+
+    privateUses.shrinkTo(token.privateUses);
+    privateDeclarations.shrinkTo(token.privateDeclarations);
+    privateClass = token.privateClass;
+    inClassHeritage = token.inClassHeritage;
+}
+
+JSAtom*
+UsedNameTracker::lookupPrivateName(JSAtom* name) const
+{
+    if (!enclosingScope_)
+        return nullptr;
+
+    for (ScopeIter si(*enclosingScope_); si; si++) {
+        if (si.kind() != ScopeKind::Lexical)
+            continue;
+        for (js::BindingIter bi(si.scope()); bi; bi++) {
+            if (bi.name() && IsPrivateNameFor(bi.name(), name))
+                return bi.name();
+        }
+    }
+    return nullptr;
+}
+
+template <typename ParseHandler>
+bool
+Parser<ParseHandler>::notePrivateUse(HandlePropertyName name, NameNodeType node)
+{
+    usedNames.privateUseCount++;
+
+    // A function compiled later looks the name up in the scopes around it, and
+    // the one of the class it is the heritage of would be the first.
+    if (usedNames.inClassHeritage && mozilla::IsSame<ParseHandler, SyntaxParseHandler>::value) {
+        abortedSyntaxParse = true;
+        return false;
+    }
+
+    NameNode* nameNode = handler.privateNameNode(node);
+    if (usedNames.privateClass)
+        return usedNames.privateUses.append(UsedNameTracker::PrivateUse { name, nameNode, pos().begin });
+
+    JSAtom* unique = usedNames.lookupPrivateName(name);
+    if (!unique) {
+        JSAutoByteString bytes;
+        if (AtomToPrintableString(context, name, &bytes))
+            error(JSMSG_PRIVATE_UNDECLARED, bytes.ptr());
+        return false;
+    }
+    if (nameNode)
+        nameNode->setAtom(unique);
+    return true;
+}
+
+template <typename ParseHandler>
+bool
+Parser<ParseHandler>::declarePrivateName(HandleAtom name, UsedNameTracker::PrivateKind kind,
+                                         bool isStatic, uint32_t offset, NameNodeType node,
+                                         MutableHandleAtom unique)
+{
+    typedef UsedNameTracker::PrivateKind Kind;
+
+    unique.set(nullptr);
+    NameNode* nameNode = handler.privateNameNode(node);
+    auto& declarations = usedNames.privateDeclarations;
+    for (size_t i = usedNames.privateClass->firstDeclaration; i < declarations.length(); i++) {
+        if (declarations[i].name != name)
+            continue;
+
+        // Only a getter and a setter can have the same name, once each.
+        if (unique || kind == Kind::Other || declarations[i].kind == Kind::Other ||
+            kind == declarations[i].kind || isStatic != declarations[i].isStatic)
+        {
+            JSAutoByteString bytes;
+            if (AtomToPrintableString(context, name, &bytes))
+                errorAt(offset, JSMSG_PRIVATE_REDECLARED, bytes.ptr());
+            return false;
+        }
+        unique.set(declarations[i].unique);
+    }
+
+    if (!unique) {
+        unique.set(nameNode ? NewPrivateName(context, name) : name.get());
+        if (!unique)
+            return false;
+    }
+    if (nameNode)
+        nameNode->setAtom(unique);
+    return declarations.append(UsedNameTracker::PrivateDeclaration { name, unique, kind, isStatic });
+}
+
+// The body of a class ends: give the uses of its private names their property
+// keys, and leave the others to the class around it.
+template <typename ParseHandler>
+bool
+Parser<ParseHandler>::finishPrivateNames(UsedNameTracker::PrivateClass& names, TokenPos classPos)
+{
+    MOZ_ASSERT(usedNames.privateClass == &names);
+    usedNames.privateClass = names.enclosing;
+
+    auto& uses = usedNames.privateUses;
+    auto& declarations = usedNames.privateDeclarations;
+
+    size_t left = names.firstUse;
+    for (size_t i = names.firstUse; i < uses.length(); i++) {
+        JSAtom* unique = nullptr;
+        for (size_t j = names.firstDeclaration; j < declarations.length() && !unique; j++) {
+            if (declarations[j].name == uses[i].name)
+                unique = declarations[j].unique;
+        }
+        if (!unique && !names.enclosing) {
+            unique = usedNames.lookupPrivateName(uses[i].name);
+            if (!unique) {
+                JSAutoByteString bytes;
+                if (AtomToPrintableString(context, uses[i].name, &bytes))
+                    errorAt(uses[i].offset, JSMSG_PRIVATE_UNDECLARED, bytes.ptr());
+                return false;
+            }
+        }
+        if (!unique)
+            uses[left++] = uses[i];
+        else if (uses[i].node)
+            uses[i].node->setAtom(unique);
+    }
+    uses.shrinkTo(left);
+
+    // The keys are bindings of the class's scope too, where functions which are
+    // compiled later, and eval, find them. Nothing else can name them.
+    RootedPropertyName unique(context);
+    for (size_t j = names.firstDeclaration; j < declarations.length(); j++) {
+        if (!IsPrivateName(declarations[j].unique))
+            break;
+        unique = declarations[j].unique->asPropertyName();
+        bool again = false;
+        for (size_t k = names.firstDeclaration; k < j; k++)
+            again |= declarations[k].unique == unique;
+        if (!again && !noteDeclaredName(unique, DeclarationKind::Const, classPos))
+            return false;
+    }
+    declarations.shrinkTo(names.firstDeclaration);
+    return true;
 }
 
 FunctionBox::FunctionBox(ExclusiveContext* cx, LifoAlloc& alloc, TraceListNode* traceListHead,
@@ -786,6 +927,15 @@ Parser<SyntaxParseHandler>::abortIfSyntaxParser()
 {
     abortedSyntaxParse = true;
     return false;
+}
+
+template <typename ParseHandler>
+inline bool
+Parser<ParseHandler>::foldEarly(Node* node, uint32_t privateUses)
+{
+    if (!foldConstants || usedNames.privateUseCount != privateUses)
+        return true;
+    return FoldConstants(context, node, this);
 }
 
 ParserBase::ParserBase(ExclusiveContext* cx, LifoAlloc& alloc,
@@ -4415,11 +4565,11 @@ Parser<ParseHandler>::bindingInitializer(Node lhs, DeclarationKind kind,
     if (!assign)
         return null();
 
-    if (foldConstants) {
+    // (As in foldEarly, but |lhs| may be a pattern with uses of its own.)
+    if (foldConstants && !usedNames.privateClass) {
         Node node = assign;
-        if (!FoldConstants(context, &node, this)) {
+        if (!FoldConstants(context, &node, this))
             return null();
-        }
         assign = handler.asBinary(node);
     }
 
@@ -7517,11 +7667,17 @@ Parser<ParseHandler>::classMember(YieldHandling yieldHandling,
         
     RootedAtom propAtom(context);
     PropertyType propType;
+    bool isPrivate = false;
     Node propName = propertyOrMethodName(yieldHandling, PropertyNameInClass,
                                          /* maybeDecl = */ Nothing(),
-                                         classMembers, &propType, &propAtom);
+                                         classMembers, &propType, &propAtom, &isPrivate);
     if (!propName)
         return false;
+
+    if (isPrivate && StringEqualsAscii(propAtom, "#constructor")) {
+        errorAt(propNameOffset, JSMSG_BAD_METHOD_DEF);
+        return false;
+    }
 
     if (propType == PropertyType::Field) {
         if (isStatic) {
@@ -7538,6 +7694,15 @@ Parser<ParseHandler>::classMember(YieldHandling yieldHandling,
 
         if (!abortIfSyntaxParser())
             return false;
+
+        if (isPrivate) {
+            RootedAtom name(context, propAtom);
+            if (!declarePrivateName(name, UsedNameTracker::PrivateKind::Other, isStatic,
+                                    propNameOffset, handler.asName(propName), &propAtom))
+            {
+                return false;
+            }
+        }
 
         if (isStatic) {
             classFields.staticFields++;
@@ -7567,6 +7732,19 @@ Parser<ParseHandler>::classMember(YieldHandling yieldHandling,
     {
         errorAt(propNameOffset, JSMSG_BAD_METHOD_DEF);
         return false;
+    }
+
+    if (isPrivate) {
+        RootedAtom unique(context);
+        UsedNameTracker::PrivateKind kind =
+            propType == PropertyType::Getter ? UsedNameTracker::PrivateKind::Getter :
+            propType == PropertyType::Setter ? UsedNameTracker::PrivateKind::Setter :
+                                               UsedNameTracker::PrivateKind::Other;
+        if (!declarePrivateName(propAtom, kind, isStatic, propNameOffset,
+                                handler.asName(propName), &unique))
+        {
+            return false;
+        }
     }
 
     if (propType == PropertyType::Getter)
@@ -7793,16 +7971,19 @@ Parser<ParseHandler>::classDefinition(YieldHandling yieldHandling,
         if (!innerScope.init(pc))
             return null();
 
+        bool inClassHeritage = usedNames.inClassHeritage;
         bool hasHeritage;
         if (!tokenStream.matchToken(&hasHeritage, TOK_EXTENDS))
             return null();
         if (hasHeritage) {
             if (!tokenStream.getToken(&tt))
                 return null();
+            usedNames.inClassHeritage = true;
             classHeritage = optionalExpr(yieldHandling, TripledotProhibited, tt);
             if (!classHeritage)
                 return null();
         }
+        usedNames.inClassHeritage = false;
 
         if (!mustMatchToken(TOK_LC, JSMSG_CURLY_BEFORE_CLASS)) {
             return null();
@@ -7811,6 +7992,12 @@ Parser<ParseHandler>::classDefinition(YieldHandling yieldHandling,
         ListNodeType classMembers = handler.newClassMemberList(pos().begin);
         if (!classMembers)
             return null();
+
+        UsedNameTracker::PrivateClass privateNames;
+        privateNames.firstUse = usedNames.privateUses.length();
+        privateNames.firstDeclaration = usedNames.privateDeclarations.length();
+        privateNames.enclosing = usedNames.privateClass;
+        usedNames.privateClass = &privateNames;
 
         ClassFields classFields{};
         for (;;) {
@@ -7821,6 +8008,10 @@ Parser<ParseHandler>::classDefinition(YieldHandling yieldHandling,
             if (done)
                 break;
         }
+
+        if (!finishPrivateNames(privateNames, namePos))
+            return null();
+        usedNames.inClassHeritage = inClassHeritage;
 
         if (classFields.instanceFieldKeys > 0) {
             if (!noteDeclaredName(context->names().dotFieldKeys, DeclarationKind::Let, namePos))
@@ -8950,9 +9141,22 @@ Parser<ParseHandler>::orExpr1(InHandling inHandling, YieldHandling yieldHandling
     Node pn;
     EnforcedParentheses unparenthesizedExpression = EnforcedParentheses::None;
     for (;;) {
-        pn = unaryExpr(yieldHandling, tripledotHandling, possibleError, invoked);
-        if (!pn)
-            return pn;
+        TokenKind first;
+        if (!tokenStream.peekToken(&first, TokenStream::Operand))
+            return null();
+        if (MOZ_UNLIKELY(first == TOK_PRIVATE_NAME)) {
+            // |#x in obj|; what must follow is checked below.
+            tokenStream.consumeKnownToken(first, TokenStream::Operand);
+            RootedPropertyName privateName(context, tokenStream.currentName());
+            NameNodeType nameNode = newName(privateName);
+            if (!nameNode || !notePrivateUse(privateName, nameNode))
+                return null();
+            pn = nameNode;
+        } else {
+            pn = unaryExpr(yieldHandling, tripledotHandling, possibleError, invoked);
+            if (!pn)
+                return pn;
+        }
 
         // If a binary operator follows, consume it and compute the
         // corresponding operator.
@@ -8963,7 +9167,7 @@ Parser<ParseHandler>::orExpr1(InHandling inHandling, YieldHandling yieldHandling
         // Ensure that if we have a private name lhs we are legally constructing a
         // `#x in obj` expression:
         if (handler.isPrivateName(pn)) {
-            if (tok != TOK_IN) {
+            if (tok != TOK_IN || inHandling != InAllowed) {
                 error(JSMSG_ILLEGAL_PRIVATE_NAME);
                 return null();
             }
@@ -9480,7 +9684,7 @@ Parser<ParseHandler>::optionalExpr(
             if (!tokenStream.getToken(&tt)) {
                 return null();
             }
-            if (TokenKindIsPossibleIdentifierName(tt)) {
+            if (TokenKindIsPossibleMemberName(tt)) {
                 nextMember = memberPropertyAccess(lhs, OptionalKind::Optional);
                 if (!nextMember) {
                     return null();
@@ -9505,7 +9709,7 @@ Parser<ParseHandler>::optionalExpr(
             if (!tokenStream.getToken(&tt)) {
                 return null();
             }
-            if (TokenKindIsPossibleIdentifierName(tt)) {
+            if (TokenKindIsPossibleMemberName(tt)) {
                 nextMember = memberPropertyAccess(lhs);
                 if (!nextMember) {
                     return null();
@@ -9603,9 +9807,22 @@ Parser<ParseHandler>::unaryExpr(YieldHandling yieldHandling, TripledotHandling t
         if (!tokenStream.peekOffset(&exprOffset, TokenStream::Operand))
             return null();
 
+        uint32_t privateUses = usedNames.privateUseCount;
         Node expr = unaryExpr(yieldHandling, TripledotProhibited);
         if (!expr)
             return null();
+
+        if (usedNames.privateUseCount != privateUses) {
+            // (The syntax parser does not know what |expr| is.)
+            if (mozilla::IsSame<ParseHandler, SyntaxParseHandler>::value) {
+                abortedSyntaxParse = true;
+                return null();
+            }
+            if (handler.isPrivateMember(expr)) {
+                errorAt(exprOffset, JSMSG_PRIVATE_DELETE);
+                return null();
+            }
+        }
 
         // Per spec, deleting any unary expression is valid -- it simply
         // returns true -- except for one case that is illegal in strict mode.
@@ -10169,7 +10386,7 @@ Parser<ParseHandler>::memberExpr(YieldHandling yieldHandling, TripledotHandling 
         if (tt == TOK_DOT) {
             if (!tokenStream.getToken(&tt))
                 return null();
-            if (TokenKindIsPossibleIdentifierName(tt)) {
+            if (TokenKindIsPossibleMemberName(tt)) {
                 nextMember = memberPropertyAccess(lhs);
                 if (!nextMember)
                     return null();
@@ -10264,15 +10481,22 @@ typename ParseHandler::Node
 Parser<ParseHandler>::memberPropertyAccess(
     Node lhs, OptionalKind optionalKind /* = OptionalKind::NonOptional */)
 {
-    MOZ_ASSERT(TokenKindIsPossibleIdentifierName(tokenStream.currentToken().type));
-    PropertyName* field = tokenStream.currentName();
+    MOZ_ASSERT(TokenKindIsPossibleMemberName(tokenStream.currentToken().type));
+    RootedPropertyName field(context, tokenStream.currentName());
+    bool isPrivate = tokenStream.isCurrentTokenType(TOK_PRIVATE_NAME);
+    if (handler.isSuperBase(lhs) && isPrivate) {
+        error(JSMSG_ILLEGAL_PRIVATE_NAME);
+        return null();
+    }
     if (handler.isSuperBase(lhs) && !checkAndMarkSuperScope()) {
         error(JSMSG_BAD_SUPERPROP, "property");
         return null();
     }
     NameNodeType name = handler.newPropertyName(field, pos());
     if (!name)
-        return null();    
+        return null();
+    if (isPrivate && !notePrivateUse(field, name))
+        return null();
     if (optionalKind == OptionalKind::Optional) {
         return handler.newOptionalPropertyAccess(lhs, name);
     }
@@ -10795,13 +11019,14 @@ Parser<ParseHandler>::arrayInitializer(YieldHandling yieldHandling, PossibleErro
                 TokenPos elementPos;
                 if (!tokenStream.peekTokenPos(&elementPos, TokenStream::Operand))
                     return null();
+                uint32_t privateUses = usedNames.privateUseCount;
                 Node element = assignExpr(InAllowed, yieldHandling, TripledotProhibited,
                                           possibleError);
                 if (!element)
                     return null();
                 if (possibleError)
                     checkDestructuringAssignmentElement(element, elementPos, possibleError);
-                if (foldConstants && !FoldConstants(context, &element, this))
+                if (!foldEarly(&element, privateUses))
                     return null();
                 handler.addArrayElement(literal, element);
             }
@@ -10879,7 +11104,9 @@ Parser<ParseHandler>::propertyName(YieldHandling yieldHandling,
         return computedPropertyName(yieldHandling, maybeDecl, propList);
 
       default: {
-        if (!TokenKindIsPossibleIdentifierName(ltok)) {
+        if (!TokenKindIsPossibleIdentifierName(ltok) &&
+            !(ltok == TOK_PRIVATE_NAME && propertyNameContext == PropertyNameInClass))
+        {
             error(JSMSG_UNEXPECTED_TOKEN, "property name", TokenKindToDesc(ltok));
             return null();
         }
@@ -10894,7 +11121,7 @@ Parser<ParseHandler>::propertyName(YieldHandling yieldHandling,
 static bool
 TokenKindCanStartPropertyName(TokenKind tt)
 {
-  return TokenKindIsPossibleIdentifierName(tt) || tt == TOK_STRING ||
+  return TokenKindIsPossibleMemberName(tt) || tt == TOK_STRING ||
          tt == TOK_NUMBER || tt == TOK_LB ||
          tt == TOK_MUL;
 }
@@ -10904,7 +11131,8 @@ typename ParseHandler::Node
 Parser<ParseHandler>::propertyOrMethodName(YieldHandling yieldHandling,
                                    PropertyNameContext propertyNameContext,
                                    const Maybe<DeclarationKind>& maybeDecl, ListNodeType propList,
-                                   PropertyType* propType, MutableHandleAtom propAtom)
+                                   PropertyType* propType, MutableHandleAtom propAtom,
+                                   bool* isPrivate /* = nullptr */)
 {
     // We're parsing an object literal, class, or destructuring pattern;
     // propertyNameContext tells which one. This method parses any of the
@@ -10988,6 +11216,8 @@ Parser<ParseHandler>::propertyOrMethodName(YieldHandling yieldHandling,
                                  propList, propAtom);
     if (!propName)
         return null();
+    if (isPrivate)
+        *isPrivate = !!propAtom && tokenStream.isCurrentTokenType(TOK_PRIVATE_NAME);
 
     // Grab the next token following the property/method name.
     // (If this isn't a colon, we're going to either put it back or throw.)
@@ -11130,6 +11360,7 @@ Parser<ParseHandler>::objectLiteral(YieldHandling yieldHandling, PossibleError* 
                 if (!tokenStream.peekTokenPos(&exprPos, TokenStream::Operand))
                     return null();
 
+                uint32_t privateUses = usedNames.privateUseCount;
                 Node propExpr = assignExpr(InAllowed, yieldHandling, TripledotProhibited,
                                            possibleError);
                 if (!propExpr)
@@ -11140,7 +11371,7 @@ Parser<ParseHandler>::objectLiteral(YieldHandling yieldHandling, PossibleError* 
                 if (possibleError)
                     checkDestructuringAssignmentElement(propExpr, exprPos, possibleError);
 
-                if (foldConstants && !FoldConstants(context, &propExpr, this))
+                if (!foldEarly(&propExpr, privateUses))
                     return null();
 
                 if (propAtom == context->names().proto) {

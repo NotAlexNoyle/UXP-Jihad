@@ -728,7 +728,7 @@ TryCopyAllProperties(JSContext* cx, HandlePlainObject target, HandleNativeObject
         for (Shape* shape = fromShape; !shape->isEmptyShape(); shape = shape->previous()) {
             if (!shape->hasSlot() || shape->attributes() != JSPROP_ENUMERATE ||
                 !shape->hasDefaultGetter() || !shape->hasDefaultSetter() ||
-                count == 0 || shape->slot() != --count)
+                IsPrivateName(shape->propid()) || count == 0 || shape->slot() != --count)
             {
                 return true;
             }
@@ -823,8 +823,11 @@ intrinsic_CopyOwnProperties(JSContext* cx, unsigned argc, Value* vp)
         for (Shape::Range<NoGC> range(fromShape); !range.empty(); range.popFront()) {
             Shape& shape = range.front();
             // (Setting may run code, which can change what is enumerable.)
-            if (JSID_IS_SYMBOL(shape.propid()) != symbols || (!shape.enumerable() && !isSet))
+            if (JSID_IS_SYMBOL(shape.propid()) != symbols || (!shape.enumerable() && !isSet) ||
+                IsPrivateName(shape.propid()))
+            {
                 continue;
+            }
             if (!shape.hasSlot() || !shape.hasDefaultGetter())
                 return true;
             if (excluded && excluded->lookupPure(shape.propid()))

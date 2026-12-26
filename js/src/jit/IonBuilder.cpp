@@ -25,6 +25,7 @@
 #include "vm/RegExpStatics.h"
 #include "vm/TraceLogging.h"
 
+#include "jsatominlines.h"
 #include "jsopcodeinlines.h"
 #include "jsscriptinlines.h"
 
@@ -6815,6 +6816,14 @@ IonBuilder::createThisScripted(MDefinition* callee, MDefinition* newTarget)
     }
     current->add(getProto);
 
+    // A super() whose new.target has no object there is left to Baseline, once
+    // met: it would leave the code every time.
+    if (JSOp(*pc) == JSOP_SUPERCALL) {
+        getProto = MUnbox::New(alloc(), getProto, MIRType::Object, MUnbox::Fallible,
+                               Bailout_SpreadCall);
+        current->add(getProto);
+    }
+
     // Create this from prototype
     MCreateThisWithProto* createThis = MCreateThisWithProto::New(alloc(), callee, newTarget, getProto);
     current->add(createThis);
@@ -12544,6 +12553,10 @@ IonBuilder::getPropTryNotDefined(bool* emitted, MDefinition* obj, jsid id, Tempo
         trackOptimizationOutcome(TrackedOutcome::NotUndefined);
         return true;
     }
+
+    // A missing private name of a class is a TypeError.
+    if (IsPrivateName(id))
+        return true;
 
     ResultWithOOM<bool> res = testNotDefinedProperty(obj, id);
     if (res.oom)

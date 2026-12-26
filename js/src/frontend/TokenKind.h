@@ -327,7 +327,6 @@ TokenKindIsReservedWord(TokenKind tt)
 TokenKindIsPossibleIdentifier(TokenKind tt)
 {
     return tt == TOK_NAME ||
-           tt == TOK_PRIVATE_NAME ||
            TokenKindIsContextualKeyword(tt) ||
            TokenKindIsStrictReservedWord(tt);
 }
@@ -337,6 +336,13 @@ TokenKindIsPossibleIdentifierName(TokenKind tt)
 {
     return TokenKindIsPossibleIdentifier(tt) ||
            TokenKindIsReservedWord(tt);
+}
+
+// What can follow a dot, or name a member of a class.
+[[nodiscard]] inline bool
+TokenKindIsPossibleMemberName(TokenKind tt)
+{
+    return TokenKindIsPossibleIdentifierName(tt) || tt == TOK_PRIVATE_NAME;
 }
 
 } // namespace frontend

@@ -10,17 +10,21 @@
 #include "jsatominlines.h"
 
 #include "mozilla/ArrayUtils.h"
+#include "mozilla/Atomics.h"
 #include "mozilla/Maybe.h"
 #include "mozilla/RangedPtr.h"
+#include "mozilla/Sprintf.h"
 #include "mozilla/Unused.h"
 
 #include <string.h>
 
 #include "jscntxt.h"
+#include "jsmath.h"
 #include "jsstr.h"
 #include "jstypes.h"
 
 #include "gc/Marking.h"
+#include "vm/StringBuffer.h"
 #include "vm/Symbol.h"
 #include "vm/Xdr.h"
 
@@ -46,6 +50,73 @@ js::AtomToPrintableString(ExclusiveContext* cx, JSAtom* atom, JSAutoByteString* 
     if (!str)
         return nullptr;
     return bytes->encodeLatin1(cx, str);
+}
+
+JSAtom*
+js::NewPrivateName(ExclusiveContext* cx, HandleAtom name)
+{
+    // Classes read back from a cache keep the digits another process gave them,
+    // so the first half is this process's and the second counts.
+    static mozilla::Atomic<uint32_t> process;
+    static mozilla::Atomic<uint32_t> counter;
+    if (!process) {
+        uint32_t random = uint32_t(GenerateRandomSeed());
+        process.compareExchange(0, random ? random : 1);
+    }
+
+    char digits[16 + 1];
+    SprintfLiteral(digits, "%08x%08x", uint32_t(process), uint32_t(++counter));
+
+    StringBuffer sb(cx);
+    if (!sb.append(name) || !sb.append('\0') || !sb.append('\1') || !sb.append(digits, 16))
+        return nullptr;
+    JSAtom* atom = sb.finishAtom();
+    if (atom)
+        atom->setIsPrivateName();
+    return atom;
+}
+
+// Whether an atom read back from a cache was a private name when it was stored.
+static bool
+ReadsAsPrivateName(JSAtom* atom)
+{
+    size_t length = atom->length();
+    return length > PrivateNameMarkLength && atom->latin1OrTwoByteChar(0) == '#' &&
+           atom->latin1OrTwoByteChar(length - PrivateNameMarkLength) == 0 &&
+           atom->latin1OrTwoByteChar(length - PrivateNameMarkLength + 1) == 1;
+}
+
+JSAtom*
+js::PrivateNameInSource(ExclusiveContext* cx, JSAtom* privateName)
+{
+    MOZ_ASSERT(IsPrivateName(privateName));
+    RootedAtom name(cx, privateName);
+    StringBuffer sb(cx);
+    if (!sb.appendSubstring(name, 0, name->length() - PrivateNameMarkLength))
+        return nullptr;
+    return sb.finishAtom();
+}
+
+bool
+js::IsPrivateNameFor(JSAtom* atom, JSAtom* name)
+{
+    if (!IsPrivateName(atom) || atom->length() != name->length() + PrivateNameMarkLength)
+        return false;
+    for (size_t i = 0; i < name->length(); i++) {
+        if (atom->latin1OrTwoByteChar(i) != name->latin1OrTwoByteChar(i))
+            return false;
+    }
+    return true;
+}
+
+void
+js::ReportPrivateNameError(JSContext* cx, HandleId id, unsigned errorNumber)
+{
+    RootedString name(cx, PrivateNameInSource(cx, JSID_TO_ATOM(id)));
+    JSAutoByteString bytes;
+    if (!name || !bytes.encodeUtf8(cx, name))
+        return;
+    JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr, errorNumber, bytes.ptr());
 }
 
 #define DEFINE_PROTO_STRING(name,init,clasp) const char js_##name##_str[] = #name;
@@ -608,6 +679,8 @@ js::XDRAtom(XDRState<mode>* xdr, MutableHandleAtom atomp)
 
     if (!atom)
         return false;
+    if (ReadsAsPrivateName(atom))
+        atom->setIsPrivateName();
     atomp.set(atom);
     return true;
 }

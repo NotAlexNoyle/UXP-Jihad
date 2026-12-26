@@ -115,7 +115,9 @@ SecurityWrapper<Base>::defineProperty(JSContext* cx, HandleObject wrapper, Handl
 {
     if (desc.getter() || desc.setter()) {
         RootedValue idVal(cx, IdToValue(id));
-        JSString* str = ValueToSource(cx, idVal);
+        JSString* str = IsPrivateName(id)
+                        ? PrivateNameInSource(cx, JSID_TO_ATOM(id))
+                        : ValueToSource(cx, idVal);
         if (!str)
             return false;
         AutoStableStringChars chars(cx);

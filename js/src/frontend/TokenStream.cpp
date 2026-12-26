@@ -1252,6 +1252,14 @@ TokenStream::putIdentInTokenbuf(const char16_t* identStart)
     userbuf.setAddressOfNextRawChar(identStart);
 
     tokenbuf.clear();
+    if (*identStart == '#') {
+        // A private name.
+        c = getCharIgnoreEOL();
+        if (!tokenbuf.append(c)) {
+            userbuf.setAddressOfNextRawChar(tmp);
+            return false;
+        }
+    }
     for (;;) {
         c = getCharIgnoreEOL();
 
@@ -1914,14 +1922,20 @@ TokenStream::getTokenInternal(TokenKind* ttp, Modifier modifier)
       }
 
       case '#': {
-        // TODO: This does not handle escaped private property names due to being extremely difficult
-        //       in the current state of the tokenizer. If #1351107 is ported, it becomes straightforward.
+        identStart = userbuf.addressOfNextRawChar() - 1;
+        hadUnicodeEscape = false;
         c = getCharIgnoreEOL();
-        // '$' and '_' are not in IsUnicodeIDStart
-        c1kind = FirstCharKind(firstCharKinds[c]);
-        if (c1kind == Ident || unicode::IsUnicodeIDStart(char16_t(c))) {
-            identStart = userbuf.addressOfNextRawChar() - 2;
-            hadUnicodeEscape = false;
+        bool starts;
+        uint32_t codePoint;
+        if (c == '\\') {
+            starts = hadUnicodeEscape = matchUnicodeEscapeIdStart(&qc) > 0;
+        } else if (c != EOF && unicode::IsLeadSurrogate(c)) {
+            starts = matchTrailForLeadSurrogate(c, nullptr, &codePoint) &&
+                     unicode::IsIdentifierStart(codePoint);
+        } else {
+            starts = c != EOF && unicode::IsIdentifierStart(char16_t(c));
+        }
+        if (starts) {
             identVisibility = NameVisibility::Private;
             goto identifier;
         }

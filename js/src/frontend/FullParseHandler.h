@@ -969,6 +969,19 @@ FOR_EACH_PARSENODE_SUBCLASS(DECLARE_AS)
         return node->isKind(PNK_NAME) && node->as<NameNode>().isPrivateName();
     }
 
+    // Whether |node| is |x.#name| or an optional chain which ends in one.
+    bool isPrivateMember(Node node) {
+        if (node->isKind(PNK_OPTCHAIN))
+            node = node->as<UnaryNode>().kid();
+        return node->is<PropertyAccessBase>() &&
+               node->as<PropertyAccessBase>().key().isPrivateName();
+    }
+
+    // The node whose atom changes when the class of a private name is known.
+    NameNode* privateNameNode(NameNodeType node) {
+        return node;
+    }
+
     bool isArgumentsAnyParentheses(Node node, ExclusiveContext* cx) {
         return node->isKind(PNK_NAME) && node->as<NameNode>().atom() == cx->names().arguments;
     }

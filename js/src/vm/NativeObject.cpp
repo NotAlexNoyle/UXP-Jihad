@@ -15,6 +15,7 @@
 #include "vm/EqualityOperations.h"  // js::SameValue
 #include "vm/TypedArrayCommon.h"
 
+#include "jsatominlines.h"
 #include "jsobjinlines.h"
 
 #include "gc/Nursery-inl.h"
@@ -1649,7 +1650,7 @@ js::NativeDefineProperty(ExclusiveContext* cx, HandleNativeObject obj, HandleId 
 
     // Step 2.
     if (!prop) {
-        if (!obj->nonProxyIsExtensible())
+        if (!obj->nonProxyIsExtensible() && !IsPrivateName(id))
             return result.fail(JSMSG_CANT_DEFINE_PROP_OBJECT_NOT_EXTENSIBLE);
 
         // Fill in missing desc fields with defaults.
@@ -2074,6 +2075,15 @@ GetExistingProperty(JSContext* cx,
                       ObjectGroupHasProperty(cx, obj->group(), shape->propid(), vp));
     } else {
         vp.setUndefined();
+        if (MOZ_UNLIKELY(shape->hasSetterValue() && !shape->hasGetterObject() &&
+                         IsPrivateName(shape->propid())))
+        {
+            if (allowGC == CanGC) {
+                RootedId id(cx, shape->propid());
+                ReportPrivateNameError(cx, id, JSMSG_PRIVATE_NO_GETTER);
+            }
+            return false;
+        }
     }
     if (shape->hasDefaultGetter())
         return true;
@@ -2204,6 +2214,11 @@ GetNonexistentProperty(JSContext* cx, HandleNativeObject obj, HandleId id,
 
         if (!vp.isUndefined())
             return true;
+    }
+
+    if (MOZ_UNLIKELY(IsPrivateName(id))) {
+        ReportPrivateNameError(cx, id, JSMSG_PRIVATE_GET_MISSING);
+        return false;
     }
 
     // If we are doing a name lookup, this is a ReferenceError.
@@ -2569,6 +2584,11 @@ SetNonexistentProperty(JSContext* cx, HandleId id, HandleValue v, HandleValue re
         RootedString idStr(cx, JSID_TO_STRING(id));
         if (!MaybeReportUndeclaredVarAssignment(cx, idStr))
             return false;
+    }
+
+    if (MOZ_UNLIKELY(IsPrivateName(id))) {
+        ReportPrivateNameError(cx, id, JSMSG_PRIVATE_SET_MISSING);
+        return false;
     }
 
     return SetPropertyByDefining(cx, id, v, receiver, result);

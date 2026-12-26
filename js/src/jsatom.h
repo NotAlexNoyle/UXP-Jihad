@@ -26,6 +26,32 @@ namespace js {
  * Return a printable, lossless char[] representation of a string-type atom.
  * The lifetime of the result matches the lifetime of bytes.
  */
+/*
+ * A private name of a class (#x) is a property key which no script can write:
+ * the name as in the source, two marks, and sixteen digits which are the class
+ * definition's own. Such keys are in no list of an object's properties, and an
+ * object without the property is a TypeError where one is asked for.
+ */
+extern JSAtom*
+NewPrivateName(ExclusiveContext* cx, HandleAtom name);
+
+/* The name as in the source. */
+extern JSAtom*
+PrivateNameInSource(ExclusiveContext* cx, JSAtom* privateName);
+
+inline bool
+IsPrivateName(JSAtom* atom);
+
+inline bool
+IsPrivateName(jsid id);
+
+/* Whether |atom| is a private name which reads |name| in the source. */
+extern bool
+IsPrivateNameFor(JSAtom* atom, JSAtom* name);
+
+extern void
+ReportPrivateNameError(JSContext* cx, HandleId id, unsigned errorNumber);
+
 extern const char*
 AtomToPrintableString(ExclusiveContext* cx, JSAtom* atom, JSAutoByteString* bytes);
 

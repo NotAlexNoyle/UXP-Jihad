@@ -675,3 +675,11 @@ MSG_DEF(JSMSG_BIGINT_NEGATIVE_EXPONENT, 0, JSEXN_RANGEERR, "BigInt negative expo
 MSG_DEF(JSMSG_BIGINT_INVALID_SYNTAX, 0, JSEXN_SYNTAXERR, "invalid BigInt syntax")
 MSG_DEF(JSMSG_NOT_BIGINT, 0, JSEXN_TYPEERR, "not a BigInt")
 MSG_DEF(JSMSG_BIGINT_NOT_SERIALIZABLE, 0, JSEXN_TYPEERR, "BigInt value can't be serialized in JSON")
+
+// Private names of classes
+MSG_DEF(JSMSG_PRIVATE_UNDECLARED,      1, JSEXN_SYNTAXERR, "reference to undeclared private field or method {0}")
+MSG_DEF(JSMSG_PRIVATE_REDECLARED,      1, JSEXN_SYNTAXERR, "redeclaration of private name {0}")
+MSG_DEF(JSMSG_PRIVATE_DELETE,          0, JSEXN_SYNTAXERR, "private fields can't be deleted")
+MSG_DEF(JSMSG_PRIVATE_GET_MISSING,     1, JSEXN_TYPEERR, "can't access private field or method {0}: object is not the right class")
+MSG_DEF(JSMSG_PRIVATE_SET_MISSING,     1, JSEXN_TYPEERR, "can't set private field {0}: object is not the right class")
+MSG_DEF(JSMSG_PRIVATE_NO_GETTER,       1, JSEXN_TYPEERR, "private accessor {0} has no getter")

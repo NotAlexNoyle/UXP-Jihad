@@ -529,7 +529,7 @@ NativeObject::addProperty(ExclusiveContext* cx, HandleNativeObject obj, HandleId
     bool extensible;
     if (!IsExtensible(cx, obj, &extensible))
         return nullptr;
-    if (!extensible) {
+    if (!extensible && !IsPrivateName(id)) {
         if (cx->isJSContext())
             JSObject::reportNotExtensible(cx->asJSContext(), obj);
         return nullptr;
@@ -780,7 +780,7 @@ NativeObject::putProperty(ExclusiveContext* cx, HandleNativeObject obj, HandleId
         if (!IsExtensible(cx, obj, &extensible))
             return nullptr;
 
-        if (!extensible) {
+        if (!extensible && !IsPrivateName(id)) {
             if (cx->isJSContext())
                 JSObject::reportNotExtensible(cx->asJSContext(), obj);
             return nullptr;

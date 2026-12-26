@@ -170,7 +170,8 @@ JS::ObjectOpResult::reportStrictErrorOrWarning(JSContext* cx, HandleObject obj, 
     }
     if (ErrorTakesArguments(code_)) {
         RootedValue idv(cx, IdToValue(id));
-        RootedString str(cx, ValueToSource(cx, idv));
+        RootedString str(cx, IsPrivateName(id) ? PrivateNameInSource(cx, JSID_TO_ATOM(id))
+                                               : ValueToSource(cx, idv));
         if (!str)
             return false;
 

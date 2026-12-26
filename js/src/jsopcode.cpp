@@ -47,6 +47,7 @@
 #include "jscntxtinlines.h"
 #include "jscompartmentinlines.h"
 #include "jsobjinlines.h"
+#include "jsatominlines.h"
 #include "jsscriptinlines.h"
 
 using namespace js;
@@ -1301,6 +1302,11 @@ ExpressionDecompiler::decompilePC(jsbytecode* pc)
         RootedAtom prop(cx, (op == JSOP_LENGTH) ? cx->names().length : loadAtom(pc));
         if (!decompilePCForStackOperand(pc, -1))
             return false;
+        if (IsPrivateName(prop)) {
+            prop = PrivateNameInSource(cx, prop);
+            return prop && write(".") &&
+                   quote(prop, '\0');
+        }
         if (IsIdentifier(prop)) {
             return write(".") &&
                    quote(prop, '\0');

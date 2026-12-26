@@ -9,6 +9,7 @@
 
 #include "vm/EqualityOperations.h"  // js::SameValue
 
+#include "jsatominlines.h"
 #include "jsobjinlines.h"
 #include "vm/NativeObject-inl.h"
 
@@ -453,6 +454,10 @@ ScriptedProxyHandler::getOwnPropertyDescriptor(JSContext* cx, HandleObject proxy
     RootedObject target(cx, proxy->as<ProxyObject>().target());
     MOZ_ASSERT(target);
 
+    // The private names of classes know no traps.
+    if (IsPrivateName(id))
+        return GetOwnPropertyDescriptor(cx, target, id, desc);
+
     // Step 6.
     RootedValue trap(cx);
     if (!GetProxyTrap(cx, handler, cx->names().getOwnPropertyDescriptor, &trap))
@@ -571,6 +576,10 @@ ScriptedProxyHandler::defineProperty(JSContext* cx, HandleObject proxy, HandleId
     // Step 5.
     RootedObject target(cx, proxy->as<ProxyObject>().target());
     MOZ_ASSERT(target);
+
+    // The private names of classes know no traps.
+    if (IsPrivateName(id))
+        return DefineProperty(cx, target, id, desc, result);
 
     // Step 6.
     RootedValue trap(cx);
@@ -905,6 +914,10 @@ ScriptedProxyHandler::has(JSContext* cx, HandleObject proxy, HandleId id, bool* 
     RootedObject target(cx, proxy->as<ProxyObject>().target());
     MOZ_ASSERT(target);
 
+    // The private names of classes know no traps.
+    if (IsPrivateName(id))
+        return HasProperty(cx, target, id, bp);
+
     // Step 6.
     RootedValue trap(cx);
     if (!GetProxyTrap(cx, handler, cx->names().has, &trap))
@@ -974,6 +987,10 @@ ScriptedProxyHandler::get(JSContext* cx, HandleObject proxy, HandleValue receive
     // Step 5.
     RootedObject target(cx, proxy->as<ProxyObject>().target());
     MOZ_ASSERT(target);
+
+    // The private names of classes know no traps.
+    if (IsPrivateName(id))
+        return GetProperty(cx, target, target, id, vp);
 
     // Steps 6.
     RootedValue trap(cx);
@@ -1049,6 +1066,12 @@ ScriptedProxyHandler::set(JSContext* cx, HandleObject proxy, HandleId id, Handle
     // Step 5.
     RootedObject target(cx, proxy->as<ProxyObject>().target());
     MOZ_ASSERT(target);
+
+    // The private names of classes know no traps.
+    if (IsPrivateName(id)) {
+        RootedValue targetVal(cx, ObjectValue(*target));
+        return SetProperty(cx, target, id, v, targetVal, result);
+    }
 
     // Step 6.
     RootedValue trap(cx);

@@ -273,7 +273,9 @@ bool PropertyEmitter::emitInitProp(JS::Handle<JSAtom*> key,
                                    bool isPropertyAnonFunctionOrClass /* = false */,
                                    JS::Handle<JSFunction*> anonFunction /* = nullptr */)
 {
-    return emitInit(isClass_ ? JSOP_INITHIDDENPROP : JSOP_INITPROP, key,
+    // (The private methods of a class are read-only.)
+    return emitInit(!isClass_ ? JSOP_INITPROP :
+                    IsPrivateName(key) ? JSOP_INITLOCKEDPROP : JSOP_INITHIDDENPROP, key,
                     isPropertyAnonFunctionOrClass, anonFunction);
 }
 
@@ -342,7 +344,7 @@ bool PropertyEmitter::emitInit(JSOp op, JS::Handle<JSAtom*> key,
     MOZ_ASSERT(propertyState_ == PropertyState::PropValue ||
                propertyState_ == PropertyState::InitHomeObj);
 
-    MOZ_ASSERT(op == JSOP_INITPROP || op == JSOP_INITHIDDENPROP ||
+    MOZ_ASSERT(op == JSOP_INITPROP || op == JSOP_INITHIDDENPROP || op == JSOP_INITLOCKEDPROP ||
                op == JSOP_INITPROP_GETTER || op == JSOP_INITHIDDENPROP_GETTER ||
                op == JSOP_INITPROP_SETTER || op == JSOP_INITHIDDENPROP_SETTER);
 

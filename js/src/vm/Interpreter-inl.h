@@ -346,12 +346,11 @@ InitPropertyOperation(JSContext* cx, JSOp op, HandleObject obj, HandlePropertyNa
 
     // {Goanna} DefineProperty works on almost any JSObject, but there's no good way to check what works
     //          So instead, check what we don't handle explicitly.
-    if (!obj->is<UnboxedPlainObject>()) {
+    if (!obj->is<UnboxedPlainObject>() || !obj->as<UnboxedPlainObject>().layout().lookup(id)) {
         unsigned propAttrs = GetInitDataPropAttrs(op);
         return DefineProperty(cx, obj, id, rhs, nullptr, nullptr, propAttrs);
     }
 
-    MOZ_ASSERT(obj->as<UnboxedPlainObject>().layout().lookup(id));
     return PutProperty(cx, obj, id, rhs, false);
 }
 

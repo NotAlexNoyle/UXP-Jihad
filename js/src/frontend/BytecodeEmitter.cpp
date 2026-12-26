@@ -2995,6 +2995,12 @@ BytecodeEmitter::setOrEmitSetFunName(ParseNode* maybeFun, HandleAtom name)
 bool
 BytecodeEmitter::setFunName(JSFunction* fun, JSAtom* name)
 {
+    if (IsPrivateName(name)) {
+        name = PrivateNameInSource(cx, name);
+        if (!name)
+            return false;
+    }
+
     // Single node can be emitted multiple times if it appears in
     // array destructuring default.  If function already has a name,
     // just return.
@@ -3018,6 +3024,12 @@ BytecodeEmitter::setFunName(JSFunction* fun, JSAtom* name)
 bool
 BytecodeEmitter::emitSetClassConstructorName(JSAtom* name)
 {
+    if (IsPrivateName(name)) {
+        name = PrivateNameInSource(cx, name);
+        if (!name)
+            return false;
+    }
+
     uint32_t nameIndex;
     if (!makeAtomIndex(name, &nameIndex))
         return false;

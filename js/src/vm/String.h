@@ -268,6 +268,9 @@ class JSString : public js::gc::TenuredCell
 
     static const uint32_t LATIN1_CHARS_BIT       = JS_BIT(6);
 
+    // An atom which is the property key of a class's private name (NewPrivateName).
+    static const uint32_t PRIVATE_NAME_BIT       = JS_BIT(7);
+
     static const uint32_t MAX_LENGTH             = js::MaxStringLength;
 
     static const JS::Latin1Char MAX_LATIN1_CHAR = 0xff;
@@ -985,6 +988,14 @@ class JSAtom : public JSFlatString
     // initialization of the runtime.
     MOZ_ALWAYS_INLINE void morphIntoPermanentAtom() {
         d.u1.flags |= PERMANENT_ATOM_MASK;
+    }
+
+    MOZ_ALWAYS_INLINE
+    bool isPrivateName() const {
+        return d.u1.flags & PRIVATE_NAME_BIT;
+    }
+    MOZ_ALWAYS_INLINE void setIsPrivateName() {
+        d.u1.flags |= PRIVATE_NAME_BIT;
     }
 
     inline js::HashNumber hash() const;

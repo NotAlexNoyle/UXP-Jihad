@@ -221,6 +221,7 @@ bool
 BytecodeCompiler::createParser()
 {
     usedNames.emplace(cx);
+    usedNames->setEnclosingScope(enclosingScope);
     if (!usedNames->init())
         return false;
 
@@ -651,7 +652,9 @@ frontend::CompileLazyFunction(JSContext* cx, Handle<LazyScript*> lazy, const cha
 
     AutoCompilationTraceLogger traceLogger(cx, TraceLogger_ParserCompileLazy, options);
 
+    RootedScope enclosingScope(cx, lazy->enclosingScope());
     UsedNameTracker usedNames(cx);
+    usedNames.setEnclosingScope(enclosingScope);
     if (!usedNames.init())
         return false;
     Parser<FullParseHandler> parser(cx, cx->tempLifoAlloc(), options, chars, length,

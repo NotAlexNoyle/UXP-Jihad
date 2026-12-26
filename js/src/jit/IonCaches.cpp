@@ -25,6 +25,8 @@
 #include "vm/Shape.h"
 #include "vm/Stack.h"
 
+#include "jsatominlines.h"
+
 #include "jit/JitFrames-inl.h"
 #include "jit/MacroAssembler-inl.h"
 #include "jit/shared/Lowering-shared-inl.h"
@@ -1313,8 +1315,9 @@ CanAttachNativeGetProp(JSContext* cx, const GetPropCache& cache,
     RootedScript script(cx);
     jsbytecode* pc;
     cache.getScriptedLocation(&script, &pc);
+    // (A missing private name of a class is a TypeError.)
     if (IsCacheableGetPropReadSlotForIonOrCacheIR(obj, holder, prop) ||
-        IsCacheableNoProperty(obj, holder, prop, pc, cache.output()))
+        (!IsPrivateName(id) && IsCacheableNoProperty(obj, holder, prop, pc, cache.output())))
     {
         return GetPropertyIC::CanAttachReadSlot;
     }

@@ -5722,14 +5722,16 @@ TryAttachCallStub(JSContext* cx, ICCall_Fallback* stub, HandleScript script, jsb
             EnsureTrackPropertyTypes(cx, fun, NameToId(cx->names().prototype));
 
         // Remember the template object associated with any script being called
-        // as a constructor, for later use during Ion compilation. This is unsound
-        // for super(), as a single callsite can have multiple possible prototype object
-        // created (via different newTargets). A derived class's constructor
+        // as a constructor, for later use during Ion compilation. For super()
+        // it is that of one new.target of possibly many: Ion takes it only
+        // where new.target is known and has the template's prototype
+        // (IonBuilder::createThis). A derived class's constructor
         // and a bound function are called without a |this| (see CreateThis),
         // so there is no object to remember for them either.
         RootedObject templateObject(cx);
-        if (constructing && !isSuper && !fun->isBoundFunction() &&
-            !fun->isDerivedClassConstructor())
+        if (constructing && !fun->isBoundFunction() && !fun->isDerivedClassConstructor() &&
+            (!isSuper || (vp[2 + argc].toObject().is<JSFunction>() &&
+                          vp[2 + argc].toObject().isSingleton())))
         {
             // If we are calling a constructor for which the new script
             // properties analysis has not been performed yet, don't attach a

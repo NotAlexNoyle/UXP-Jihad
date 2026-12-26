@@ -8,6 +8,7 @@
 #include "jit/BaselineIC.h"
 #include "jit/IonCaches.h"
 
+#include "jsatominlines.h"
 #include "jsobjinlines.h"
 
 #include "vm/UnboxedObject-inl.h"
@@ -87,6 +88,10 @@ IsCacheableNoProperty(JSContext* cx, JSObject* obj, JSObject* holder, Shape* sha
 
     // If we're doing a name lookup, we have to throw a ReferenceError.
     if (*pc == JSOP_GETXPROP)
+        return false;
+
+    // A missing private name of a class is a TypeError.
+    if (IsPrivateName(id))
         return false;
 
     return CheckHasNoSuchProperty(cx, obj, JSID_TO_ATOM(id)->asPropertyName());

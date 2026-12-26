@@ -15,6 +15,8 @@
 #include "frontend/SharedContext.h"
 #include "vm/StringBuffer.h"
 
+#include "jsatominlines.h"
+
 using namespace js;
 using namespace js::frontend;
 
@@ -45,6 +47,11 @@ class NameResolver
      * contains spaces.
      */
     bool appendPropertyReference(JSAtom* name) {
+        if (IsPrivateName(name)) {
+            name = PrivateNameInSource(cx, name);
+            return name && buf->append('.') && buf->append(name);
+        }
+
         if (IsIdentifier(name))
             return buf->append('.') && buf->append(name);
 
