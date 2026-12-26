@@ -7643,6 +7643,9 @@ BytecodeEmitter::emitArguments(ListNode* argsList, bool isCall, bool isSpread,
         if (!cone.emitSpreadArgumentsTest()) {             // CALLEE THIS
             return false;
         }
+        if (cone.passesRestArrayAsIs()) {                  // CALLEE THIS ARR
+            return true;
+        }
         if (!emitArray(argsList->head(), argc, JSOP_SPREADCALLARRAY)) {             // CALLEE THIS ARR
             return false;
         }

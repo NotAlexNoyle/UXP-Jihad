@@ -14,6 +14,7 @@
 
 #include "jsobjinlines.h"
 #include "vm/NativeObject-inl.h"
+#include "vm/TypeInference-inl.h"
 
 using namespace js;
 using namespace js::gc;
@@ -69,6 +70,11 @@ js::ForOfPIC::Chain::initialize(JSContext* cx)
         return true;
     if (!IsSelfHostedFunctionWithName(nextFun, cx->names().ArrayIteratorNext))
         return true;
+
+    // Ion relies on both as well, and throws away code that asked for the types
+    // of a property which had none yet.
+    EnsureTrackPropertyTypes(cx, arrayProto, iterShape->propid());
+    EnsureTrackPropertyTypes(cx, arrayIteratorProto, nextShape->propid());
 
     disabled_ = false;
     arrayProtoShape_ = arrayProto->lastProperty();

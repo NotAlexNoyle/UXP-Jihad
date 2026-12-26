@@ -282,10 +282,17 @@ MakeDefaultConstructor(JSContext* cx, HandleScript script, jsbytecode* pc, Handl
     RootedPropertyName selfHostedName(cx, lookup);
     RootedAtom name(cx, atom == cx->names().empty ? nullptr : atom);
 
+    // It has a script of its own (below). Made only once, its type is its own
+    // too: the class is then as well known to Ion as one whose constructor is
+    // written out.
+    NewObjectKind newKind =
+        ObjectGroup::useSingletonForAllocationSite(script, pc, JSProto_Object)
+        ? SingletonObject
+        : TenuredObject;
     RootedFunction ctor(cx);
     if (!cx->runtime()->createLazySelfHostedFunctionClone(cx, selfHostedName, name,
                                                           /* nargs = */ !!derived,
-                                                          proto, TenuredObject, &ctor))
+                                                          proto, newKind, &ctor))
     {
         return nullptr;
     }

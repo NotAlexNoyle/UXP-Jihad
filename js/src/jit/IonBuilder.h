@@ -783,6 +783,9 @@ class IonBuilder
     [[nodiscard]] bool jsop_initelem_array();
     [[nodiscard]] bool jsop_initelem_inc();
     [[nodiscard]] bool jsop_spreadnew();
+    bool isUntouchedRestArray(MDefinition* array);
+    bool arrayIterationIsPlain();
+    [[nodiscard]] bool jsop_spreadrest(bool constructing);
     [[nodiscard]] bool jsop_superobject(bool superFun);
     [[nodiscard]] bool jsop_getprop_super(PropertyName* name);
     [[nodiscard]] bool jsop_checkthis();
@@ -1282,6 +1285,11 @@ class IonBuilder
 
     // If this is an inline builder, the call info for the builder.
     const CallInfo* inlineCallInfo_;
+
+    // Of an inlined function with one: its rest array, and the elements it was
+    // filled through (jsop_rest).
+    MDefinition* restArray_;
+    MDefinition* restElements_;
 
     // When compiling a call with multiple targets, we are first creating a
     // MGetPropertyCache.  This MGetPropertyCache is following the bytecode, and

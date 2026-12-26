@@ -226,13 +226,19 @@ CallOrNewEmitter::wantSpreadOperand()
 }
 
 bool
+CallOrNewEmitter::passesRestArrayAsIs() const
+{
+    return isSingleSpreadRest() && bce_->emitterMode == BytecodeEmitter::SelfHosting;
+}
+
+bool
 CallOrNewEmitter::emitSpreadArgumentsTest()
 {
     // Caller should check wantSpreadOperand before this.
     MOZ_ASSERT(state_ == State::WantSpreadOperand);
     MOZ_ASSERT(isSpread());
 
-    if (isSingleSpreadRest()) {
+    if (isSingleSpreadRest() && !passesRestArrayAsIs()) {
         // Emit a preparation code to optimize the spread call with a rest
         // parameter:
         //
@@ -270,7 +276,7 @@ CallOrNewEmitter::emitEnd(uint32_t argc, const Maybe<uint32_t>& beginPos)
 {
     MOZ_ASSERT(state_ == State::Arguments);
 
-    if (isSingleSpreadRest()) {
+    if (ifNotOptimizable_) {
         if (!ifNotOptimizable_->emitEnd()) {          // CALLEE THIS ARR
             return false;
         }

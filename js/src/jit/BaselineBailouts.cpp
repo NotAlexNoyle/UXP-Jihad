@@ -438,7 +438,8 @@ GetStubReturnAddress(JSContext* cx, jsbytecode* pc)
         return cx->compartment()->jitCompartment()->baselineSetPropReturnAddr();
     // This should be a call op of some kind, now.
     MOZ_ASSERT(IsCallPC(pc));
-    return cx->compartment()->jitCompartment()->baselineCallReturnAddr(IsNewOp(JSOp(*pc)));
+    return cx->compartment()->jitCompartment()->baselineCallReturnAddr(IsNewOp(JSOp(*pc)),
+                                                                       IsSpreadCallPC(pc));
 }
 
 static inline jsbytecode*
@@ -818,7 +819,8 @@ InitFromBailout(JSContext* cx, HandleScript caller, jsbytecode* callerPC,
     // On the caller side this must represent like the function wasn't inlined.
     uint32_t pushedSlots = 0;
     AutoValueVector savedCallerArgs(cx);
-    bool needToSaveArgs = op == JSOP_FUNAPPLY || IsGetPropPC(pc) || IsSetPropPC(pc);
+    bool isSpreadCall = IsSpreadCallPC(pc);
+    bool needToSaveArgs = op == JSOP_FUNAPPLY || isSpreadCall || IsGetPropPC(pc) || IsSetPropPC(pc);
     if (iter.moreFrames() && (op == JSOP_FUNCALL || needToSaveArgs))
     {
         uint32_t inlined_args = 0;
@@ -826,6 +828,8 @@ InitFromBailout(JSContext* cx, HandleScript caller, jsbytecode* callerPC,
             inlined_args = 2 + GET_ARGC(pc) - 1;
         else if (op == JSOP_FUNAPPLY)
             inlined_args = 2 + blFrame->numActualArgs();
+        else if (isSpreadCall)
+            inlined_args = 2 + NumRestArguments(fun, blFrame->numActualArgs()) + IsNewOp(op);
         else
             inlined_args = 2 + IsSetPropPC(pc);
 
@@ -874,6 +878,15 @@ InitFromBailout(JSContext* cx, HandleScript caller, jsbytecode* callerPC,
                     return false;
                 if (!builder.writeValue(UndefinedValue(), "StackValue"))
                     return false;
+            }
+            // The same goes for a spread call: |callee, this, array| and, if
+            // it constructs, |new.target|.
+            if (isSpreadCall) {
+                JitSpew(JitSpew_BaselineBailouts, "      pushing undefined to fixup spread call");
+                for (unsigned i = 0; i < 3u + IsNewOp(op); i++) {
+                    if (!builder.writeValue(UndefinedValue(), "StackValue"))
+                        return false;
+                }
             }
             // Save the actual arguments. They are needed on the callee side
             // as the arguments. Else we can't recover them.
@@ -975,7 +988,7 @@ InitFromBailout(JSContext* cx, HandleScript caller, jsbytecode* callerPC,
         return false;
 
     if (reachablePC) {
-        if (op != JSOP_FUNAPPLY || !iter.moreFrames() || resumeAfter) {
+        if ((op != JSOP_FUNAPPLY && !isSpreadCall) || !iter.moreFrames() || resumeAfter) {
             if (op == JSOP_FUNCALL) {
                 // For fun.call(this, ...); the reconstructStackDepth will
                 // include the this. When inlining that is not included.
@@ -1251,19 +1264,22 @@ InitFromBailout(JSContext* cx, HandleScript caller, jsbytecode* callerPC,
         // but they are copied in a vector and are written here.
         if (op == JSOP_FUNAPPLY)
             actualArgc = blFrame->numActualArgs();
+        else if (isSpreadCall)
+            actualArgc = NumRestArguments(fun, blFrame->numActualArgs());
         else
             actualArgc = IsSetPropPC(pc);
         callee = savedCallerArgs[0];
 
         // Align the stack based on the number of arguments.
-        size_t afterFrameSize = (actualArgc + 1) * sizeof(Value) + JitFrameLayout::Size();
+        size_t afterFrameSize = (actualArgc + 1 + pushedNewTarget) * sizeof(Value) +
+                                JitFrameLayout::Size();
         if (!builder.maybeWritePadding(JitStackAlignment, afterFrameSize, "Padding"))
             return false;
 
-        // Push arguments.
-        MOZ_ASSERT(actualArgc + 2 <= exprStackSlots);
-        MOZ_ASSERT(savedCallerArgs.length() == actualArgc + 2);
-        for (unsigned i = 0; i < actualArgc + 1; i++) {
+        // Push arguments, |new.target| first.
+        MOZ_ASSERT(actualArgc + 2 + pushedNewTarget <= exprStackSlots);
+        MOZ_ASSERT(savedCallerArgs.length() == actualArgc + 2 + pushedNewTarget);
+        for (unsigned i = 0; i < actualArgc + 1 + pushedNewTarget; i++) {
             size_t arg = savedCallerArgs.length() - (i + 1);
             if (!builder.writeValue(savedCallerArgs[arg], "ArgVal"))
                 return false;

@@ -435,6 +435,7 @@ JitCompartment::JitCompartment()
     regExpTesterStub_(nullptr)
 {
     baselineCallReturnAddrs_[0] = baselineCallReturnAddrs_[1] = nullptr;
+    baselineCallReturnAddrs_[2] = baselineCallReturnAddrs_[3] = nullptr;
 }
 
 JitCompartment::~JitCompartment()
@@ -690,6 +691,10 @@ JitCompartment::sweep(FreeOp* fop, JSCompartment* compartment)
         baselineCallReturnAddrs_[0] = nullptr;
     if (!stubCodes_->lookup(ICCall_Fallback::Compiler::BASELINE_CONSTRUCT_KEY))
         baselineCallReturnAddrs_[1] = nullptr;
+    if (!stubCodes_->lookup(ICCall_Fallback::Compiler::BASELINE_SPREAD_CALL_KEY))
+        baselineCallReturnAddrs_[2] = nullptr;
+    if (!stubCodes_->lookup(ICCall_Fallback::Compiler::BASELINE_SPREAD_CONSTRUCT_KEY))
+        baselineCallReturnAddrs_[3] = nullptr;
 
     // Similarly for the ICGetProp_Fallback stub.
     if (!stubCodes_->lookup(ICGetProp_Fallback::Compiler::BASELINE_KEY))

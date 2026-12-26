@@ -868,6 +868,19 @@ IsElementEscaped(MElements* def, uint32_t arraySize)
             MOZ_ASSERT(access->toSetInitializedLength()->elements() == def);
             break;
 
+          case MDefinition::Op_SetArrayLength: {
+            // A rest array is given the length it is recovered with.
+            MOZ_ASSERT(access->toSetArrayLength()->elements() == def);
+            MConstant* last = access->toSetArrayLength()->index()->maybeConstantValue();
+            if (!last || last->type() != MIRType::Int32 ||
+                uint32_t(last->toInt32()) + 1 != arraySize)
+            {
+                JitSpewDef(JitSpew_Escape, "is given another length by\n", access);
+                return true;
+            }
+            break;
+          }
+
           case MDefinition::Op_InitializedLength:
             MOZ_ASSERT(access->toInitializedLength()->elements() == def);
             break;
@@ -943,6 +956,16 @@ IsArrayEscaped(MInstruction* ins)
             break;
           }
 
+          // Of the object stored to, not of one stored in another.
+          case MDefinition::Op_PostWriteBarrier:
+            if (def->toPostWriteBarrier()->object() != ins ||
+                def->toPostWriteBarrier()->value() == ins)
+            {
+                JitSpewDef(JitSpew_Escape, "is stored by\n", def);
+                return true;
+            }
+            break;
+
           // This instruction is a no-op used to verify that scalar replacement
           // is working as expected in jit-test.
           case MDefinition::Op_AssertRecoveredOnBailout:
@@ -1010,8 +1033,10 @@ class ArrayMemoryView : public MDefinitionVisitorDefaultNoop
     void visitStoreElement(MStoreElement* ins);
     void visitLoadElement(MLoadElement* ins);
     void visitSetInitializedLength(MSetInitializedLength* ins);
+    void visitSetArrayLength(MSetArrayLength* ins);
     void visitInitializedLength(MInitializedLength* ins);
     void visitArrayLength(MArrayLength* ins);
+    void visitPostWriteBarrier(MPostWriteBarrier* ins);
 };
 
 const char* ArrayMemoryView::phaseName = "Scalar Replacement of Array";
@@ -1262,6 +1287,29 @@ ArrayMemoryView::visitSetInitializedLength(MSetInitializedLength* ins)
 
     // Remove original instruction.
     discardInstruction(ins, elements);
+}
+
+void
+ArrayMemoryView::visitSetArrayLength(MSetArrayLength* ins)
+{
+    // Skip other array objects.
+    MDefinition* elements = ins->elements();
+    if (!isArrayStateElements(elements))
+        return;
+
+    // The length the array is recovered with (IsElementEscaped).
+    discardInstruction(ins, elements);
+}
+
+void
+ArrayMemoryView::visitPostWriteBarrier(MPostWriteBarrier* ins)
+{
+    // Skip other array objects.
+    if (ins->object() != arr_)
+        return;
+
+    // Remove original instruction.
+    ins->block()->discard(ins);
 }
 
 void

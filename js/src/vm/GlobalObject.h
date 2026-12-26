@@ -603,6 +603,11 @@ class GlobalObject : public NativeObject
                                                    initArrayIteratorProto));
     }
 
+    NativeObject* maybeGetArrayIteratorPrototype() {
+        Value v = getReservedSlot(ARRAY_ITERATOR_PROTO);
+        return v.isObject() ? &v.toObject().as<NativeObject>() : nullptr;
+    }
+
     static NativeObject*
     getOrCreateStringIteratorPrototype(JSContext* cx, Handle<GlobalObject*> global) {
         return MaybeNativeObject(getOrCreateObject(cx, global, STRING_ITERATOR_PROTO,

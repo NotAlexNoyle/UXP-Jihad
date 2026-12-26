@@ -318,6 +318,11 @@ class MOZ_STACK_CLASS CallOrNewEmitter
 
     // See the usage in the comment at the top of the class.
     [[nodiscard]] bool wantSpreadOperand();
+
+    // Self-hosted code passes a rest array on as it is, without a look at how
+    // the page has arrays iterated: a class with no constructor of its own does
+    // not iterate its arguments.
+    [[nodiscard]] bool passesRestArrayAsIs() const;
     [[nodiscard]] bool emitSpreadArgumentsTest();
 
     // Parameters are the offset in the source code for each character below:

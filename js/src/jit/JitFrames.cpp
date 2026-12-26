@@ -2406,9 +2406,15 @@ InlineFrameIterator::findNextFrame()
         MOZ_ASSERT(IsIonInlinablePC(pc_));
 
         // Recover the number of actual arguments from the script.
-        if (JSOp(*pc_) != JSOP_FUNAPPLY)
+        bool isSpreadCall = IsSpreadCallPC(pc_);
+        if (JSOp(*pc_) != JSOP_FUNAPPLY && !isSpreadCall)
             numActualArgs_ = GET_ARGC(pc_);
-        if (JSOp(*pc_) == JSOP_FUNCALL) {
+        if (isSpreadCall) {
+            if (numActualArgs_ != 0xbadbad) {
+                numActualArgs_ = NumRestArguments(script_->functionNonDelazifying(),
+                                                  numActualArgs_);
+            }
+        } else if (JSOp(*pc_) == JSOP_FUNCALL) {
             MOZ_ASSERT(GET_ARGC(pc_) > 0);
             numActualArgs_ = GET_ARGC(pc_) - 1;
         } else if (IsGetPropPC(pc_)) {

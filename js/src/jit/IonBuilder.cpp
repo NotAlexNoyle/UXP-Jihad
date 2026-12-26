@@ -23,6 +23,7 @@
 #include "vm/EnvironmentObject.h"
 #include "vm/Opcodes.h"
 #include "vm/RegExpStatics.h"
+#include "vm/SelfHosting.h"
 #include "vm/TraceLogging.h"
 
 #include "jsatominlines.h"
@@ -158,6 +159,8 @@ IonBuilder::IonBuilder(JSContext* analysisContext, CompileCompartment* comp,
     nonStringIteration_(false),
     lazyArguments_(nullptr),
     inlineCallInfo_(nullptr),
+    restArray_(nullptr),
+    restElements_(nullptr),
     maybeFallbackFunctionGetter_(nullptr)
 {
     script_ = info->script();
@@ -1629,6 +1632,25 @@ IonBuilder::snoopControlFlow(JSOp op)
     switch (op) {
       case JSOP_NOP:
         return maybeLoop(op, info().getNote(gsn, pc));
+
+      case JSOP_OPTIMIZE_SPREADCALL:
+      {
+        // Of the rest array of an inlined call, as it was made, it is known that
+        // it can be passed on as it is. Go past the code which copies it, so
+        // that there is one array and no two that meet:
+        //
+        //    OPTIMIZE_SPREADCALL; NOT; IFEQ X; POP; ...; X:
+        jsbytecode* test = GetNextPc(pc);
+        if (JSOp(*test) != JSOP_NOT || JSOp(*GetNextPc(test)) != JSOP_IFEQ ||
+            !isUntouchedRestArray(current->peek(-1)) || !arrayIterationIsPlain())
+        {
+            return ControlStatus_None;
+        }
+        current->peek(-1)->setImplicitlyUsedUnchecked();
+        test = GetNextPc(test);
+        pc = test + GetJumpOffset(test);
+        return ControlStatus_Joined;
+      }
 
       case JSOP_POP:
         return maybeLoop(op, info().getNote(gsn, pc));
@@ -6818,7 +6840,7 @@ IonBuilder::createThisScripted(MDefinition* callee, MDefinition* newTarget)
 
     // A super() whose new.target has no object there is left to Baseline, once
     // met: it would leave the code every time.
-    if (JSOp(*pc) == JSOP_SUPERCALL) {
+    if (JSOp(*pc) == JSOP_SUPERCALL || JSOp(*pc) == JSOP_SPREADSUPERCALL) {
         getProto = MUnbox::New(alloc(), getProto, MIRType::Object, MUnbox::Fallible,
                                Bailout_SpreadCall);
         current->add(getProto);
@@ -6949,9 +6971,10 @@ MDefinition*
 IonBuilder::createThis(JSFunction* target, MDefinition* callee, MDefinition* newTarget)
 {
     // An odd new.target of super() is left to Baseline, once met.
-    if (JSOp(*pc) == JSOP_SUPERCALL && !(target && (target->isNative() ||
-                                                    target->isBoundFunction() ||
-                                                    target->isDerivedClassConstructor())))
+    bool isSuperCall = JSOp(*pc) == JSOP_SUPERCALL || JSOp(*pc) == JSOP_SPREADSUPERCALL;
+    if (isSuperCall && !(target && (target->isNative() ||
+                                    target->isBoundFunction() ||
+                                    target->isDerivedClassConstructor())))
     {
         if (script()->failedSpreadCall()) {
             abort("super() whose new.target is no ordinary function");
@@ -6968,7 +6991,7 @@ IonBuilder::createThis(JSFunction* target, MDefinition* callee, MDefinition* new
 
     // Create |this| for unknown target.
     if (!target) {
-        if (JSOp(*pc) != JSOP_SUPERCALL) {
+        if (JSOp(*pc) == JSOP_NEW) {
             if (MDefinition* createThis = createThisScriptedBaseline(callee))
                 return createThis;
         }
@@ -6998,12 +7021,14 @@ IonBuilder::createThis(JSFunction* target, MDefinition* callee, MDefinition* new
 
     // Try baking in the prototype. A super call makes the object of the class
     // |new| was used with, not one of the callee's.
-    if (JSOp(*pc) != JSOP_SUPERCALL) {
+    if (!isSuperCall) {
         if (MDefinition* createThis = createThisScriptedSingleton(target, callee))
             return createThis;
 
-        if (MDefinition* createThis = createThisScriptedBaseline(callee))
-            return createThis;
+        if (JSOp(*pc) == JSOP_NEW) {
+            if (MDefinition* createThis = createThisScriptedBaseline(callee))
+                return createThis;
+        }
     } else if (JSObject* constructor = constantObject(newTarget)) {
         if (constructor->is<JSFunction>() && constructor->as<JSFunction>().isInterpreted() &&
             constructor->isSingleton())
@@ -7183,11 +7208,131 @@ IonBuilder::jsop_funapplyarray(uint32_t argc)
     return pushTypeBarrier(apply, types, BarrierKind::TypeSet);
 }
 
+// Whether |array| is the rest array of this function, which is being inlined,
+// and nothing was done with it since it was made but reading: its elements are
+// then the arguments the function is called with.
+bool
+IonBuilder::isUntouchedRestArray(MDefinition* array)
+{
+    if (!restArray_ || array != restArray_ || info().isAnalysis())
+        return false;
+
+    for (MUseIterator i(array->usesBegin()); i != array->usesEnd(); i++) {
+        MNode* consumer = i->consumer();
+        if (consumer->isResumePoint())
+            continue;
+
+        MDefinition* def = consumer->toDefinition();
+        if (def == restElements_ || def->isPostWriteBarrier() || def->isOptimizeSpreadCall())
+            continue;
+
+        if (!def->isElements())
+            return false;
+        for (MUseIterator j(def->usesBegin()); j != def->usesEnd(); j++) {
+            if (j->consumer()->isResumePoint())
+                return false;
+            MDefinition* read = j->consumer()->toDefinition();
+            if (!read->isLoadElement() && !read->isInitializedLength() && !read->isArrayLength())
+                return false;
+        }
+    }
+    return true;
+}
+
+// Whether an array that is an ordinary one gives its elements when it is
+// iterated: Array.prototype[@@iterator] and the array iterators' |next| are as
+// they were made. A change of either throws the code away.
+bool
+IonBuilder::arrayIterationIsPlain()
+{
+    NativeObject* arrayProto = script()->global().maybeGetArrayPrototype();
+    NativeObject* iteratorProto = script()->global().maybeGetArrayIteratorPrototype();
+    if (!arrayProto || !iteratorProto)
+        return false;
+
+    jsid iteratorId = SYMBOL_TO_JSID(compartment->runtime()->wellKnownSymbols().iterator);
+    JSObject* values = testSingletonProperty(arrayProto, iteratorId);
+    if (!values || !values->is<JSFunction>() ||
+        !IsSelfHostedFunctionWithName(&values->as<JSFunction>(), names().ArrayValues))
+    {
+        return false;
+    }
+
+    JSObject* next = testSingletonProperty(iteratorProto, NameToId(names().next));
+    if (!next || !next->is<JSFunction>() ||
+        !IsSelfHostedFunctionWithName(&next->as<JSFunction>(), names().ArrayIteratorNext))
+    {
+        return false;
+    }
+
+    // Deleted, or made an accessor, while this code is still being made: the
+    // types stay as they are and only this state tells.
+    return !TypeSet::ObjectKey::get(arrayProto)->property(iteratorId).nonData(constraints()) &&
+           !TypeSet::ObjectKey::get(iteratorProto)->property(NameToId(names().next))
+                .nonData(constraints());
+}
+
+// f(...rest), new C(...rest) or super(...rest) of the array for which
+// isUntouchedRestArray holds: a call with the arguments themselves.
+bool
+IonBuilder::jsop_spreadrest(bool constructing)
+{
+    CallInfo callInfo(alloc(), constructing,
+                      /* ignoresReturnValue = */ !constructing && BytecodeIsPopped(pc));
+    if (constructing)
+        callInfo.setNewTarget(current->pop());
+
+    // A bailout may still ask for the array.
+    current->pop()->setImplicitlyUsedUnchecked();
+
+    MDefinitionVector args(alloc());
+    for (uint32_t i = info().nargs() - 1; i < inlineCallInfo_->argc(); i++) {
+        if (!args.append(inlineCallInfo_->getArg(i)))
+            return false;
+    }
+    if (!callInfo.setArgs(args))
+        return false;
+    callInfo.setThis(current->pop());
+    callInfo.setFun(current->pop());
+
+    JSFunction* target = getSingleCallTarget(callInfo.fun()->resultTypeSet());
+    if (target && constructing && !target->isConstructor())
+        target = nullptr;
+
+    switch (makeInliningDecision(target, callInfo)) {
+      case InliningDecision_Error:
+        return false;
+      case InliningDecision_DontInline:
+      case InliningDecision_WarmUpCountTooLow:
+        break;
+      case InliningDecision_Inline: {
+        callInfo.fun()->setImplicitlyUsedUnchecked();
+        if (target->isSingleton()) {
+            MConstant* constFun = constant(ObjectValue(*target));
+            if (constructing && callInfo.getNewTarget() == callInfo.fun())
+                callInfo.setNewTarget(constFun);
+            callInfo.setFun(constFun);
+        }
+        InliningStatus status = inlineSingleCall(callInfo, target);
+        if (status == InliningStatus_Inlined)
+            return true;
+        if (status == InliningStatus_Error)
+            return false;
+        break;
+      }
+    }
+
+    return makeCall(target, callInfo);
+}
+
 bool
 IonBuilder::jsop_spreadcall()
 {
+    if (isUntouchedRestArray(current->peek(-1)))
+        return jsop_spreadrest(/* constructing = */ false);
+
     // The array was made for this call (JSOP_SPREADCALLARRAY), or it is the
-    // spread array itself, unread by its iterator (JSOP_OPTIMIZE_SPREADCALL):
+    // rest array itself (JSOP_OPTIMIZE_SPREADCALL, or in self-hosted code):
     // either way it is a packed array.
     MDefinition* argArray = current->pop();
     MDefinition* argThis = current->pop();
@@ -7221,6 +7366,9 @@ IonBuilder::jsop_spreadcall()
 bool
 IonBuilder::jsop_spreadnew()
 {
+    if (isUntouchedRestArray(current->peek(-2)) && !script()->failedSpreadCall())
+        return jsop_spreadrest(/* constructing = */ true);
+
     MDefinition* newTarget = current->pop();
     MDefinition* array = current->pop();
     MDefinition* thisv = current->pop();
@@ -8469,7 +8617,11 @@ IonBuilder::jsop_initprop(PropertyName* name)
         // (Jihad: or the |this| of a class field's initialiser, boxed.)
         MOZ_ASSERT(obj->isNullarySharedStub() || obj->type() == MIRType::Object ||
                    obj->type() == MIRType::Value);
-        useSlowPath = true;
+        // A field of a class is stored as an assigned property is, by a known
+        // slot or a cache: neither of them looks for setters for this op.
+        useSlowPath = JSOp(*pc) != JSOP_INITPROP || obj->isNullarySharedStub() ||
+                      obj->type() != MIRType::Object ||
+                      (!info().isAnalysis() && shouldAbortOnPreliminaryGroups(obj));
     }
 
     if (useSlowPath) {
@@ -11590,6 +11742,12 @@ IonBuilder::jsop_rest()
     if (!jsop_newarray(numRest))
         return false;
 
+    if (current->peek(-1)->isNewArray() &&
+        templateObject->staticPrototype() == script()->global().maybeGetArrayPrototype())
+    {
+        restArray_ = current->peek(-1);
+    }
+
     if (numRest == 0) {
         // No more updating to do. (Note that in this one case the length from
         // the template object is already correct.)
@@ -11599,6 +11757,7 @@ IonBuilder::jsop_rest()
     MDefinition *array = current->peek(-1);
     MElements* elements = MElements::New(alloc(), array);
     current->add(elements);
+    restElements_ = elements;
 
     // Unroll the argument copy loop. We don't need to do any bounds or hole
     // checking here.
@@ -13453,7 +13612,7 @@ IonBuilder::jsop_setprop(PropertyName* name)
         return resumeAfter(ins);
     }
 
-    if (!forceInlineCaches()) {
+    if (!forceInlineCaches() && JSOp(*pc) != JSOP_INITPROP) {
         // Try to inline a common property setter, or make a call.
         trackOptimizationAttempt(TrackedStrategy::SetProp_CommonSetter);
         if (!setPropTryCommonSetter(&emitted, obj, name, value) || emitted)
@@ -13735,6 +13894,12 @@ IonBuilder::setPropTryDefiniteSlot(bool* emitted, MDefinition* obj,
         trackOptimizationOutcome(TrackedOutcome::NeedsTypeBarrier);
         return true;
     }
+
+    // A field's definition is not a plain store where the property is there
+    // already but sealed or hidden, which a base class may bring about and
+    // the types do not tell. The shapes below do.
+    if (JSOp(*pc) == JSOP_INITPROP)
+        return true;
 
     uint32_t nfixed;
     uint32_t slot = getDefiniteSlot(obj->resultTypeSet(), name, &nfixed);

@@ -2393,6 +2393,8 @@ class ICCall_Fallback : public ICMonitoredFallbackStub
             (static_cast<int32_t>(ICStub::Call_Fallback) << 1) |
             (0 << 17) | // spread
             (1 << 18);  // constructing
+        static const int32_t BASELINE_SPREAD_CALL_KEY = BASELINE_CALL_KEY | (1 << 17);
+        static const int32_t BASELINE_SPREAD_CONSTRUCT_KEY = BASELINE_CONSTRUCT_KEY | (1 << 17);
 
       protected:
         bool isConstructing_;

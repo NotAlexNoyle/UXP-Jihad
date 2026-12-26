@@ -92,7 +92,7 @@ MResumePoint::writeRecoverData(CompactBufferWriter& writer) const
                 // include the this. When inlining that is not included.  So the
                 // exprStackSlots will be one less.
                 MOZ_ASSERT(stackDepth - exprStack <= 1);
-            } else if (JSOp(*bailPC) != JSOP_FUNAPPLY &&
+            } else if (JSOp(*bailPC) != JSOP_FUNAPPLY && !IsSpreadCallPC(bailPC) &&
                        !IsGetPropPC(bailPC) && !IsSetPropPC(bailPC))
             {
                 // For fun.apply({}, arguments) the reconstructStackDepth will

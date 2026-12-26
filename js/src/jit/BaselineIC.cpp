@@ -4575,7 +4575,10 @@ DoSetPropFallback(JSContext* cx, BaselineFrame* frame, ICSetProp_Fallback* stub_
     // failed to attach a stub is one of those temporary reasons, since we might
     // end up attaching a stub for the exact same access later.
     bool isTemporarilyUnoptimizable = false;
-    if (stub->numOptimizedStubs() < ICSetProp_Fallback::MAX_OPTIMIZED_STUBS &&
+    // A definition ({x: 1}, a class's field or method) never calls a setter.
+    bool isInit = op == JSOP_INITPROP || op == JSOP_INITLOCKEDPROP || op == JSOP_INITHIDDENPROP;
+    if (!isInit &&
+        stub->numOptimizedStubs() < ICSetProp_Fallback::MAX_OPTIMIZED_STUBS &&
         lhs.isObject() &&
         !TryAttachSetAccessorPropStub(cx, script, pc, stub, obj, oldGuard, name, id,
                                       rhs, &attached, &isTemporarilyUnoptimizable))
@@ -4583,10 +4586,7 @@ DoSetPropFallback(JSContext* cx, BaselineFrame* frame, ICSetProp_Fallback* stub_
         return false;
     }
 
-    if (op == JSOP_INITPROP ||
-        op == JSOP_INITLOCKEDPROP ||
-        op == JSOP_INITHIDDENPROP)
-    {
+    if (isInit) {
         if (!InitPropertyOperation(cx, op, obj, name, rhs))
             return false;
     } else if (op == JSOP_SETNAME ||
@@ -6414,10 +6414,10 @@ ICCall_Fallback::Compiler::generateStubCode(MacroAssembler& masm)
 
     AllocatableGeneralRegisterSet regs(availableGeneralRegs(0));
 
-    if (MOZ_UNLIKELY(isSpread_)) {
-        // Push a stub frame so that we can perform a non-tail call.
-        enterStubFrame(masm, R1.scratchReg());
+    // Push a stub frame so that we can perform a non-tail call.
+    enterStubFrame(masm, R1.scratchReg());
 
+    if (MOZ_UNLIKELY(isSpread_)) {
         // Use BaselineFrameReg instead of BaselineStackReg, because
         // BaselineFrameReg and BaselineStackReg hold the same value just after
         // calling enterStubFrame.
@@ -6443,30 +6443,20 @@ ICCall_Fallback::Compiler::generateStubCode(MacroAssembler& masm)
 
         if (!callVM(DoSpreadCallFallbackInfo, masm))
             return false;
+    } else {
+        regs.take(R0.scratchReg()); // argc.
 
-        leaveStubFrame(masm);
-        EmitReturnFromIC(masm);
+        pushCallArguments(masm, regs, R0.scratchReg(), /* isJitCall = */ false, isConstructing_);
 
-        // SPREADCALL is not yet supported in Ion, so do not generate asmcode for
-        // bailout.
-        return true;
+        masm.push(masm.getStackPointer());
+        masm.push(R0.scratchReg());
+        masm.push(ICStubReg);
+
+        PushStubPayload(masm, R0.scratchReg());
+
+        if (!callVM(DoCallFallbackInfo, masm))
+            return false;
     }
-
-    // Push a stub frame so that we can perform a non-tail call.
-    enterStubFrame(masm, R1.scratchReg());
-
-    regs.take(R0.scratchReg()); // argc.
-
-    pushCallArguments(masm, regs, R0.scratchReg(), /* isJitCall = */ false, isConstructing_);
-
-    masm.push(masm.getStackPointer());
-    masm.push(R0.scratchReg());
-    masm.push(ICStubReg);
-
-    PushStubPayload(masm, R0.scratchReg());
-
-    if (!callVM(DoCallFallbackInfo, masm))
-        return false;
 
     uint32_t framePushed = masm.framePushed();
     leaveStubFrame(masm);
@@ -6517,11 +6507,8 @@ ICCall_Fallback::Compiler::generateStubCode(MacroAssembler& masm)
 void
 ICCall_Fallback::Compiler::postGenerateStubCode(MacroAssembler& masm, Handle<JitCode*> code)
 {
-    if (MOZ_UNLIKELY(isSpread_))
-        return;
-
     cx->compartment()->jitCompartment()->initBaselineCallReturnAddr(code->raw() + returnOffset_,
-                                                                    isConstructing_);
+                                                                    isConstructing_, isSpread_);
 }
 
 typedef bool (*CreateThisFn)(JSContext* cx, HandleObject callee, HandleObject newTarget,

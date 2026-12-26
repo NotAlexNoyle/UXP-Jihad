@@ -3582,6 +3582,15 @@ SetPropertyIC::tryAttachNative(JSContext* cx, HandleScript outerScript, IonScrip
     bool checkTypeset = false;
     NativeSetPropCacheability canCache = CanAttachNativeSetProp(cx, obj, id, value(), needsTypeBarrier(),
                                                                 &holder, &shape, &checkTypeset);
+    if (JSOp(*pc()) == JSOP_INITPROP) {
+        // (As in tryAttachStub; and what is there must be what is defined.)
+        if (canCache == CanAttachCallSetter ||
+            (canCache == CanAttachSetSlot && shape->attributes() != JSPROP_ENUMERATE))
+        {
+            return true;
+        }
+    }
+
     switch (canCache) {
       case CanAttachNone:
         return true;
@@ -3643,6 +3652,10 @@ SetPropertyIC::tryAttachStub(JSContext* cx, HandleScript outerScript, IonScript*
 
     // Fail cache emission if the object is frozen
     if (obj->is<NativeObject>() && obj->as<NativeObject>().getElementsHeader()->isFrozen())
+        return true;
+
+    // A field of a class is defined, not set: no proxy's set and no setter.
+    if (JSOp(*pc()) == JSOP_INITPROP && obj->is<ProxyObject>())
         return true;
 
     bool nameOrSymbol;
@@ -3766,6 +3779,10 @@ SetPropertyIC::update(JSContext* cx, HandleScript outerScript, size_t cacheIndex
         cache.getScriptedLocation(&script, &pc);
         MOZ_ASSERT(!script->hasNonSyntacticScope());
         InitGlobalLexicalOperation(cx, &cx->global()->lexicalEnvironment(), script, pc, value);
+    } else if (JSOp(*cache.pc()) == JSOP_INITPROP) {
+        RootedPropertyName name(cx, idval.toString()->asAtom().asPropertyName());
+        if (!InitPropertyOperation(cx, JSOP_INITPROP, obj, name, value))
+            return false;
     } else if (*cache.pc() == JSOP_SETELEM || *cache.pc() == JSOP_STRICTSETELEM) {
         if (!SetObjectElement(cx, obj, idval, value, cache.strict()))
             return false;

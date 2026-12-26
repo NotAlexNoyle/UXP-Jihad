@@ -448,7 +448,7 @@ class JitCompartment
 
     // Keep track of offset into various baseline stubs' code at return
     // point from called script.
-    void* baselineCallReturnAddrs_[2];
+    void* baselineCallReturnAddrs_[4];
     void* baselineGetPropReturnAddr_;
     void* baselineSetPropReturnAddr_;
 
@@ -499,13 +499,13 @@ class JitCompartment
         MOZ_ASSERT(!p);
         return cacheIRStubCodes_->add(p, Move(key), stubCode);
     }
-    void initBaselineCallReturnAddr(void* addr, bool constructing) {
-        MOZ_ASSERT(baselineCallReturnAddrs_[constructing] == nullptr);
-        baselineCallReturnAddrs_[constructing] = addr;
+    void initBaselineCallReturnAddr(void* addr, bool constructing, bool spread) {
+        MOZ_ASSERT(baselineCallReturnAddrs_[constructing + 2 * spread] == nullptr);
+        baselineCallReturnAddrs_[constructing + 2 * spread] = addr;
     }
-    void* baselineCallReturnAddr(bool constructing) {
-        MOZ_ASSERT(baselineCallReturnAddrs_[constructing] != nullptr);
-        return baselineCallReturnAddrs_[constructing];
+    void* baselineCallReturnAddr(bool constructing, bool spread) {
+        MOZ_ASSERT(baselineCallReturnAddrs_[constructing + 2 * spread] != nullptr);
+        return baselineCallReturnAddrs_[constructing + 2 * spread];
     }
     void initBaselineGetPropReturnAddr(void* addr) {
         MOZ_ASSERT(baselineGetPropReturnAddr_ == nullptr);

@@ -186,6 +186,22 @@ IsIonInlinablePC(jsbytecode* pc) {
     return IsCallPC(pc) || IsGetPropPC(pc) || IsSetPropPC(pc);
 }
 
+// f(...array), new C(...array) or super(...array).
+inline bool
+IsSpreadCallPC(jsbytecode* pc) {
+    return IsCallPC(pc) && IsSpreadOp(JSOp(*pc));
+}
+
+// How many arguments an inlined f(...rest) passes on: Ion inlines at a spread
+// call only if what is spread is the calling function's own rest array, as it
+// was made (see IonBuilder::isUntouchedRestArray).
+inline unsigned
+NumRestArguments(JSFunction* caller, unsigned numActualArgs) {
+    MOZ_ASSERT(caller->nargs() > 0);
+    unsigned formals = caller->nargs() - 1;
+    return numActualArgs > formals ? numActualArgs - formals : 0;
+}
+
 inline bool
 TooManyActualArguments(unsigned nargs)
 {
