@@ -3359,7 +3359,7 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
       // whole path, composed in full at the page's rate and read by nobody; now nothing is drawn (`quiet` below)
       if (total == 0 && dfNCols == 0) dfFits = true;
       if (dfFits) {
-        aReq->lo = iv[0][0]; aReq->hi = iv[0][1];
+        aReq->lo = n > 0 ? iv[0][0] : 0; aReq->hi = n > 0 ? iv[0][1] : 0;   // (none: a quiet frame)
         aReq->lo2 = n > 1 ? iv[1][0] : 0; aReq->hi2 = n > 1 ? iv[1][1] : 0;
         aReq->nCols = dfNCols;
         memcpy(aReq->cols, dfCols, sizeof(dfCols));
