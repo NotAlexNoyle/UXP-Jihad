@@ -387,7 +387,7 @@ class IonBuilder
     JSObject* getSingletonPrototype(JSObject* target);
     JSObject* constantObject(MDefinition* def);
 
-    MDefinition* createThisScripted(MDefinition* callee, MDefinition* newTarget);
+    MDefinition* createThisScripted(MDefinition* callee, MDefinition* newTarget, bool otherTarget);
     MDefinition* createThisScriptedSingleton(JSFunction* target, MDefinition* callee,
                                              JSObject* newTarget = nullptr);
     MDefinition* createThisScriptedBaseline(MDefinition* callee);

@@ -959,18 +959,15 @@ CodeGenerator::visitValueToString(LValueToString* lir)
         masm.bind(&notBoolean);
     }
 
-    // Object
-    if (lir->mir()->input()->mightBeType(MIRType::Object)) {
-        // Bail.
-        MOZ_ASSERT(lir->mir()->fallible());
+    // Object and symbol, of which the one may run code and the other throws:
+    // bail.
+    if (lir->mir()->fallible()) {
         Label bail;
-        masm.branchTestObject(Assembler::Equal, tag, &bail);
+        if (lir->mir()->input()->mightBeType(MIRType::Object))
+            masm.branchTestObject(Assembler::Equal, tag, &bail);
+        if (lir->mir()->input()->mightBeType(MIRType::Symbol))
+            masm.branchTestSymbol(Assembler::Equal, tag, &bail);
         bailoutFrom(&bail, lir->snapshot());
-    }
-
-    // Symbol
-    if (lir->mir()->input()->mightBeType(MIRType::Symbol)) {
-        masm.branchTestSymbol(Assembler::Equal, tag, ool->entry());
     }
 
     // BigInt

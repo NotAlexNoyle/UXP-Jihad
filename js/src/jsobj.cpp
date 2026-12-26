@@ -923,6 +923,20 @@ CreateThisForFunctionWithGroup(JSContext* cx, HandleObjectGroup group,
     return NewObjectWithGroup<PlainObject>(cx, group, allocKind, newKind);
 }
 
+ObjectGroup*
+js::NewGroupForThis(ExclusiveContext* cx, JSObject* callee, JSObject* newTarget, JSObject* proto)
+{
+    // The group of what |new F| makes knows the properties F's script gives it,
+    // and its objects are made with them. Those another constructor makes for F
+    // (Reflect.construct) have none of them, so that group is not theirs; a
+    // derived class's gives none, for its object is made by super().
+    bool own = callee == newTarget ||
+               (newTarget->is<JSFunction>() && newTarget->as<JSFunction>().isInterpreted() &&
+                newTarget->as<JSFunction>().isDerivedClassConstructor());
+    return ObjectGroup::defaultNewGroup(cx, own ? nullptr : &PlainObject::class_, TaggedProto(proto),
+                                        own ? newTarget : nullptr);
+}
+
 JSObject*
 js::CreateThisForFunctionWithProto(JSContext* cx, HandleObject callee, HandleObject newTarget,
                                    HandleObject proto, NewObjectKind newKind /* = GenericObject */)
@@ -930,8 +944,7 @@ js::CreateThisForFunctionWithProto(JSContext* cx, HandleObject callee, HandleObj
     RootedObject res(cx);
 
     if (proto) {
-        RootedObjectGroup group(cx, ObjectGroup::defaultNewGroup(cx, nullptr, TaggedProto(proto),
-                                                                 newTarget));
+        RootedObjectGroup group(cx, NewGroupForThis(cx, callee, newTarget, proto));
         if (!group)
             return nullptr;
 
@@ -942,8 +955,7 @@ js::CreateThisForFunctionWithProto(JSContext* cx, HandleObject callee, HandleObj
             if (regenerate) {
                 // The script was analyzed successfully and may have changed
                 // the new type table, so refetch the group.
-                group = ObjectGroup::defaultNewGroup(cx, nullptr, TaggedProto(proto),
-                                                     newTarget);
+                group = NewGroupForThis(cx, callee, newTarget, proto);
                 MOZ_ASSERT(group && group->newScript());
             }
         }

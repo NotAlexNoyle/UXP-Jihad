@@ -6568,6 +6568,8 @@ IonBuilder::inlineCalls(CallInfo& callInfo, const ObjectVector& targets, BoolVec
         if (!inlineInfo.init(callInfo))
             return false;
         inlineInfo.popFormals(inlineBlock);
+        if (inlineInfo.constructing() && inlineInfo.getNewTarget() == inlineInfo.fun())
+            inlineInfo.setNewTarget(funcDef);
         inlineInfo.setFun(funcDef);
 
         if (maybeCache) {
@@ -6808,7 +6810,7 @@ IonBuilder::createCallObject(MDefinition* callee, MDefinition* env)
 }
 
 MDefinition*
-IonBuilder::createThisScripted(MDefinition* callee, MDefinition* newTarget)
+IonBuilder::createThisScripted(MDefinition* callee, MDefinition* newTarget, bool otherTarget)
 {
     // Get callee.prototype.
     //
@@ -6835,9 +6837,9 @@ IonBuilder::createThisScripted(MDefinition* callee, MDefinition* newTarget)
     }
     current->add(getProto);
 
-    // A super() whose new.target has no object there is left to Baseline, once
-    // met: it would leave the code every time.
-    if (JSOp(*pc) == JSOP_SUPERCALL || JSOp(*pc) == JSOP_SPREADSUPERCALL) {
+    // Another new.target that has no object there is left to Baseline, once met:
+    // it would leave the code every time.
+    if (otherTarget) {
         getProto = MUnbox::New(alloc(), getProto, MIRType::Object, MUnbox::Fallible,
                                Bailout_SpreadCall);
         current->add(getProto);
@@ -6967,17 +6969,23 @@ IonBuilder::createThisScriptedBaseline(MDefinition* callee)
 MDefinition*
 IonBuilder::createThis(JSFunction* target, MDefinition* callee, MDefinition* newTarget)
 {
-    // An odd new.target of super() is left to Baseline, once met.
-    bool isSuperCall = JSOp(*pc) == JSOP_SUPERCALL || JSOp(*pc) == JSOP_SPREADSUPERCALL;
-    if (isSuperCall && !(target && (target->isNative() ||
+    // The object is of the callee's class only where the callee is new.target:
+    // not in super(), and not in Reflect.construct(callee, args, another).
+    JSObject* constructor = constantObject(newTarget);
+    bool otherTarget = JSOp(*pc) == JSOP_SUPERCALL || JSOp(*pc) == JSOP_SPREADSUPERCALL ||
+                       (callee != newTarget &&
+                        !(constructor && (constructor == constantObject(callee) ||
+                                          (constructor == target && target->isSingleton()))));
+
+    // An odd one of those is left to Baseline, once met.
+    if (otherTarget && !(target && (target->isNative() ||
                                     target->isBoundFunction() ||
                                     target->isDerivedClassConstructor())))
     {
         if (script()->failedSpreadCall()) {
-            abort("super() whose new.target is no ordinary function");
+            abort("new.target is another and no ordinary function");
             return nullptr;
         }
-        JSObject* constructor = constantObject(newTarget);
         if (!constructor || !constructor->is<JSFunction>() ||
             !constructor->as<JSFunction>().isInterpreted() ||
             !constructor->as<JSFunction>().isConstructor())
@@ -6988,7 +6996,7 @@ IonBuilder::createThis(JSFunction* target, MDefinition* callee, MDefinition* new
 
     // Create |this| for unknown target.
     if (!target) {
-        if (JSOp(*pc) == JSOP_NEW) {
+        if (JSOp(*pc) == JSOP_NEW && !otherTarget) {
             if (MDefinition* createThis = createThisScriptedBaseline(callee))
                 return createThis;
         }
@@ -7016,9 +7024,8 @@ IonBuilder::createThis(JSFunction* target, MDefinition* callee, MDefinition* new
         return constant(MagicValue(JS_UNINITIALIZED_LEXICAL));
     }
 
-    // Try baking in the prototype. A super call makes the object of the class
-    // |new| was used with, not one of the callee's.
-    if (!isSuperCall) {
+    // Try baking in the prototype.
+    if (!otherTarget) {
         if (MDefinition* createThis = createThisScriptedSingleton(target, callee))
             return createThis;
 
@@ -7026,7 +7033,7 @@ IonBuilder::createThis(JSFunction* target, MDefinition* callee, MDefinition* new
             if (MDefinition* createThis = createThisScriptedBaseline(callee))
                 return createThis;
         }
-    } else if (JSObject* constructor = constantObject(newTarget)) {
+    } else if (constructor) {
         if (constructor->is<JSFunction>() && constructor->as<JSFunction>().isInterpreted() &&
             constructor->isSingleton())
         {
@@ -7035,7 +7042,7 @@ IonBuilder::createThis(JSFunction* target, MDefinition* callee, MDefinition* new
         }
     }
 
-    return createThisScripted(callee, newTarget);
+    return createThisScripted(callee, newTarget, otherTarget);
 }
 
 bool

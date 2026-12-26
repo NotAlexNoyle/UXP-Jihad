@@ -1126,6 +1126,11 @@ GetPrototypeFromConstructor(JSContext* cx, js::HandleObject newTarget, js::Mutab
 extern bool
 GetPrototypeFromCallableConstructor(JSContext* cx, const CallArgs& args, js::MutableHandleObject proto);
 
+// The group of the |this| object with |proto| that |callee| is called with when
+// |newTarget| is new.target.
+extern ObjectGroup*
+NewGroupForThis(ExclusiveContext* cx, JSObject* callee, JSObject* newTarget, JSObject* proto);
+
 // Specialized call for constructing |this| with a known function callee,
 // and a known prototype.
 extern JSObject*

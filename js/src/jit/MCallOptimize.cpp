@@ -63,6 +63,16 @@ IonBuilder::inlineNativeCall(CallInfo& callInfo, JSFunction* target)
         return InliningStatus_NotInlined;
     }
 
+    // What is compiled in place is of the native's own class, and not of that of
+    // another new.target (Reflect.construct).
+    if (callInfo.constructing() && callInfo.getNewTarget() != callInfo.fun()) {
+        JSObject* newTarget = constantObject(callInfo.getNewTarget());
+        if (!newTarget || newTarget != target) {
+            trackOptimizationOutcome(TrackedOutcome::CantInlineNativeBadForm);
+            return InliningStatus_NotInlined;
+        }
+    }
+
     // Default failure reason is observing an unsupported type.
     trackOptimizationOutcome(TrackedOutcome::CantInlineNativeBadType);
 
@@ -547,6 +557,9 @@ IonBuilder::inlineArray(CallInfo& callInfo)
                                             arg);
             current->add(ins);
             current->push(ins);
+            // It throws for a negative length.
+            if (!resumeAfter(ins))
+                return InliningStatus_Error;
             return InliningStatus_Inlined;
         }
 
@@ -3498,6 +3511,9 @@ IonBuilder::inlineDataViewGet(CallInfo& callInfo, Scalar::Type type)
                                           type, returnType);
     current->add(ins);
     current->push(ins);
+    // It throws where the index is outside: what a catch sees is the state here.
+    if (!resumeAfter(ins))
+        return InliningStatus_Error;
     return InliningStatus_Inlined;
 }
 

@@ -5749,8 +5749,7 @@ TryAttachCallStub(JSContext* cx, ICCall_Fallback* stub, HandleScript script, jsb
             }
 
             if (protov.isObject()) {
-                TaggedProto proto(&protov.toObject());
-                ObjectGroup* group = ObjectGroup::defaultNewGroup(cx, nullptr, proto, newTarget);
+                ObjectGroup* group = NewGroupForThis(cx, fun, newTarget, &protov.toObject());
                 if (!group)
                     return false;
 

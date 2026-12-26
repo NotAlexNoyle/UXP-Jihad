@@ -4529,7 +4529,7 @@ class MToString :
     }
 
     bool fallible() const {
-        return input()->mightBeType(MIRType::Object);
+        return input()->mightBeType(MIRType::Object) || input()->mightBeType(MIRType::Symbol);
     }
 
     ALLOW_CLONE(MToString)
