@@ -1649,9 +1649,11 @@ bool
 GCRuntime::shouldCompact()
 {
     // Compact on shrinking GC if enabled, but skip compacting in incremental
-    // GCs if we are currently animating.
+    // GCs if we are currently animating. One whose slices follow each other
+    // without a pause (collectUnlessStopped) is not such a one.
     return invocationKind == GC_SHRINK && isCompactingGCEnabled() &&
-        (!isIncremental || rt->lastAnimationTime + PRMJ_USEC_PER_SEC < PRMJ_Now());
+        (!isIncremental || slicesTogether ||
+         rt->lastAnimationTime + PRMJ_USEC_PER_SEC < PRMJ_Now());
 }
 
 void
@@ -6207,15 +6209,17 @@ GCRuntime::collectUnlessStopped(JSGCInvocationKind gckind, JS::gcreason::Reason 
             return false;
         }
 
-        // What is swept in the background is waited for here: a slice would
-        // only look, and end.
-        if (state() == State::Finalize) {
-            bool sweeping;
-            {
+        // What is swept or given back in the background is waited for here: a
+        // slice would only look, and end.
+        if (state() == State::Finalize || state() == State::Decommit) {
+            bool working;
+            if (state() == State::Decommit) {
+                working = decommitTask.isRunning();
+            } else {
                 AutoLockGC lock(rt);
-                sweeping = isBackgroundSweeping();
+                working = isBackgroundSweeping();
             }
-            if (sweeping) {
+            if (working) {
 #ifdef XP_WIN
                 Sleep(1);
 #else
