@@ -652,7 +652,7 @@ JSObject* NewArrayIterator(JSContext* cx);
 [[nodiscard]] bool
 SpreadCall(JSContext* cx, HandleValue callee, HandleObject array, HandleValue last,
            MutableHandleValue res);
-JSObject* NewLexicalEnvironment(JSContext* cx, HandleObject enclosing, Handle<LexicalScope*> scope);
+JSObject* NewLexicalEnvironment(JSContext* cx, HandleObject enclosing, HandleScope scope);
 JSObject* CopyLexicalEnvironment(JSContext* cx, HandleObject env, bool copySlots);
 JSObject* NewSingletonCallObject(JSContext* cx, HandleShape shape);
 JSObject* NewStringObject(JSContext* cx, HandleString str);

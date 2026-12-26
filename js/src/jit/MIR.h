@@ -11912,16 +11912,17 @@ class MNewArrayIterator : public MNullaryInstruction
     }
 };
 
-// Push the environment of a block onto the environment chain. The second operand
-// is an environment of the block to copy: a constant, so that one left out by
+// Push the environment of a block, or that of the variables of a function's body
+// where its parameters have one of their own, onto the environment chain. The
+// second operand is an environment of the same scope to copy: a constant, so that one left out by
 // scalar replacement can be made on a bailout.
 class MNewLexicalEnvironment
   : public MBinaryInstruction,
     public SingleObjectPolicy::Data
 {
-    CompilerGCPointer<LexicalScope*> scope_;
+    CompilerGCPointer<Scope*> scope_;
 
-    MNewLexicalEnvironment(MDefinition* enclosing, MConstant* templateConst, LexicalScope* scope)
+    MNewLexicalEnvironment(MDefinition* enclosing, MConstant* templateConst, Scope* scope)
       : MBinaryInstruction(enclosing, templateConst),
         scope_(scope)
     {
@@ -11933,7 +11934,7 @@ class MNewLexicalEnvironment
     TRIVIAL_NEW_WRAPPERS
     NAMED_OPERANDS((0, enclosing))
 
-    LexicalScope* scope() const {
+    Scope* scope() const {
         return scope_;
     }
     JSObject* templateObject() const {

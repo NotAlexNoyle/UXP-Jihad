@@ -5892,7 +5892,7 @@ CodeGenerator::visitNewArrayIterator(LNewArrayIterator* lir)
     masm.bind(ool->rejoin());
 }
 
-typedef JSObject* (*NewLexicalEnvironmentFn)(JSContext*, HandleObject, Handle<LexicalScope*>);
+typedef JSObject* (*NewLexicalEnvironmentFn)(JSContext*, HandleObject, HandleScope);
 static const VMFunction NewLexicalEnvironmentInfo =
     FunctionInfo<NewLexicalEnvironmentFn>(NewLexicalEnvironment, "NewLexicalEnvironment");
 

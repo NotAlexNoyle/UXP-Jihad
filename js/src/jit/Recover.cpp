@@ -1492,10 +1492,14 @@ bool
 RNewLexicalEnvironment::recover(JSContext* cx, SnapshotIterator& iter) const
 {
     RootedObject enclosing(cx, &iter.read().toObject());
-    Rooted<LexicalScope*> scope(cx, &iter.read().toObject().as<LexicalEnvironmentObject>().scope());
+    JSObject& templateObject = iter.read().toObject();
+    RootedScope scope(cx);
+    if (templateObject.is<VarEnvironmentObject>())
+        scope = &templateObject.as<VarEnvironmentObject>().scope();
+    else
+        scope = &templateObject.as<LexicalEnvironmentObject>().scope();
 
-    JSObject* resultObject = LexicalEnvironmentObject::create(cx, scope, enclosing,
-                                                              gc::DefaultHeap);
+    JSObject* resultObject = NewLexicalEnvironment(cx, enclosing, scope);
     if (!resultObject)
         return false;
 
@@ -1552,11 +1556,12 @@ RObjectState::recover(JSContext* cx, SnapshotIterator& iter) const
         RootedNativeObject nativeObject(cx, &object->as<NativeObject>());
         MOZ_ASSERT(nativeObject->slotSpan() == numSlots());
 
-        bool isLexicalEnv = nativeObject->is<LexicalEnvironmentObject>();
+        bool hasScopeSlot = nativeObject->is<LexicalEnvironmentObject>() ||
+                            nativeObject->is<VarEnvironmentObject>();
         for (size_t i = 0; i < numSlots(); i++) {
             val = iter.read();
             // See MObjectState::initFromTemplateObject.
-            if (isLexicalEnv && i == LexicalEnvironmentObject::scopeSlot())
+            if (hasScopeSlot && i == LexicalEnvironmentObject::scopeSlot())
                 continue;
             nativeObject->setSlot(i, val);
         }

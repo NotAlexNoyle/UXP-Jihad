@@ -326,8 +326,21 @@ VarEnvironmentObject::create(JSContext* cx, HandleShape shape, HandleObject encl
     MOZ_ASSERT(!env->inDictionaryMode());
     MOZ_ASSERT(env->isDelegate());
 
-    env->initEnclosingEnvironment(enclosing);
+    if (enclosing)
+        env->initEnclosingEnvironment(enclosing);
 
+    return env;
+}
+
+/* static */ VarEnvironmentObject*
+VarEnvironmentObject::create(JSContext* cx, HandleScope scope, HandleObject enclosing,
+                             gc::InitialHeap heap)
+{
+    RootedShape shape(cx, scope->environmentShape());
+    VarEnvironmentObject* env = create(cx, shape, enclosing, heap);
+    if (!env)
+        return nullptr;
+    env->initScope(scope);
     return env;
 }
 
@@ -351,12 +364,7 @@ VarEnvironmentObject::create(JSContext* cx, HandleScope scope, AbstractFramePtr 
     RootedScript script(cx, frame.script());
     RootedObject envChain(cx, frame.environmentChain());
     gc::InitialHeap heap = script->treatAsRunOnce() ? gc::TenuredHeap : gc::DefaultHeap;
-    RootedShape shape(cx, scope->environmentShape());
-    VarEnvironmentObject* env = create(cx, shape, envChain, heap);
-    if (!env)
-        return nullptr;
-    env->initScope(scope);
-    return env;
+    return create(cx, scope, envChain, heap);
 }
 
 /* static */ VarEnvironmentObject*

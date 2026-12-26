@@ -692,11 +692,10 @@ InitFromBailout(JSContext* cx, HandleScript caller, jsbytecode* callerPC,
             envChain = &v.toObject();
 
             // Once Ion has set the slot (see initEnvironmentChain) it holds the
-            // whole initial environment, or a block's environment inside it.
-            if (fun && fun->needsSomeEnvironmentObject()) {
-                MOZ_ASSERT(!fun->needsExtraBodyVarEnvironment());
+            // whole initial environment, or one of the body's inside it: that
+            // of its variables, or a block's.
+            if (fun && fun->needsFunctionEnvironmentObjects())
                 flags |= BaselineFrame::HAS_INITIAL_ENV;
-            }
         } else {
             MOZ_ASSERT(v.isUndefined() || v.isMagic(JS_OPTIMIZED_OUT));
 

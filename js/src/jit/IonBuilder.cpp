@@ -1283,11 +1283,6 @@ IonBuilder::initEnvironmentChain(MDefinition* callee)
                     return false;
             }
 
-            // TODO: Parameter expression-induced extra var environment not
-            // yet handled.
-            if (fun->needsExtraBodyVarEnvironment())
-                return abort("Extra var environment unsupported");
-
             if (fun->needsCallObject()) {
                 env = createCallObject(callee, env);
                 if (!env)
@@ -2298,6 +2293,16 @@ IonBuilder::inspectOpcode(JSOp op)
       case JSOP_IS_CONSTRUCTING:
         pushConstant(MagicValue(JS_IS_CONSTRUCTING));
         return true;
+
+      case JSOP_PUSHVARENV:
+        // The variables of a function's body whose parameters have expressions,
+        // and are never popped. Those a direct eval may add to are left alone.
+        if (script()->getScope(GET_UINT32_INDEX(pc))->kind() != ScopeKind::FunctionBodyVar ||
+            script()->funHasExtensibleScope())
+        {
+            return abort("Variables' environment that may grow");
+        }
+        return jsop_pushlexicalenv(GET_UINT32_INDEX(pc));
 
       case JSOP_PUSHLEXICALENV:
         return jsop_pushlexicalenv(GET_UINT32_INDEX(pc));
@@ -14997,13 +15002,18 @@ IonBuilder::jsop_iterend()
 // is built on the main thread, where one can be made; it is made once a use of
 // the scope in a compilation, and kept by the code.
 MConstant*
-IonBuilder::lexicalEnvironmentTemplate(LexicalScope* scopeArg)
+IonBuilder::environmentTemplate(Scope* scopeArg)
 {
     JSContext* cx = GetJitContext()->cx;
     MOZ_ASSERT(cx);
-    Rooted<LexicalScope*> scope(cx, scopeArg);
-    LexicalEnvironmentObject* env =
-        LexicalEnvironmentObject::createTemplateObject(cx, scope, nullptr, gc::TenuredHeap);
+    RootedScope scope(cx, scopeArg);
+    JSObject* env;
+    if (scope->is<VarScope>()) {
+        env = VarEnvironmentObject::create(cx, scope, nullptr, gc::TenuredHeap);
+    } else {
+        env = LexicalEnvironmentObject::createTemplateObject(cx, scope.as<LexicalScope>(), nullptr,
+                                                             gc::TenuredHeap);
+    }
     if (!env) {
         cx->recoverFromOutOfMemory();
         abortReason_ = AbortReason_Alloc;
@@ -15019,8 +15029,8 @@ IonBuilder::jsop_pushlexicalenv(uint32_t index)
 {
     MOZ_ASSERT(analysis().usesEnvironmentChain());
 
-    LexicalScope* scope = &script()->getScope(index)->as<LexicalScope>();
-    MConstant* templateConst = lexicalEnvironmentTemplate(scope);
+    Scope* scope = script()->getScope(index);
+    MConstant* templateConst = environmentTemplate(scope);
     if (!templateConst)
         return false;
     MNewLexicalEnvironment* env =
@@ -15052,7 +15062,7 @@ IonBuilder::jsop_copylexicalenv(bool copySlots)
     MOZ_ASSERT(analysis().usesEnvironmentChain());
 
     LexicalScope* scope = &script()->innermostScope(pc)->as<LexicalScope>();
-    MConstant* templateConst = lexicalEnvironmentTemplate(scope);
+    MConstant* templateConst = environmentTemplate(scope);
     if (!templateConst)
         return false;
     MCopyLexicalEnvironment* env =

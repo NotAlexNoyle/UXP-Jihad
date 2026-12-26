@@ -820,7 +820,7 @@ class IonBuilder
     [[nodiscard]] bool jsop_spreadcall();
     [[nodiscard]] bool jsop_optimize_spreadcall();
     [[nodiscard]] bool jsop_pushlexicalenv(uint32_t index);
-    MConstant* lexicalEnvironmentTemplate(LexicalScope* scope);
+    MConstant* environmentTemplate(Scope* scope);
     void jsop_poplexicalenv();
     [[nodiscard]] bool jsop_copylexicalenv(bool copySlots);
     [[nodiscard]] bool jsop_initelem_getter_setter();

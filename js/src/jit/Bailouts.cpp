@@ -262,10 +262,6 @@ jit::EnsureHasEnvironmentObjects(JSContext* cx, AbstractFramePtr fp)
     MOZ_ASSERT(!fp.isEvalFrame());
 
     if (fp.isFunctionFrame()) {
-        // Ion does not handle extra var environments due to parameter
-        // expressions yet.
-        MOZ_ASSERT(!fp.callee()->needsExtraBodyVarEnvironment());
-
         if (!fp.hasInitialEnvironment() && fp.callee()->needsFunctionEnvironmentObjects()) {
             if (!fp.initFunctionEnvironmentObjects(cx))
                 return false;

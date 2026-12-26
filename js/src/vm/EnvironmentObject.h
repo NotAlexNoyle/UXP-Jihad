@@ -366,6 +366,9 @@ class VarEnvironmentObject : public EnvironmentObject
     static const Class class_;
 
     static VarEnvironmentObject* create(JSContext* cx, HandleScope scope, AbstractFramePtr frame);
+    // Without |enclosing|: a template, for compiled code to copy.
+    static VarEnvironmentObject* create(JSContext* cx, HandleScope scope, HandleObject enclosing,
+                                        gc::InitialHeap heap);
     static VarEnvironmentObject* createHollowForDebug(JSContext* cx, Handle<VarScope*> scope);
 
     Scope& scope() const {

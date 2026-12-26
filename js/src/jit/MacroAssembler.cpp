@@ -1087,7 +1087,8 @@ MacroAssembler::initGCSlots(Register obj, Register temp, NativeObject* templateO
     // slots. Unitialized lexical slots appears in CallObjects if the function
     // has parameter expressions, in which case closed over parameters have
     // TDZ. Uninitialized slots come before undefined slots in CallObjects. A
-    // block's environment has all its variables uninitialized.
+    // block's environment has all its variables uninitialized, that of a body's
+    // variables none.
     uint32_t startOfUninitialized = nslots;
     uint32_t startOfUndefined = nslots;
     FindStartOfUninitializedAndUndefinedSlots(templateObj, nslots,

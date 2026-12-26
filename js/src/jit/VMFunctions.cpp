@@ -502,9 +502,11 @@ NewArrayIterator(JSContext* cx)
 }
 
 JSObject*
-NewLexicalEnvironment(JSContext* cx, HandleObject enclosing, Handle<LexicalScope*> scope)
+NewLexicalEnvironment(JSContext* cx, HandleObject enclosing, HandleScope scope)
 {
-    return LexicalEnvironmentObject::create(cx, scope, enclosing, gc::DefaultHeap);
+    if (scope->is<VarScope>())
+        return VarEnvironmentObject::create(cx, scope, enclosing, gc::DefaultHeap);
+    return LexicalEnvironmentObject::create(cx, scope.as<LexicalScope>(), enclosing, gc::DefaultHeap);
 }
 
 JSObject*
