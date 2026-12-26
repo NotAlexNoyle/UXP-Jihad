@@ -1325,6 +1325,19 @@ MConstant::computeRange(TempAllocator& alloc)
 }
 
 void
+MDataViewGet::computeRange(TempAllocator& alloc)
+{
+    switch (readType_) {
+      case Scalar::Int8:   setRange(Range::NewInt32Range(alloc, INT8_MIN, INT8_MAX)); break;
+      case Scalar::Uint8:  setRange(Range::NewInt32Range(alloc, 0, UINT8_MAX)); break;
+      case Scalar::Int16:  setRange(Range::NewInt32Range(alloc, INT16_MIN, INT16_MAX)); break;
+      case Scalar::Uint16: setRange(Range::NewInt32Range(alloc, 0, UINT16_MAX)); break;
+      case Scalar::Uint32: setRange(Range::NewUInt32Range(alloc, 0, UINT32_MAX)); break;
+      default: break;
+    }
+}
+
+void
 MCharCodeAt::computeRange(TempAllocator& alloc)
 {
     // ECMA 262 says that the integer will be non-negative and at most 65535.

@@ -440,6 +440,9 @@ class Assembler : public AssemblerX86Shared
             MOZ_CRASH("unexpected operand kind");
         }
     }
+    void bswapq(Register reg) {
+        masm.bswapq_r(reg.encoding());
+    }
     void vmovq(Register src, FloatRegister dest) {
         masm.vmovq_rr(src.encoding(), dest.encoding());
     }

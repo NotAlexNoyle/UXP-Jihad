@@ -5861,9 +5861,20 @@ static const VMFunction NewLexicalEnvironmentInfo =
 void
 CodeGenerator::visitNewLexicalEnvironment(LNewLexicalEnvironment* lir)
 {
-    pushArg(ImmGCPtr(lir->mir()->scope()));
-    pushArg(ToRegister(lir->enclosing()));
-    callVM(NewLexicalEnvironmentInfo, lir);
+    Register enclosing = ToRegister(lir->enclosing());
+    Register temp = ToRegister(lir->temp());
+    Register output = ToRegister(lir->output());
+
+    OutOfLineCode* ool = oolCallVM(NewLexicalEnvironmentInfo, lir,
+                                   ArgList(enclosing, ImmGCPtr(lir->mir()->scope())),
+                                   StoreRegisterTo(output));
+
+    // In the nursery, or anywhere when there is none: no barrier.
+    masm.createGCObject(output, temp, lir->mir()->templateObject(), gc::DefaultHeap,
+                        ool->entry());
+    masm.storeValue(JSVAL_TYPE_OBJECT, enclosing,
+                    Address(output, EnvironmentObject::offsetOfEnclosingEnvironment()));
+    masm.bind(ool->rejoin());
 }
 
 typedef JSObject* (*CopyLexicalEnvironmentFn)(JSContext*, HandleObject, bool);
@@ -5873,9 +5884,33 @@ static const VMFunction CopyLexicalEnvironmentInfo =
 void
 CodeGenerator::visitCopyLexicalEnvironment(LCopyLexicalEnvironment* lir)
 {
-    pushArg(Imm32(lir->mir()->copySlots()));
-    pushArg(ToRegister(lir->env()));
-    callVM(CopyLexicalEnvironmentInfo, lir);
+    Register env = ToRegister(lir->env());
+    Register temp = ToRegister(lir->temp());
+    Register output = ToRegister(lir->output());
+    NativeObject* templateObject = &lir->mir()->templateObject()->as<NativeObject>();
+    bool copySlots = lir->mir()->copySlots();
+
+    OutOfLineCode* ool = oolCallVM(CopyLexicalEnvironmentInfo, lir,
+                                   ArgList(env, Imm32(copySlots)), StoreRegisterTo(output));
+
+    if (templateObject->hasDynamicSlots()) {
+        masm.jump(ool->entry());
+    } else {
+        masm.createGCObject(output, temp, templateObject, gc::DefaultHeap, ool->entry());
+
+        // A word at a time; no barriers, as for a new one.
+        uint32_t end = copySlots ? templateObject->slotSpan() : 1;
+        for (uint32_t slot = 0; slot < end; slot++) {
+            if (slot == LexicalEnvironmentObject::scopeSlot())
+                continue;
+            size_t offset = NativeObject::getFixedSlotOffset(slot);
+            for (size_t i = 0; i < sizeof(Value); i += sizeof(uintptr_t)) {
+                masm.loadPtr(Address(env, offset + i), temp);
+                masm.storePtr(temp, Address(output, offset + i));
+            }
+        }
+    }
+    masm.bind(ool->rejoin());
 }
 
 typedef bool (*SpreadCallFn)(JSContext*, HandleValue, HandleObject, HandleValue,
@@ -7854,6 +7889,224 @@ CodeGenerator::visitCharCodeAt(LCharCodeAt* lir)
     masm.loadStringChar(str, index, output);
 
     masm.bind(ool->rejoin());
+}
+
+typedef bool (*DataViewThrowFn)(JSContext*, HandleObject, int32_t);
+static const VMFunction DataViewThrowInfo =
+    FunctionInfo<DataViewThrowFn>(DataViewObject::throwForIndex, "DataViewObject::throwForIndex");
+
+#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_X64)
+// The address of |size| bytes at |index| of a DataView into |addr|; |fail| when
+// they are not all within it. A detached view's length is 0.
+static void
+DataViewAddress(MacroAssembler& masm, Register view, Register index, size_t size, Register addr,
+                Label* fail)
+{
+    masm.unboxInt32(Address(view, DataViewObject::offsetOfLength()), addr);
+    masm.branchSub32(Assembler::Signed, Imm32(int32_t(size)), addr, fail);
+    masm.branch32(Assembler::Below, addr, index, fail);
+    masm.loadPtr(Address(view, DataViewObject::offsetOfDataPointer()), addr);
+    masm.addPtr(index, addr);
+}
+
+static void
+ByteSwap32(MacroAssembler& masm, Register reg)
+{
+#ifdef JS_CODEGEN_ARM
+    masm.as_rev(reg, reg);
+#else
+    masm.bswapl(reg);
+#endif
+}
+
+// Go to |little| when the bytes are in the machine's order.
+static bool
+BranchIfLittleEndian(MacroAssembler& masm, const LAllocation* littleEndian, Label* little)
+{
+    if (littleEndian->isConstant()) {
+        if (littleEndian->toConstant()->toBoolean()) {
+            masm.jump(little);
+            return false;
+        }
+        return true;
+    }
+    masm.branchTest32(Assembler::NonZero, ToRegister(littleEndian), ToRegister(littleEndian),
+                      little);
+    return true;
+}
+#endif
+
+void
+CodeGenerator::visitDataViewGet(LDataViewGet* lir)
+{
+#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_X64)
+    Register view = ToRegister(lir->view());
+    Register index = ToRegister(lir->index());
+    Register addr = ToRegister(lir->temp0());
+    Register raw = ToRegister(lir->temp1());
+    Scalar::Type type = lir->mir()->readType();
+
+    OutOfLineCode* ool = oolCallVM(DataViewThrowInfo, lir, ArgList(view, index), StoreNothing());
+    DataViewAddress(masm, view, index, Scalar::byteSize(type), addr, ool->entry());
+    Address src(addr, 0);
+    Label little;
+
+    switch (type) {
+      case Scalar::Int8:
+        masm.load8SignExtend(src, ToRegister(lir->output()));
+        break;
+      case Scalar::Uint8:
+        masm.load8ZeroExtend(src, ToRegister(lir->output()));
+        break;
+      case Scalar::Int16:
+      case Scalar::Uint16: {
+        Register out = ToRegister(lir->output());
+        if (type == Scalar::Int16)
+            masm.load16SignExtend(src, out);
+        else
+            masm.load16ZeroExtend(src, out);
+        if (BranchIfLittleEndian(masm, lir->littleEndian(), &little)) {
+            ByteSwap32(masm, out);
+            if (type == Scalar::Int16)
+                masm.rshift32Arithmetic(Imm32(16), out);
+            else
+                masm.rshift32(Imm32(16), out);
+        }
+        masm.bind(&little);
+        break;
+      }
+      case Scalar::Int32:
+      case Scalar::Uint32:
+      case Scalar::Float32:
+        masm.load32(src, raw);
+        if (BranchIfLittleEndian(masm, lir->littleEndian(), &little))
+            ByteSwap32(masm, raw);
+        masm.bind(&little);
+        if (type == Scalar::Float32) {
+            FloatRegister out = ToFloatRegister(lir->output());
+            ScratchFloat32Scope fscratch(masm);
+            masm.moveGPRToFloat32(raw, fscratch);
+            masm.convertFloat32ToDouble(fscratch, out);
+            masm.canonicalizeDouble(out);
+        } else if (lir->mir()->type() == MIRType::Double) {
+            masm.convertUInt32ToDouble(raw, ToFloatRegister(lir->output()));
+        } else {
+            if (type == Scalar::Uint32)
+                bailoutTest32(Assembler::Signed, raw, raw, lir->snapshot());
+            masm.move32(raw, ToRegister(lir->output()));
+        }
+        break;
+      case Scalar::Float64: {
+        FloatRegister out = ToFloatRegister(lir->output());
+#ifdef JS_CODEGEN_ARM
+        // Two loads of words: one of a double word faults on an odd address.
+        Label done;
+        masm.load32(src, raw);
+        masm.load32(Address(addr, 4), addr);
+        if (BranchIfLittleEndian(masm, lir->littleEndian(), &little)) {
+            ByteSwap32(masm, raw);
+            ByteSwap32(masm, addr);
+            masm.ma_vxfer(addr, raw, out);
+            masm.jump(&done);
+        }
+        masm.bind(&little);
+        masm.ma_vxfer(raw, addr, out);
+        masm.bind(&done);
+#else
+        masm.loadPtr(src, raw);
+        if (BranchIfLittleEndian(masm, lir->littleEndian(), &little))
+            masm.bswapq(raw);
+        masm.bind(&little);
+        masm.vmovq(raw, out);
+#endif
+        masm.canonicalizeDouble(out);
+        break;
+      }
+      default:
+        MOZ_CRASH("not a type a DataView reads here");
+    }
+    masm.bind(ool->rejoin());
+#else
+    MOZ_CRASH("DataView methods are not compiled in place here");
+#endif
+}
+
+void
+CodeGenerator::visitDataViewSet(LDataViewSet* lir)
+{
+#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_X64)
+    Register view = ToRegister(lir->view());
+    Register index = ToRegister(lir->index());
+    Register addr = ToRegister(lir->temp0());
+    Register raw = ToRegister(lir->temp1());
+    Scalar::Type type = lir->mir()->writeType();
+
+    OutOfLineCode* ool = oolCallVM(DataViewThrowInfo, lir, ArgList(view, index), StoreNothing());
+    DataViewAddress(masm, view, index, Scalar::byteSize(type), addr, ool->entry());
+    Address dest(addr, 0);
+    Label little;
+
+    switch (type) {
+      case Scalar::Int8:
+      case Scalar::Uint8:
+        masm.move32(ToRegister(lir->value()), raw);   // a register with a low byte
+        masm.store8(raw, dest);
+        break;
+      case Scalar::Int16:
+      case Scalar::Uint16:
+        masm.move32(ToRegister(lir->value()), raw);
+        if (BranchIfLittleEndian(masm, lir->littleEndian(), &little)) {
+            ByteSwap32(masm, raw);
+            masm.rshift32(Imm32(16), raw);
+        }
+        masm.bind(&little);
+        masm.store16(raw, dest);
+        break;
+      case Scalar::Int32:
+      case Scalar::Uint32:
+      case Scalar::Float32:
+        if (type == Scalar::Float32)
+            masm.moveFloat32ToGPR(ToFloatRegister(lir->value()), raw);
+        else
+            masm.move32(ToRegister(lir->value()), raw);
+        if (BranchIfLittleEndian(masm, lir->littleEndian(), &little))
+            ByteSwap32(masm, raw);
+        masm.bind(&little);
+        masm.store32(raw, dest);
+        break;
+      case Scalar::Float64: {
+        FloatRegister value = ToFloatRegister(lir->value());
+#ifdef JS_CODEGEN_ARM
+        Register high = ToRegister(lir->temp2());
+        Label done;
+        masm.ma_vxfer(value, raw, high);
+        if (BranchIfLittleEndian(masm, lir->littleEndian(), &little)) {
+            ByteSwap32(masm, raw);
+            ByteSwap32(masm, high);
+            masm.store32(high, dest);
+            masm.store32(raw, Address(addr, 4));
+            masm.jump(&done);
+        }
+        masm.bind(&little);
+        masm.store32(raw, dest);
+        masm.store32(high, Address(addr, 4));
+        masm.bind(&done);
+#else
+        masm.vmovq(value, raw);
+        if (BranchIfLittleEndian(masm, lir->littleEndian(), &little))
+            masm.bswapq(raw);
+        masm.bind(&little);
+        masm.storePtr(raw, dest);
+#endif
+        break;
+      }
+      default:
+        MOZ_CRASH("not a type a DataView writes here");
+    }
+    masm.bind(ool->rejoin());
+#else
+    MOZ_CRASH("DataView methods are not compiled in place here");
+#endif
 }
 
 typedef JSFlatString* (*StringFromCharCodeFn)(JSContext*, int32_t);

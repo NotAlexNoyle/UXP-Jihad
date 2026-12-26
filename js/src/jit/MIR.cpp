@@ -4426,6 +4426,8 @@ MObjectState::templateObjectOf(MDefinition* obj)
         return obj->toNewObject()->templateObject();
     else if (obj->isCreateThisWithTemplate())
         return obj->toCreateThisWithTemplate()->templateObject();
+    else if (obj->isNewLexicalEnvironment())
+        return obj->toNewLexicalEnvironment()->templateObject();
     else
         return obj->toNewCallObject()->templateObject();
 
@@ -4475,7 +4477,12 @@ MObjectState::initFromTemplateObject(TempAllocator& alloc, MDefinition* undefine
         for (size_t i = 0; i < numSlots(); i++) {
             Value val = nativeObject.getSlot(i);
             MDefinition *def = undefinedVal;
-            if (!val.isUndefined()) {
+            if (object()->isNewLexicalEnvironment() && i < LexicalEnvironmentObject::scopeSlot() + 1) {
+                // The one around it is an operand; its scope is no value, and
+                // is there again when it is made again (RObjectState::recover).
+                if (i == EnvironmentObject::enclosingEnvironmentSlot())
+                    def = object()->toNewLexicalEnvironment()->enclosing();
+            } else if (!val.isUndefined()) {
                 MConstant* ins = val.isObject() ?
                     MConstant::NewConstraintlessObject(alloc, &val.toObject()) :
                     MConstant::New(alloc, val);

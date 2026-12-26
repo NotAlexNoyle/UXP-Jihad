@@ -144,7 +144,8 @@ IsObjectEscaped(MInstruction* ins, JSObject* objDefault)
 {
     MOZ_ASSERT(ins->type() == MIRType::Object);
     MOZ_ASSERT(ins->isNewObject() || ins->isGuardShape() || ins->isCreateThisWithTemplate() ||
-               ins->isNewCallObject() || ins->isFunctionEnvironment());
+               ins->isNewCallObject() || ins->isFunctionEnvironment() ||
+               ins->isNewLexicalEnvironment());
 
     JitSpewDef(JitSpew_Escape, "Check object\n", ins);
     JitSpewIndent spewIndent(JitSpew_Escape);
@@ -1374,7 +1375,8 @@ ScalarReplacement(MIRGenerator* mir, MIRGraph& graph)
             return false;
 
         for (MInstructionIterator ins = block->begin(); ins != block->end(); ins++) {
-            if ((ins->isNewObject() || ins->isCreateThisWithTemplate() || ins->isNewCallObject()) &&
+            if ((ins->isNewObject() || ins->isCreateThisWithTemplate() || ins->isNewCallObject() ||
+                 ins->isNewLexicalEnvironment()) &&
                 !IsObjectEscaped(*ins))
             {
                 ObjectMemoryView view(graph.alloc(), *ins);

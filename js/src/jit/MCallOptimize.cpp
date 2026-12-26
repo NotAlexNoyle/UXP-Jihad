@@ -108,6 +108,40 @@ IonBuilder::inlineNativeCall(CallInfo& callInfo, JSFunction* target)
       case InlinableNative::AtomicsIsLockFree:
         return inlineAtomicsIsLockFree(callInfo);
 
+      // DataView natives.
+      case InlinableNative::DataViewGetInt8:
+        return inlineDataViewGet(callInfo, Scalar::Int8);
+      case InlinableNative::DataViewGetUint8:
+        return inlineDataViewGet(callInfo, Scalar::Uint8);
+      case InlinableNative::DataViewGetInt16:
+        return inlineDataViewGet(callInfo, Scalar::Int16);
+      case InlinableNative::DataViewGetUint16:
+        return inlineDataViewGet(callInfo, Scalar::Uint16);
+      case InlinableNative::DataViewGetInt32:
+        return inlineDataViewGet(callInfo, Scalar::Int32);
+      case InlinableNative::DataViewGetUint32:
+        return inlineDataViewGet(callInfo, Scalar::Uint32);
+      case InlinableNative::DataViewGetFloat32:
+        return inlineDataViewGet(callInfo, Scalar::Float32);
+      case InlinableNative::DataViewGetFloat64:
+        return inlineDataViewGet(callInfo, Scalar::Float64);
+      case InlinableNative::DataViewSetInt8:
+        return inlineDataViewSet(callInfo, Scalar::Int8);
+      case InlinableNative::DataViewSetUint8:
+        return inlineDataViewSet(callInfo, Scalar::Uint8);
+      case InlinableNative::DataViewSetInt16:
+        return inlineDataViewSet(callInfo, Scalar::Int16);
+      case InlinableNative::DataViewSetUint16:
+        return inlineDataViewSet(callInfo, Scalar::Uint16);
+      case InlinableNative::DataViewSetInt32:
+        return inlineDataViewSet(callInfo, Scalar::Int32);
+      case InlinableNative::DataViewSetUint32:
+        return inlineDataViewSet(callInfo, Scalar::Uint32);
+      case InlinableNative::DataViewSetFloat32:
+        return inlineDataViewSet(callInfo, Scalar::Float32);
+      case InlinableNative::DataViewSetFloat64:
+        return inlineDataViewSet(callInfo, Scalar::Float64);
+
       // Intl natives.
       case InlinableNative::IntlIsCollator:
         return inlineHasClass(callInfo, &CollatorObject::class_);
@@ -3416,6 +3450,87 @@ IonBuilder::inlineAtomicsIsLockFree(CallInfo& callInfo)
     current->add(ilf);
     current->push(ilf);
 
+    return InliningStatus_Inlined;
+}
+
+// Whether a DataView method can be compiled in place: the index a number that is
+// an int32, the order of the bytes known to be a boolean, the view known to be one.
+static bool
+DataViewIsSimple(CompilerConstraintList* constraints, CallInfo& callInfo, uint32_t orderArg)
+{
+#if defined(JS_CODEGEN_ARM) || defined(JS_CODEGEN_X64)
+    // Views of resizable or growable buffers: see jit::NoteResizableTypedArray.
+    if (GetJitContext()->runtime->hasResizableTypedArrays())
+        return false;
+    if (callInfo.constructing() || callInfo.argc() < orderArg || callInfo.argc() > orderArg + 1)
+        return false;
+    if (callInfo.thisArg()->type() != MIRType::Object ||
+        callInfo.getArg(0)->type() != MIRType::Int32)
+    {
+        return false;
+    }
+    if (callInfo.argc() > orderArg && callInfo.getArg(orderArg)->type() != MIRType::Boolean)
+        return false;
+    TemporaryTypeSet* types = callInfo.thisArg()->resultTypeSet();
+    return types && types->getKnownClass(constraints) == &DataViewObject::class_;
+#else
+    return false;
+#endif
+}
+
+IonBuilder::InliningStatus
+IonBuilder::inlineDataViewGet(CallInfo& callInfo, Scalar::Type type)
+{
+    if (!DataViewIsSimple(constraints(), callInfo, 1))
+        return InliningStatus_NotInlined;
+
+    MIRType returnType = getInlineReturnType();
+    bool isFloat = type == Scalar::Float32 || type == Scalar::Float64;
+    if (returnType != MIRType::Double && (isFloat || returnType != MIRType::Int32))
+        return InliningStatus_NotInlined;
+    if (returnType == MIRType::Double && !isFloat && type != Scalar::Uint32)
+        return InliningStatus_NotInlined;
+
+    MDefinition* order = callInfo.argc() > 1 ? callInfo.getArg(1) : constant(BooleanValue(false));
+    callInfo.setImplicitlyUsedUnchecked();
+
+    MDataViewGet* ins = MDataViewGet::New(alloc(), callInfo.thisArg(), callInfo.getArg(0), order,
+                                          type, returnType);
+    current->add(ins);
+    current->push(ins);
+    return InliningStatus_Inlined;
+}
+
+IonBuilder::InliningStatus
+IonBuilder::inlineDataViewSet(CallInfo& callInfo, Scalar::Type type)
+{
+    if (!DataViewIsSimple(constraints(), callInfo, 2))
+        return InliningStatus_NotInlined;
+    if (getInlineReturnType() != MIRType::Undefined)
+        return InliningStatus_NotInlined;
+
+    MDefinition* value = callInfo.getArg(1);
+    if (!IsNumberType(value->type()))
+        return InliningStatus_NotInlined;
+
+    MInstruction* converted;
+    if (type == Scalar::Float32)
+        converted = MToFloat32::New(alloc(), value);
+    else if (type == Scalar::Float64)
+        converted = MToDouble::New(alloc(), value);
+    else
+        converted = MTruncateToInt32::New(alloc(), value);
+
+    MDefinition* order = callInfo.argc() > 2 ? callInfo.getArg(2) : constant(BooleanValue(false));
+    callInfo.setImplicitlyUsedUnchecked();
+
+    current->add(converted);
+    MDataViewSet* ins = MDataViewSet::New(alloc(), callInfo.thisArg(), callInfo.getArg(0), order,
+                                          converted, type);
+    current->add(ins);
+    pushConstant(UndefinedValue());
+    if (!resumeAfter(ins))
+        return InliningStatus_Error;
     return InliningStatus_Inlined;
 }
 

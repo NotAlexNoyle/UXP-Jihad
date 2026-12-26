@@ -1086,14 +1086,16 @@ MacroAssembler::initGCSlots(Register obj, Register temp, NativeObject* templateO
     // account for uninitialized lexical slots as well as undefined
     // slots. Unitialized lexical slots appears in CallObjects if the function
     // has parameter expressions, in which case closed over parameters have
-    // TDZ. Uninitialized slots come before undefined slots in CallObjects.
+    // TDZ. Uninitialized slots come before undefined slots in CallObjects. A
+    // block's environment has all its variables uninitialized.
     uint32_t startOfUninitialized = nslots;
     uint32_t startOfUndefined = nslots;
     FindStartOfUninitializedAndUndefinedSlots(templateObj, nslots,
                                               &startOfUninitialized, &startOfUndefined);
     MOZ_ASSERT(startOfUninitialized <= nfixed); // Reserved slots must be fixed.
     MOZ_ASSERT(startOfUndefined >= startOfUninitialized);
-    MOZ_ASSERT_IF(!templateObj->is<CallObject>(), startOfUninitialized == startOfUndefined);
+    MOZ_ASSERT_IF(!templateObj->is<CallObject>() && !templateObj->is<LexicalEnvironmentObject>(),
+                  startOfUninitialized == startOfUndefined);
 
     // Copy over any preserved reserved slots.
     copySlotsFromTemplate(obj, templateObj, 0, startOfUninitialized);

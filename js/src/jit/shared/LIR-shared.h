@@ -544,13 +544,17 @@ class LNewArrayIterator : public LInstructionHelper<1, 0, 1>
     }
 };
 
-class LNewLexicalEnvironment : public LCallInstructionHelper<1, 1, 0>
+class LNewLexicalEnvironment : public LInstructionHelper<1, 1, 1>
 {
   public:
     LIR_HEADER(NewLexicalEnvironment)
 
-    explicit LNewLexicalEnvironment(const LAllocation& enclosing) {
+    LNewLexicalEnvironment(const LAllocation& enclosing, const LDefinition& temp) {
         setOperand(0, enclosing);
+        setTemp(0, temp);
+    }
+    const LDefinition* temp() {
+        return getTemp(0);
     }
     const LAllocation* enclosing() {
         return getOperand(0);
@@ -560,13 +564,17 @@ class LNewLexicalEnvironment : public LCallInstructionHelper<1, 1, 0>
     }
 };
 
-class LCopyLexicalEnvironment : public LCallInstructionHelper<1, 1, 0>
+class LCopyLexicalEnvironment : public LInstructionHelper<1, 1, 1>
 {
   public:
     LIR_HEADER(CopyLexicalEnvironment)
 
-    explicit LCopyLexicalEnvironment(const LAllocation& env) {
+    LCopyLexicalEnvironment(const LAllocation& env, const LDefinition& temp) {
         setOperand(0, env);
+        setTemp(0, temp);
+    }
+    const LDefinition* temp() {
+        return getTemp(0);
     }
     const LAllocation* env() {
         return getOperand(0);
@@ -3538,6 +3546,56 @@ class LCharCodeAt : public LInstructionHelper<1, 2, 0>
     const LAllocation* index() {
         return this->getOperand(1);
     }
+};
+
+class LDataViewGet : public LInstructionHelper<1, 3, 2>
+{
+  public:
+    LIR_HEADER(DataViewGet)
+
+    LDataViewGet(const LAllocation& view, const LAllocation& index,
+                 const LAllocation& littleEndian, const LDefinition& temp0,
+                 const LDefinition& temp1)
+    {
+        setOperand(0, view);
+        setOperand(1, index);
+        setOperand(2, littleEndian);
+        setTemp(0, temp0);
+        setTemp(1, temp1);
+    }
+    const LAllocation* view() { return getOperand(0); }
+    const LAllocation* index() { return getOperand(1); }
+    const LAllocation* littleEndian() { return getOperand(2); }
+    const LDefinition* temp0() { return getTemp(0); }
+    const LDefinition* temp1() { return getTemp(1); }
+    const MDataViewGet* mir() const { return mir_->toDataViewGet(); }
+};
+
+class LDataViewSet : public LInstructionHelper<0, 4, 3>
+{
+  public:
+    LIR_HEADER(DataViewSet)
+
+    LDataViewSet(const LAllocation& view, const LAllocation& index,
+                 const LAllocation& littleEndian, const LAllocation& value,
+                 const LDefinition& temp0, const LDefinition& temp1, const LDefinition& temp2)
+    {
+        setOperand(0, view);
+        setOperand(1, index);
+        setOperand(2, littleEndian);
+        setOperand(3, value);
+        setTemp(0, temp0);
+        setTemp(1, temp1);
+        setTemp(2, temp2);
+    }
+    const LAllocation* view() { return getOperand(0); }
+    const LAllocation* index() { return getOperand(1); }
+    const LAllocation* littleEndian() { return getOperand(2); }
+    const LAllocation* value() { return getOperand(3); }
+    const LDefinition* temp0() { return getTemp(0); }
+    const LDefinition* temp1() { return getTemp(1); }
+    const LDefinition* temp2() { return getTemp(2); }
+    const MDataViewSet* mir() const { return mir_->toDataViewSet(); }
 };
 
 // Convert uint16 character code to a string.

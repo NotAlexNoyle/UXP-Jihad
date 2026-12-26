@@ -793,9 +793,10 @@ class IonBuilder
     [[nodiscard]] bool jsop_checkreturn();
     [[nodiscard]] bool jsop_spreadcall();
     [[nodiscard]] bool jsop_optimize_spreadcall();
-    void jsop_pushlexicalenv(uint32_t index);
+    [[nodiscard]] bool jsop_pushlexicalenv(uint32_t index);
+    MConstant* lexicalEnvironmentTemplate(LexicalScope* scope);
     void jsop_poplexicalenv();
-    void jsop_copylexicalenv(bool copySlots);
+    [[nodiscard]] bool jsop_copylexicalenv(bool copySlots);
     [[nodiscard]] bool jsop_initelem_getter_setter();
     [[nodiscard]] bool jsop_mutateproto();
     [[nodiscard]] bool jsop_initprop(PropertyName* name);
@@ -927,6 +928,10 @@ class IonBuilder
     InliningStatus inlineAtomicsStore(CallInfo& callInfo);
     InliningStatus inlineAtomicsBinop(CallInfo& callInfo, InlinableNative target);
     InliningStatus inlineAtomicsIsLockFree(CallInfo& callInfo);
+
+    // DataView natives.
+    InliningStatus inlineDataViewGet(CallInfo& callInfo, Scalar::Type type);
+    InliningStatus inlineDataViewSet(CallInfo& callInfo, Scalar::Type type);
 
     // Slot intrinsics.
     InliningStatus inlineUnsafeSetReservedSlot(CallInfo& callInfo);

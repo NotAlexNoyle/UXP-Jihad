@@ -288,6 +288,8 @@ class CodeGenerator final : public CodeGeneratorSpecific
     void emitConcat(LInstruction* lir, Register lhs, Register rhs, Register output);
     void visitConcat(LConcat* lir);
     void visitCharCodeAt(LCharCodeAt* lir);
+    void visitDataViewGet(LDataViewGet* lir);
+    void visitDataViewSet(LDataViewSet* lir);
     void visitFromCharCode(LFromCharCode* lir);
     void visitFromCodePoint(LFromCodePoint* lir);
     void visitSinCos(LSinCos *lir);

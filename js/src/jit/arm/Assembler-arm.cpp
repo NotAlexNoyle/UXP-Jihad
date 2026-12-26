@@ -1969,6 +1969,13 @@ Assembler::as_clz(Register dest, Register src, Condition c)
     return writeInst(RD(dest) | src.code() | c | 0x016f0f10);
 }
 
+BufferOffset
+Assembler::as_rev(Register dest, Register src, Condition c)
+{
+    MOZ_ASSERT(src != pc && dest != pc);
+    return writeInst(RD(dest) | src.code() | c | 0x06bf0f30);
+}
+
 // Data transfer instructions: ldr, str, ldrb, strb. Using an int to
 // differentiate between 8 bits and 32 bits is overkill, but meh.
 

@@ -1477,6 +1477,35 @@ RLambdaArrow::recover(JSContext* cx, SnapshotIterator& iter) const
 }
 
 bool
+MNewLexicalEnvironment::writeRecoverData(CompactBufferWriter& writer) const
+{
+    MOZ_ASSERT(canRecoverOnBailout());
+    writer.writeUnsigned(uint32_t(RInstruction::Recover_NewLexicalEnvironment));
+    return true;
+}
+
+RNewLexicalEnvironment::RNewLexicalEnvironment(CompactBufferReader& reader)
+{
+}
+
+bool
+RNewLexicalEnvironment::recover(JSContext* cx, SnapshotIterator& iter) const
+{
+    RootedObject enclosing(cx, &iter.read().toObject());
+    Rooted<LexicalScope*> scope(cx, &iter.read().toObject().as<LexicalEnvironmentObject>().scope());
+
+    JSObject* resultObject = LexicalEnvironmentObject::create(cx, scope, enclosing,
+                                                              gc::DefaultHeap);
+    if (!resultObject)
+        return false;
+
+    RootedValue result(cx);
+    result.setObject(*resultObject);
+    iter.storeInstructionResult(result);
+    return true;
+}
+
+bool
 MObjectState::writeRecoverData(CompactBufferWriter& writer) const
 {
     MOZ_ASSERT(canRecoverOnBailout());
@@ -1523,8 +1552,12 @@ RObjectState::recover(JSContext* cx, SnapshotIterator& iter) const
         RootedNativeObject nativeObject(cx, &object->as<NativeObject>());
         MOZ_ASSERT(nativeObject->slotSpan() == numSlots());
 
+        bool isLexicalEnv = nativeObject->is<LexicalEnvironmentObject>();
         for (size_t i = 0; i < numSlots(); i++) {
             val = iter.read();
+            // See MObjectState::initFromTemplateObject.
+            if (isLexicalEnv && i == LexicalEnvironmentObject::scopeSlot())
+                continue;
             nativeObject->setSlot(i, val);
         }
     }

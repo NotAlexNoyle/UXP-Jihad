@@ -164,6 +164,8 @@
     _(BinaryV)                      \
     _(Concat)                       \
     _(CharCodeAt)                   \
+    _(DataViewGet)                  \
+    _(DataViewSet)                  \
     _(FromCharCode)                 \
     _(FromCodePoint)                \
     _(SinCos)                       \

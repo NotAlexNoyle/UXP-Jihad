@@ -1599,6 +1599,9 @@ class AssemblerX86Shared : public AssemblerShared
             MOZ_CRASH("unexpected operand kind");
         }
     }
+    void bswapl(Register reg) {
+        masm.bswapl_r(reg.encoding());
+    }
     void bsrl(const Register& src, const Register& dest) {
         masm.bsrl_rr(src.encoding(), dest.encoding());
     }

@@ -435,6 +435,11 @@ class LexicalEnvironmentObject : public EnvironmentObject
     static const unsigned THIS_VALUE_OR_SCOPE_SLOT = 1;
 
   public:
+    // For the compiler's recovery of an environment, which leaves it as made.
+    static uint32_t scopeSlot() {
+        return THIS_VALUE_OR_SCOPE_SLOT;
+    }
+
     static const unsigned RESERVED_SLOTS = 2;
     static const Class class_;
 

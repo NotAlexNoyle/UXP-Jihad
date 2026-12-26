@@ -104,6 +104,7 @@ namespace jit {
     _(CreateThisWithTemplate)                   \
     _(Lambda)                                   \
     _(LambdaArrow)                              \
+    _(NewLexicalEnvironment)                    \
     _(ObjectState)                              \
     _(ArrayState)                               \
     _(AtomicIsLockFree)                         \
@@ -618,6 +619,14 @@ class RLambdaArrow final : public RInstruction
 {
   public:
     RINSTRUCTION_HEADER_NUM_OP_(LambdaArrow, 3)
+
+    [[nodiscard]] bool recover(JSContext* cx, SnapshotIterator& iter) const override;
+};
+
+class RNewLexicalEnvironment final : public RInstruction
+{
+  public:
+    RINSTRUCTION_HEADER_NUM_OP_(NewLexicalEnvironment, 2)
 
     [[nodiscard]] bool recover(JSContext* cx, SnapshotIterator& iter) const override;
 };

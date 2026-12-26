@@ -1534,6 +1534,7 @@ class Assembler : public AssemblerShared
     BufferOffset as_sdiv(Register dest, Register num, Register div, Condition c = Always);
     BufferOffset as_udiv(Register dest, Register num, Register div, Condition c = Always);
     BufferOffset as_clz(Register dest, Register src, Condition c = Always);
+    BufferOffset as_rev(Register dest, Register src, Condition c = Always);
 
     // Data transfer instructions: ldr, str, ldrb, strb.
     // Using an int to differentiate between 8 bits and 32 bits is overkill.

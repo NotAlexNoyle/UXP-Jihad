@@ -139,6 +139,8 @@ GetObject(const MDefinition* ins)
       case MDefinition::Op_CompareExchangeTypedArrayElement:
       case MDefinition::Op_AtomicExchangeTypedArrayElement:
       case MDefinition::Op_AtomicTypedArrayElementBinop:
+      case MDefinition::Op_DataViewGet:   // the bytes are other views' too
+      case MDefinition::Op_DataViewSet:
       case MDefinition::Op_AsmJSLoadHeap:
       case MDefinition::Op_AsmJSStoreHeap:
       case MDefinition::Op_WasmLoad:

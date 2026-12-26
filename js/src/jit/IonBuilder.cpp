@@ -2271,20 +2271,17 @@ IonBuilder::inspectOpcode(JSOp op)
         return true;
 
       case JSOP_PUSHLEXICALENV:
-        jsop_pushlexicalenv(GET_UINT32_INDEX(pc));
-        return true;
+        return jsop_pushlexicalenv(GET_UINT32_INDEX(pc));
 
       case JSOP_POPLEXICALENV:
         jsop_poplexicalenv();
         return true;
 
       case JSOP_FRESHENLEXICALENV:
-        jsop_copylexicalenv(/* copySlots = */ true);
-        return true;
+        return jsop_copylexicalenv(/* copySlots = */ true);
 
       case JSOP_RECREATELEXICALENV:
-        jsop_copylexicalenv(/* copySlots = */ false);
-        return true;
+        return jsop_copylexicalenv(/* copySlots = */ false);
 
       case JSOP_SPREADCALL:
         return jsop_spreadcall();
@@ -11684,6 +11681,12 @@ IonBuilder::jsop_newtarget()
     MOZ_ASSERT(info().funMaybeLazy());
 
     if (info().funMaybeLazy()->isArrow()) {
+        // Of one inlined beside its making the maker has it, and neither the
+        // arrow nor its environment is needed for it.
+        if (getCallee()->isLambdaArrow()) {
+            current->push(getCallee()->toLambdaArrow()->newTargetDef());
+            return true;
+        }
         MArrowNewTarget* arrowNewTarget = MArrowNewTarget::New(alloc(), getCallee());
         current->add(arrowNewTarget);
         current->push(arrowNewTarget);
@@ -14661,16 +14664,41 @@ IonBuilder::jsop_iterend()
     return resumeAfter(ins);
 }
 
-void
+// An environment as each of |scope| begins, for compiled code to copy. The graph
+// is built on the main thread, where one can be made; it is made once a use of
+// the scope in a compilation, and kept by the code.
+MConstant*
+IonBuilder::lexicalEnvironmentTemplate(LexicalScope* scopeArg)
+{
+    JSContext* cx = GetJitContext()->cx;
+    MOZ_ASSERT(cx);
+    Rooted<LexicalScope*> scope(cx, scopeArg);
+    LexicalEnvironmentObject* env =
+        LexicalEnvironmentObject::createTemplateObject(cx, scope, nullptr, gc::TenuredHeap);
+    if (!env) {
+        cx->recoverFromOutOfMemory();
+        abortReason_ = AbortReason_Alloc;
+        return nullptr;
+    }
+    MConstant* ins = MConstant::NewConstraintlessObject(alloc(), env);
+    current->add(ins);
+    return ins;
+}
+
+bool
 IonBuilder::jsop_pushlexicalenv(uint32_t index)
 {
     MOZ_ASSERT(analysis().usesEnvironmentChain());
 
     LexicalScope* scope = &script()->getScope(index)->as<LexicalScope>();
+    MConstant* templateConst = lexicalEnvironmentTemplate(scope);
+    if (!templateConst)
+        return false;
     MNewLexicalEnvironment* env =
-        MNewLexicalEnvironment::New(alloc(), current->environmentChain(), scope);
+        MNewLexicalEnvironment::New(alloc(), current->environmentChain(), templateConst, scope);
     current->add(env);
     current->setEnvironmentChain(env);
+    return true;
 }
 
 void
@@ -14689,15 +14717,21 @@ IonBuilder::jsop_poplexicalenv()
         current->setEnvironmentChain(walkEnvironmentChain(1));
 }
 
-void
+bool
 IonBuilder::jsop_copylexicalenv(bool copySlots)
 {
     MOZ_ASSERT(analysis().usesEnvironmentChain());
 
+    LexicalScope* scope = &script()->innermostScope(pc)->as<LexicalScope>();
+    MConstant* templateConst = lexicalEnvironmentTemplate(scope);
+    if (!templateConst)
+        return false;
     MCopyLexicalEnvironment* env =
-        MCopyLexicalEnvironment::New(alloc(), current->environmentChain(), copySlots);
+        MCopyLexicalEnvironment::New(alloc(), current->environmentChain(), templateConst,
+                                     copySlots);
     current->add(env);
     current->setEnvironmentChain(env);
+    return true;
 }
 
 MDefinition*

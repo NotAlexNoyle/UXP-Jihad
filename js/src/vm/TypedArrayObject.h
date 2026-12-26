@@ -558,6 +558,16 @@ class DataViewObject : public NativeObject
         return view->getFixedSlot(TypedArrayObject::BUFFER_SLOT);
     }
 
+    // For compiled code: where it finds the length and the data, and the error
+    // of a read or a write past them.
+    static size_t offsetOfLength() {
+        return NativeObject::getFixedSlotOffset(TypedArrayObject::LENGTH_SLOT);
+    }
+    static size_t offsetOfDataPointer() {
+        return NativeObject::getPrivateDataOffset(TypedArrayObject::DATA_SLOT);
+    }
+    static bool throwForIndex(JSContext* cx, HandleObject obj, int32_t index);
+
     uint32_t byteOffset() const {
         if (isOutOfBounds())
             return 0;

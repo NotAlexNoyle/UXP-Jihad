@@ -1559,6 +1559,20 @@ public:
         m_formatter.oneByteOp(OP_GROUP2_EvCL, dst, GROUP2_OP_ROR);
     }
 
+    void bswapl_r(RegisterID dst)
+    {
+        spew("bswap      %s", GPReg32Name(dst));
+        m_formatter.bswap(dst, false);
+    }
+
+#ifdef JS_CODEGEN_X64
+    void bswapq_r(RegisterID dst)
+    {
+        spew("bswapq     %s", GPReg64Name(dst));
+        m_formatter.bswap(dst, true);
+    }
+#endif
+
     void bsrl_rr(RegisterID src, RegisterID dst)
     {
         spew("bsrl       %s, %s", GPReg32Name(src), GPReg32Name(dst));
@@ -4545,6 +4559,20 @@ threeByteOpImmSimd("vblendps", VEX_PD, OP3_BLENDPS_VpsWpsIb, ESCAPE_3A, imm, off
             m_buffer.putIntUnchecked(ripOffset);
         }
 #endif
+
+        // 0F C8+r: the register is in the opcode.
+        void bswap(RegisterID reg, bool wide)
+        {
+            m_buffer.ensureSpace(MaxInstructionSize);
+#ifdef JS_CODEGEN_X64
+            if (wide)
+                emitRexW(0, 0, reg);
+            else
+                emitRexIfNeeded(0, 0, reg);
+#endif
+            m_buffer.putByteUnchecked(OP_2BYTE_ESCAPE);
+            m_buffer.putByteUnchecked(0xC8 + (reg & 7));
+        }
 
         void twoByteOp(TwoByteOpcodeID opcode)
         {

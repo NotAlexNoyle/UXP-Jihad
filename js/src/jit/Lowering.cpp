@@ -297,8 +297,8 @@ void
 LIRGenerator::visitNewLexicalEnvironment(MNewLexicalEnvironment* ins)
 {
     LNewLexicalEnvironment* lir =
-        new(alloc()) LNewLexicalEnvironment(useRegisterAtStart(ins->enclosing()));
-    defineReturn(lir, ins);
+        new(alloc()) LNewLexicalEnvironment(useRegister(ins->enclosing()), temp());
+    define(lir, ins);
     assignSafepoint(lir, ins);
 }
 
@@ -306,8 +306,8 @@ void
 LIRGenerator::visitCopyLexicalEnvironment(MCopyLexicalEnvironment* ins)
 {
     LCopyLexicalEnvironment* lir =
-        new(alloc()) LCopyLexicalEnvironment(useRegisterAtStart(ins->env()));
-    defineReturn(lir, ins);
+        new(alloc()) LCopyLexicalEnvironment(useRegister(ins->env()), temp());
+    define(lir, ins);
     assignSafepoint(lir, ins);
 }
 
@@ -1978,6 +1978,31 @@ LIRGenerator::visitCharCodeAt(MCharCodeAt* ins)
 
     LCharCodeAt* lir = new(alloc()) LCharCodeAt(useRegister(str), useRegister(idx));
     define(lir, ins);
+    assignSafepoint(lir, ins);
+}
+
+void
+LIRGenerator::visitDataViewGet(MDataViewGet* ins)
+{
+    LDataViewGet* lir =
+        new(alloc()) LDataViewGet(useRegister(ins->view()), useRegister(ins->index()),
+                                  useRegisterOrConstant(ins->littleEndian()), temp(), temp());
+    if (ins->readType() == Scalar::Uint32 && ins->type() == MIRType::Int32)
+        assignSnapshot(lir, Bailout_Overflow);
+    define(lir, ins);
+    assignSafepoint(lir, ins);
+}
+
+void
+LIRGenerator::visitDataViewSet(MDataViewSet* ins)
+{
+    LDataViewSet* lir =
+        new(alloc()) LDataViewSet(useRegister(ins->view()), useRegister(ins->index()),
+                                  useRegisterOrConstant(ins->littleEndian()),
+                                  useRegister(ins->value()), temp(), temp(),
+                                  ins->writeType() == Scalar::Float64 ? temp()
+                                                                      : LDefinition::BogusTemp());
+    add(lir, ins);
     assignSafepoint(lir, ins);
 }
 

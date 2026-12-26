@@ -6242,6 +6242,71 @@ class MCharCodeAt
     ALLOW_CLONE(MCharCodeAt)
 };
 
+// A read by a method of DataView: |view|'s |size| bytes at |index|, in either
+// order. Reads past the end throw, so it is neither moved nor taken away.
+class MDataViewGet
+  : public MTernaryInstruction,
+    public Mix3Policy<ObjectPolicy<0>, IntPolicy<1>, BooleanPolicy<2> >::Data
+{
+    Scalar::Type readType_;
+
+    MDataViewGet(MDefinition* view, MDefinition* index, MDefinition* littleEndian,
+                 Scalar::Type readType, MIRType type)
+      : MTernaryInstruction(view, index, littleEndian),
+        readType_(readType)
+    {
+        setGuard();
+        setResultType(type);
+    }
+
+  public:
+    INSTRUCTION_HEADER(DataViewGet)
+    TRIVIAL_NEW_WRAPPERS
+    NAMED_OPERANDS((0, view), (1, index), (2, littleEndian))
+
+    Scalar::Type readType() const {
+        return readType_;
+    }
+    AliasSet getAliasSet() const override {
+        return AliasSet::Load(AliasSet::UnboxedElement | AliasSet::FixedSlot |
+                              AliasSet::ObjectFields);
+    }
+    void computeRange(TempAllocator& alloc) override;
+};
+
+// A write by a method of DataView. |value| is of the type to be written.
+class MDataViewSet
+  : public MQuaternaryInstruction,
+    public Mix3Policy<ObjectPolicy<0>, IntPolicy<1>, BooleanPolicy<2> >::Data
+{
+    Scalar::Type writeType_;
+
+    MDataViewSet(MDefinition* view, MDefinition* index, MDefinition* littleEndian,
+                 MDefinition* value, Scalar::Type writeType)
+      : MQuaternaryInstruction(view, index, littleEndian, value),
+        writeType_(writeType)
+    {
+        MOZ_ASSERT(value->type() == (writeType == Scalar::Float32 ? MIRType::Float32
+                                     : writeType == Scalar::Float64 ? MIRType::Double
+                                     : MIRType::Int32));
+    }
+
+  public:
+    INSTRUCTION_HEADER(DataViewSet)
+    TRIVIAL_NEW_WRAPPERS
+    NAMED_OPERANDS((0, view), (1, index), (2, littleEndian), (3, value))
+
+    Scalar::Type writeType() const {
+        return writeType_;
+    }
+    AliasSet getAliasSet() const override {
+        return AliasSet::Store(AliasSet::UnboxedElement);
+    }
+    bool canConsumeFloat32(MUse* use) const override {
+        return use == getUseFor(3) && writeType_ == Scalar::Float32;
+    }
+};
+
 class MFromCharCode
   : public MUnaryInstruction,
     public IntPolicy<0>::Data
@@ -11847,15 +11912,17 @@ class MNewArrayIterator : public MNullaryInstruction
     }
 };
 
-// Push the environment of a block onto the environment chain.
+// Push the environment of a block onto the environment chain. The second operand
+// is an environment of the block to copy: a constant, so that one left out by
+// scalar replacement can be made on a bailout.
 class MNewLexicalEnvironment
-  : public MUnaryInstruction,
+  : public MBinaryInstruction,
     public SingleObjectPolicy::Data
 {
     CompilerGCPointer<LexicalScope*> scope_;
 
-    MNewLexicalEnvironment(MDefinition* enclosing, LexicalScope* scope)
-      : MUnaryInstruction(enclosing),
+    MNewLexicalEnvironment(MDefinition* enclosing, MConstant* templateConst, LexicalScope* scope)
+      : MBinaryInstruction(enclosing, templateConst),
         scope_(scope)
     {
         setResultType(MIRType::Object);
@@ -11868,6 +11935,13 @@ class MNewLexicalEnvironment
 
     LexicalScope* scope() const {
         return scope_;
+    }
+    JSObject* templateObject() const {
+        return &getOperand(1)->toConstant()->toObject();
+    }
+    [[nodiscard]] bool writeRecoverData(CompactBufferWriter& writer) const override;
+    bool canRecoverOnBailout() const override {
+        return true;
     }
     bool possiblyCalls() const override {
         return true;
@@ -11883,13 +11957,13 @@ class MNewLexicalEnvironment
 // Replace a block's environment by a new one for the next iteration of a loop,
 // with the values of the old one or with all its variables uninitialized.
 class MCopyLexicalEnvironment
-  : public MUnaryInstruction,
+  : public MBinaryInstruction,
     public SingleObjectPolicy::Data
 {
     bool copySlots_;
 
-    MCopyLexicalEnvironment(MDefinition* env, bool copySlots)
-      : MUnaryInstruction(env),
+    MCopyLexicalEnvironment(MDefinition* env, MConstant* templateConst, bool copySlots)
+      : MBinaryInstruction(env, templateConst),
         copySlots_(copySlots)
     {
         setResultType(MIRType::Object);
@@ -11902,6 +11976,9 @@ class MCopyLexicalEnvironment
 
     bool copySlots() const {
         return copySlots_;
+    }
+    JSObject* templateObject() const {
+        return &getOperand(1)->toConstant()->toObject();
     }
     bool possiblyCalls() const override {
         return true;

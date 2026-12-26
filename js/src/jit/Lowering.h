@@ -162,6 +162,8 @@ class LIRGenerator : public LIRGeneratorSpecific
     void visitMod(MMod* ins);
     void visitConcat(MConcat* ins);
     void visitCharCodeAt(MCharCodeAt* ins);
+    void visitDataViewGet(MDataViewGet* ins);
+    void visitDataViewSet(MDataViewSet* ins);
     void visitFromCharCode(MFromCharCode* ins);
     void visitFromCodePoint(MFromCodePoint* ins);
     void visitSinCos(MSinCos *ins);
