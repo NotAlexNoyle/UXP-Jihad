@@ -139,6 +139,20 @@ CheckOverRecursed(JSContext* cx)
     return cx->runtime()->handleInterrupt(cx);
 }
 
+// As above, for an Ion frame that is to leave |extra| bytes for the Baseline
+// frame its place may be taken by.
+bool
+CheckOverRecursedForBailout(JSContext* cx, uint32_t extra)
+{
+#ifdef JS_SIMULATOR
+    JS_CHECK_SIMULATOR_RECURSION_WITH_EXTRA(cx, extra, return false);
+#else
+    uint8_t spDummy;
+    JS_CHECK_RECURSION_WITH_SP(cx, (&spDummy) - extra, return false);
+#endif
+    return cx->runtime()->handleInterrupt(cx);
+}
+
 // This function can get called in two contexts.  In the usual context, it's
 // called with earlyCheck=false, after the env chain has been initialized on
 // a baseline frame.  In this case, it's ok to throw an exception, so a failed

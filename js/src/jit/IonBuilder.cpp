@@ -770,6 +770,7 @@ IonBuilder::pushLoop(CFGState::State initial, jsbytecode* stopAt, MBasicBlock* e
     state.loop.initialPc = initialPc;
     state.loop.initialStopAt = stopAt;
     state.loop.loopHead = loopHead;
+    state.loop.finallyBytes = finallyBytes_;
     return cfgStack_.append(state);
 }
 
@@ -2677,6 +2678,7 @@ IonBuilder::restartLoop(const CFGState& state)
     }
 
     MBasicBlock* header = state.loop.entry;
+    finallyBytes_ = state.loop.finallyBytes;
 
     // Discard unreferenced & pre-allocated resume points.
     replaceMaybeFallbackFunctionGetter(nullptr);
@@ -3251,6 +3253,16 @@ IonBuilder::processGosub()
 
     pushConstant(BooleanValue(false));
     pushConstant(Int32Value(script()->pcToOffset(returnPc)));
+
+    // A block of its own, as at each edge of a try block: what throws before
+    // its first resume point is found by the block's, and that is to be outside
+    // the try block the GOSUB is in. It begins behind JSOP_FINALLY, at which
+    // the bytecode does not count the two values yet.
+    while (JSOp(*start) != JSOP_FINALLY)
+        start = GetNextPc(start);   // a jump's target
+    start = GetNextPc(start);
+    if (!startBlockAt(start))
+        return ControlStatus_Error;
     pc = start;
     return ControlStatus_Jumped;
 }
@@ -3264,8 +3276,20 @@ IonBuilder::processFinallyEnd(CFGState& state)
         return ControlStatus_Ended;
 
     current->popn(2);
+    if (!startBlockAt(state.finally.returnPc))
+        return ControlStatus_Error;
     pc = state.finally.returnPc;
     return ControlStatus_Joined;
+}
+
+bool
+IonBuilder::startBlockAt(jsbytecode* at)
+{
+    MBasicBlock* block = newBlock(current, at);
+    if (!block)
+        return false;
+    current->end(MGoto::New(alloc(), block));
+    return setCurrentAndSpecializePhis(block);
 }
 
 IonBuilder::ControlStatus

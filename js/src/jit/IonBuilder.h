@@ -132,6 +132,9 @@ class IonBuilder
                 DeferredEdge* breaks;
                 DeferredEdge* continues;
 
+                // finallyBytes_ before the loop, for its restart.
+                size_t finallyBytes;
+
                 // Initial state, in case loop processing is restarted.
                 State initialState;
                 jsbytecode* initialPc;
@@ -276,6 +279,7 @@ class IonBuilder
     ControlStatus processLabelEnd(CFGState& state);
     ControlStatus processGosub();
     ControlStatus processFinallyEnd(CFGState& state);
+    bool startBlockAt(jsbytecode* at);
     ControlStatus processTryEnd(CFGState& state);
     ControlStatus processReturn(JSOp op);
     ControlStatus processThrow();

@@ -4744,10 +4744,11 @@ CodeGenerator::generateArgumentsChecks(bool bailout)
 class CheckOverRecursedFailure : public OutOfLineCodeBase<CodeGenerator>
 {
     LInstruction* lir_;
+    uint32_t extra_;
 
   public:
-    explicit CheckOverRecursedFailure(LInstruction* lir)
-      : lir_(lir)
+    CheckOverRecursedFailure(LInstruction* lir, uint32_t extra)
+      : lir_(lir), extra_(extra)
     { }
 
     void accept(CodeGenerator* codegen) {
@@ -4757,13 +4758,37 @@ class CheckOverRecursedFailure : public OutOfLineCodeBase<CodeGenerator>
     LInstruction* lir() const {
         return lir_;
     }
+    uint32_t extra() const {
+        return extra_;
+    }
 };
+
+// An exception enters a finally block by a bailout, which puts a Baseline frame
+// in the place of this one. Where the stack has no room for it the block would
+// be passed over, so the room is asked for at the function's entry.
+static uint32_t
+StackForFinallyBailout(JSScript* script)
+{
+    if (!script || !script->hasTrynotes())
+        return 0;
+    JSTryNote* tn = script->trynotes()->vector;
+    for (JSTryNote* end = tn + script->trynotes()->length; tn != end; tn++) {
+        if (tn->kind == JSTRY_FINALLY) {
+            static const uint32_t Margin = 256;
+            return AlignBytes(uint32_t(BaselineFrame::Size() + script->nslots() * sizeof(Value)) +
+                              Margin, uint32_t(JitStackAlignment));
+        }
+    }
+    return 0;
+}
 
 void
 CodeGenerator::visitCheckOverRecursed(LCheckOverRecursed* lir)
 {
+    uint32_t extra = StackForFinallyBailout(gen->info().script());
+
     // If we don't push anything on the stack, skip the check.
-    if (omitOverRecursedCheck())
+    if (!extra && omitOverRecursedCheck())
         return;
 
     // Ensure that this frame will not cross the stack limit.
@@ -4779,11 +4804,15 @@ CodeGenerator::visitCheckOverRecursed(LCheckOverRecursed* lir)
     // dynamically set by JS_SetThreadStackLimit() and JS_SetNativeStackQuota().
     const void* limitAddr = GetJitContext()->runtime->addressOfJitStackLimit();
 
-    CheckOverRecursedFailure* ool = new(alloc()) CheckOverRecursedFailure(lir);
+    CheckOverRecursedFailure* ool = new(alloc()) CheckOverRecursedFailure(lir, extra);
     addOutOfLineCode(ool, lir->mir());
 
     // Conditional forward (unlikely) branch to failure.
+    if (extra)
+        masm.subFromStackPtr(Imm32(extra));
     masm.branchStackPtrRhs(Assembler::AboveOrEqual, AbsoluteAddress(limitAddr), ool->entry());
+    if (extra)
+        masm.addToStackPtr(Imm32(extra));
     masm.bind(ool->rejoin());
 }
 
@@ -4836,6 +4865,11 @@ typedef bool (*CheckOverRecursedFn)(JSContext*);
 static const VMFunction CheckOverRecursedInfo =
     FunctionInfo<CheckOverRecursedFn>(CheckOverRecursed, "CheckOverRecursed");
 
+typedef bool (*CheckOverRecursedForBailoutFn)(JSContext*, uint32_t);
+static const VMFunction CheckOverRecursedForBailoutInfo =
+    FunctionInfo<CheckOverRecursedForBailoutFn>(CheckOverRecursedForBailout,
+                                                "CheckOverRecursedForBailout");
+
 void
 CodeGenerator::visitCheckOverRecursedFailure(CheckOverRecursedFailure* ool)
 {
@@ -4845,9 +4879,16 @@ CodeGenerator::visitCheckOverRecursedFailure(CheckOverRecursedFailure* ool)
     // LFunctionEnvironment can appear before LCheckOverRecursed, so we have
     // to save all live registers to avoid crashes if CheckOverRecursed triggers
     // a GC.
+    if (ool->extra())
+        masm.addToStackPtr(Imm32(ool->extra()));
     saveLive(ool->lir());
 
-    callVM(CheckOverRecursedInfo, ool->lir());
+    if (ool->extra()) {
+        pushArg(Imm32(ool->extra()));
+        callVM(CheckOverRecursedForBailoutInfo, ool->lir());
+    } else {
+        callVM(CheckOverRecursedInfo, ool->lir());
+    }
 
     restoreLive(ool->lir());
     masm.jump(ool->rejoin());
