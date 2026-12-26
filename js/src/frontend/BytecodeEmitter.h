@@ -666,10 +666,6 @@ struct MOZ_STACK_CLASS BytecodeEmitter
 
     [[nodiscard]] bool emitAsyncIterator();
 
-    // XXX currently used only by OptionalEmitter, research still required
-    // to identify when this was introduced in m-c.
-    [[nodiscard]] bool emitPushNotUndefinedOrNull();
-
     // Pops iterator from the top of the stack. Pushes the result of |.next()|
     // onto the stack.
     [[nodiscard]] bool emitIteratorNext(ParseNode* pn, IteratorKind kind = IteratorKind::Sync,

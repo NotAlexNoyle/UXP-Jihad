@@ -358,6 +358,7 @@
     _(IsObject)                     \
     _(IsObjectAndBranch)            \
     _(IsNullOrUndefined)            \
+    _(IsNullOrUndefinedAndBranch)   \
     _(HasClass)                     \
     _(GuardToClass)                 \
     _(RecompileCheck)               \

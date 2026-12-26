@@ -1408,6 +1408,20 @@ MMathFunction::foldsTo(TempAllocator& alloc)
 }
 
 MDefinition*
+MIsNullOrUndefined::foldsTo(TempAllocator& alloc)
+{
+    MDefinition* def = input();
+    if (def->isBox())
+        def = def->getOperand(0);
+
+    if (IsNullOrUndefined(def->type()))
+        return MConstant::New(alloc, BooleanValue(true));
+    if (!def->mightBeType(MIRType::Null) && !def->mightBeType(MIRType::Undefined))
+        return MConstant::New(alloc, BooleanValue(false));
+    return this;
+}
+
+MDefinition*
 MAtomicIsLockFree::foldsTo(TempAllocator& alloc)
 {
     MDefinition* input = getOperand(0);

@@ -91,6 +91,7 @@ class IonBuilder
             COND_SWITCH_CASE,   // switch() { case X: ... }
             COND_SWITCH_BODY,   // switch() { case ...: X }
             LOGICAL,            // && x, || x, ?? x
+            OPTIONAL_CHAIN,     // x of o?.x, where o is something
             LABEL,              // label: x
             TRY                 // try { x } catch(e) { }
         };
@@ -176,6 +177,10 @@ class IonBuilder
                 DeferredEdge* breaks;
             } label;
             struct {
+                // From where the chain was found to end early.
+                DeferredEdge* shorts;
+            } chain;
+            struct {
                 MBasicBlock* successor;
             } try_;
         };
@@ -200,6 +205,7 @@ class IonBuilder
         static CFGState Logical(jsbytecode* join, MBasicBlock* lhs);
         static CFGState TableSwitch(jsbytecode* exitpc, MTableSwitch* ins);
         static CFGState CondSwitch(IonBuilder* builder, jsbytecode* exitpc, jsbytecode* defaultTarget);
+        static CFGState OptionalChain(jsbytecode* finish);
         static CFGState Label(jsbytecode* exitpc);
         static CFGState Try(jsbytecode* exitpc, MBasicBlock* successor);
     };
@@ -258,6 +264,9 @@ class IonBuilder
     ControlStatus processSwitchBreak(JSOp op);
     ControlStatus processSwitchEnd(DeferredEdge* breaks, jsbytecode* exitpc);
     ControlStatus processLogicalEnd(CFGState& state);
+    ControlStatus processOptionalShort();
+    ControlStatus processOptionalChainEnd(CFGState& state);
+    ControlStatus processLogicalAssignment();
     ControlStatus processLabelEnd(CFGState& state);
     ControlStatus processTryEnd(CFGState& state);
     ControlStatus processReturn(JSOp op);
@@ -736,6 +745,7 @@ class IonBuilder
     [[nodiscard]] bool jsop_label();
     [[nodiscard]] bool jsop_condswitch();
     [[nodiscard]] bool jsop_logical(JSOp op);
+    [[nodiscard]] bool maybeEnterOptionalChain(jsbytecode* pc);
     [[nodiscard]] bool jsop_dup2();
     [[nodiscard]] bool jsop_loophead(jsbytecode* pc);
     [[nodiscard]] bool jsop_compare(JSOp op);

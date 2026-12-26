@@ -2712,55 +2712,6 @@ BytecodeEmitter::emitSetOrInitializeDestructuring(ParseNode* target, Destructuri
     return true;
 }
 
-bool BytecodeEmitter::emitPushNotUndefinedOrNull()
-{
-    //                [stack] V
-    MOZ_ASSERT(stackDepth > 0);
-
-    if (!emit1(JSOP_DUP)) {
-        //            [stack] V V
-        return false;
-    }
-    if (!emit1(JSOP_UNDEFINED)) {
-        //            [stack] V V UNDEFINED
-        return false;
-    }
-    if (!emit1(JSOP_NE)) {
-        //            [stack] V NEQ
-        return false;
-    }
-
-    JumpList undefinedOrNullJump;
-    if (!emitJump(JSOP_AND, &undefinedOrNullJump)) {
-        //            [stack] V NEQ
-        return false;
-    }
-
-    if (!emit1(JSOP_POP)) {
-        //            [stack] V
-        return false;
-    }
-    if (!emit1(JSOP_DUP)) {
-        //            [stack] V V
-        return false;
-    }
-    if (!emit1(JSOP_NULL)) {
-        //            [stack] V V NULL
-        return false;
-    }
-    if (!emit1(JSOP_NE)) {
-        //            [stack] V NEQ
-        return false;
-    }
-
-    if (!emitJumpTargetAndPatch(undefinedOrNullJump)) {
-        //            [stack] V NOT-UNDEF-OR-NULL
-        return false;
-    }
-
-    return true;
-}
-
 bool
 BytecodeEmitter::emitIteratorNext(ParseNode* pn, IteratorKind iterKind /* = IteratorKind::Sync */,
                                   bool allowSelfHosted /* = false */)
@@ -10276,6 +10227,12 @@ OptionalEmitter::OptionalEmitter(BytecodeEmitter* bce, int32_t initialDepth)
 {
 }
 
+// A value which is not null or undefined goes on, at the jump of
+// JSOP_COALESCE, and the others to the end of the chain:
+//
+//    COALESCE next; GOTO short; next:
+//
+// IonBuilder::jsop_logical takes this apart again.
 bool
 OptionalEmitter::emitJumpShortCircuit() {
     MOZ_ASSERT(state_ == State::Start ||
@@ -10283,18 +10240,9 @@ OptionalEmitter::emitJumpShortCircuit() {
                state_ == State::ShortCircuitForCall);
     MOZ_ASSERT(initialDepth_ + 1 == bce_->stackDepth);
 
-    InternalIfEmitter ifEmitter(bce_);
-    if (!bce_->emitPushNotUndefinedOrNull()) {
-        //              [stack] OBJ NOT-UNDEFINED-OR-NULL
-        return false;
-    }
-
-    if (!bce_->emit1(JSOP_NOT)) {
-        //              [stack] OBJ UNDEFINED-OR-NULL
-        return false;
-    }
-
-    if (!ifEmitter.emitThen()) {
+    JumpList next;
+    if (!bce_->emitJump(JSOP_COALESCE, &next)) {
+        //              [stack] OBJ
         return false;
     }
 
@@ -10307,7 +10255,8 @@ OptionalEmitter::emitJumpShortCircuit() {
         return false;
     }
 
-    if (!ifEmitter.emitEnd()) {
+    if (!bce_->emitJumpTargetAndPatch(next)) {
+        //              [stack] OBJ
         return false;
     }
 #ifdef DEBUG
@@ -10328,18 +10277,9 @@ OptionalEmitter::emitJumpShortCircuitForCall() {
         return false;
     }
 
-    InternalIfEmitter ifEmitter(bce_);
-    if (!bce_->emitPushNotUndefinedOrNull()) {
-        //              [stack] THIS CALLEE NOT-UNDEFINED-OR-NULL
-        return false;
-    }
-
-    if (!bce_->emit1(JSOP_NOT)) {
-        //              [stack] THIS CALLEE UNDEFINED-OR-NULL
-        return false;
-    }
-
-    if (!ifEmitter.emitThen()) {
+    JumpList next;
+    if (!bce_->emitJump(JSOP_COALESCE, &next)) {
+        //              [stack] THIS CALLEE
         return false;
     }
 
@@ -10353,18 +10293,19 @@ OptionalEmitter::emitJumpShortCircuitForCall() {
     }
 
     if (!bce_->emitJump(JSOP_GOTO, &jumpShortCircuit_)) {
-        //              [stack] UNDEFINED-OR-NULL
-        return false;
-    }
-
-    if (!ifEmitter.emitEnd()) {
+        //              [stack] VAL
         return false;
     }
 
     bce_->stackDepth = depth;
 
-    if (!bce_->emit1(JSOP_SWAP)) {
+    if (!bce_->emitJumpTargetAndPatch(next)) {
         //              [stack] THIS CALLEE
+        return false;
+    }
+
+    if (!bce_->emit1(JSOP_SWAP)) {
+        //              [stack] CALLEE THIS
         return false;
     }
 #ifdef DEBUG

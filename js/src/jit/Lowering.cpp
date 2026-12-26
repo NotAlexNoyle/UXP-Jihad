@@ -993,6 +993,12 @@ LIRGenerator::visitTest(MTest* test)
         return;
     }
 
+    if (opd->isIsNullOrUndefined() && opd->isEmittedAtUses()) {
+        MDefinition* input = opd->toIsNullOrUndefined()->input();
+        add(new(alloc()) LIsNullOrUndefinedAndBranch(ifTrue, ifFalse, useBox(input)), test);
+        return;
+    }
+
     if (opd->isIsNoIter()) {
         MOZ_ASSERT(opd->isEmittedAtUses());
 
@@ -4299,6 +4305,11 @@ LIRGenerator::visitIsObject(MIsObject* ins)
 void
 LIRGenerator::visitIsNullOrUndefined(MIsNullOrUndefined* ins)
 {
+    if (CanEmitIsObjectAtUses(ins)) {
+        emitAtUses(ins);
+        return;
+    }
+
     MDefinition* opd = ins->input();
     MOZ_ASSERT(opd->type() == MIRType::Value);
     LIsNullOrUndefined* lir =

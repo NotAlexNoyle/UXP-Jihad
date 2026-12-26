@@ -11956,6 +11956,18 @@ CodeGenerator::visitIsObjectAndBranch(LIsObjectAndBranch* ins)
 }
 
 void
+CodeGenerator::visitIsNullOrUndefinedAndBranch(LIsNullOrUndefinedAndBranch* ins)
+{
+    ValueOperand value = ToValue(ins, LIsNullOrUndefinedAndBranch::Input);
+    Label* ifTrue = getJumpLabelForBranch(ins->ifTrue());
+
+    Register tag = masm.splitTagForTest(value);
+    masm.branchTestNull(Assembler::Equal, tag, ifTrue);
+    masm.branchTestUndefined(Assembler::Equal, tag, ifTrue);
+    jumpToBlock(ins->ifFalse());
+}
+
+void
 CodeGenerator::visitIsNullOrUndefined(LIsNullOrUndefined* ins)
 {
     Register output = ToRegister(ins->output());

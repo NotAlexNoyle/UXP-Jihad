@@ -1683,11 +1683,10 @@ IonBuilder::snoopControlFlow(JSOp op)
             return whileOrForInLoop(sn);
 
           case SRC_OPTCHAIN:
+            return processOptionalShort();
+
           case SRC_LOGICASSIGN:
-            // These notes exist only for the benefit of CFG (ie. this function) and
-            // don't need any special handling. The associated GOTOs are all simple 
-            // unconditional near jumps, not loops etc.
-            break;
+            return processLogicalAssignment();
 
           default:
             // Hard assert for now - make an error later.
@@ -2430,6 +2429,9 @@ IonBuilder::processCfgEntry(CFGState& state)
       case CFGState::LOGICAL:
         return processLogicalEnd(state);
 
+      case CFGState::OPTIONAL_CHAIN:
+        return processOptionalChainEnd(state);
+
       case CFGState::LABEL:
         return processLabelEnd(state);
 
@@ -3032,8 +3034,17 @@ IonBuilder::processNextTableSwitchCase(CFGState& state)
 IonBuilder::ControlStatus
 IonBuilder::processLogicalEnd(CFGState& state)
 {
-    MOZ_ASSERT(current);
     MBasicBlock* lhs = state.branch.ifFalse;
+
+    // Of o?.x the branch for no object went to the end of the chain: there is
+    // nothing to join.
+    if (!current) {
+        if (!setCurrentAndSpecializePhis(lhs))
+            return ControlStatus_Error;
+        graph().moveBlockToEnd(current);
+        pc = state.stopAt;
+        return ControlStatus_Joined;
+    }
 
     // Create a new block to represent the join.
     MBasicBlock* join = newBlock(current, state.stopAt);
@@ -3053,6 +3064,104 @@ IonBuilder::processLogicalEnd(CFGState& state)
         return ControlStatus_Error;
     pc = current->pc();
     return ControlStatus_Joined;
+}
+
+// The bytecode of a chain o?.a.b?.c():
+//
+//    o; COALESCE next; GOTO short [SRC_OPTCHAIN]; next: ...
+//    ...        ; more of these, a POP before the GOTO where there is a |this|
+//    GOTO end   ; finish, where the chain's state ends
+//    short: POP; UNDEFINED
+//    end:
+bool
+IonBuilder::maybeEnterOptionalChain(jsbytecode* pc)
+{
+    MOZ_ASSERT(JSOp(*pc) == JSOP_JUMPTARGET);
+    pc = GetNextPc(pc);
+    if (JSOp(*pc) == JSOP_POP)
+        pc = GetNextPc(pc);
+    if (JSOp(*pc) != JSOP_GOTO)
+        return true;
+
+    jssrcnote* sn = info().getNote(gsn, pc);
+    if (!sn || SN_TYPE(sn) != SRC_OPTCHAIN)
+        return true;
+
+    jsbytecode* finish = pc + GetJumpOffset(pc) - CodeSpec[JSOP_GOTO].length;
+    MOZ_ASSERT(JSOp(*finish) == JSOP_GOTO);
+
+    for (size_t i = cfgStack_.length(); i > 0; i--) {
+        const CFGState& state = cfgStack_[i - 1];
+        if (state.state == CFGState::OPTIONAL_CHAIN && state.stopAt == finish)
+            return true;
+    }
+
+    return cfgStack_.append(CFGState::OptionalChain(finish));
+}
+
+IonBuilder::ControlStatus
+IonBuilder::processOptionalShort()
+{
+    jsbytecode* finish = pc + GetJumpOffset(pc) - CodeSpec[JSOP_GOTO].length;
+
+    size_t i = cfgStack_.length();
+    do {
+        MOZ_RELEASE_ASSERT(i > 0);
+        i--;
+    } while (cfgStack_[i].state != CFGState::OPTIONAL_CHAIN || cfgStack_[i].stopAt != finish);
+
+    DeferredEdge*& shorts = cfgStack_[i].chain.shorts;
+    shorts = new(alloc()) DeferredEdge(current, shorts);
+
+    setCurrent(nullptr);
+    pc += CodeSpec[JSOP_GOTO].length;
+    return processControlEnd();
+}
+
+IonBuilder::ControlStatus
+IonBuilder::processOptionalChainEnd(CFGState& state)
+{
+    jsbytecode* finish = state.stopAt;
+    jsbytecode* shortStart = finish + CodeSpec[JSOP_GOTO].length;
+
+    MBasicBlock* shortBlock = createBreakCatchBlock(state.chain.shorts, shortStart);
+    if (!shortBlock)
+        return ControlStatus_Error;
+
+    MBasicBlock* value = current;
+    pc = shortStart;
+    if (!setCurrentAndSpecializePhis(shortBlock))
+        return ControlStatus_Error;
+    graph().moveBlockToEnd(current);
+
+    if (!value)
+        return ControlStatus_Joined;
+
+    // The two meet as the sides of a ?? b do.
+    state = CFGState::Logical(finish + GetJumpOffset(finish), value);
+    return ControlStatus_Jumped;
+}
+
+// The bytecode of o.a ??= x:
+//
+//    o; DUP; GETPROP a; COALESCE short; POP; x; SETPROP a; GOTO end [SRC_LOGICASSIGN]
+//    short: UNPICK; POP
+//    end:
+IonBuilder::ControlStatus
+IonBuilder::processLogicalAssignment()
+{
+    CFGState& state = cfgStack_.back();
+    MOZ_RELEASE_ASSERT(state.state == CFGState::LOGICAL &&
+                       state.stopAt == pc + CodeSpec[JSOP_GOTO].length);
+
+    MBasicBlock* lhs = state.branch.ifFalse;
+    state = CFGState::Logical(pc + GetJumpOffset(pc), current);
+
+    setCurrent(lhs);
+    graph().moveBlockToEnd(current);
+    pc += CodeSpec[JSOP_GOTO].length;
+    MOZ_ASSERT(current->pc() == pc);
+    return ControlStatus_Jumped;
 }
 
 IonBuilder::ControlStatus
@@ -4115,6 +4224,21 @@ IonBuilder::improveTypesAtTest(MDefinition* ins, bool trueBranch, MTest* test)
       case MDefinition::Op_Compare:
         return improveTypesAtCompare(ins->toCompare(), trueBranch, test);
 
+      case MDefinition::Op_IsNullOrUndefined: {
+        MDefinition* subject = ins->toIsNullOrUndefined()->input();
+        TemporaryTypeSet* oldType = subject->resultTypeSet();
+        if (!oldType || oldType->unknown() || oldType->hasType(TypeSet::MagicArgType()))
+            return true;
+
+        TemporaryTypeSet nothing;
+        nothing.addType(TypeSet::UndefinedType(), alloc_->lifoAlloc());
+        nothing.addType(TypeSet::NullType(), alloc_->lifoAlloc());
+        TemporaryTypeSet* type = trueBranch
+            ? TypeSet::intersectSets(&nothing, oldType, alloc_->lifoAlloc())
+            : TypeSet::removeSet(oldType, &nothing, alloc_->lifoAlloc());
+        return type && replaceTypeSet(subject, type, test);
+      }
+
       default:
         break;
     }
@@ -4286,6 +4410,16 @@ IonBuilder::CFGState::Label(jsbytecode* exitpc)
     state.state = LABEL;
     state.stopAt = exitpc;
     state.label.breaks = nullptr;
+    return state;
+}
+
+IonBuilder::CFGState
+IonBuilder::CFGState::OptionalChain(jsbytecode* finish)
+{
+    CFGState state;
+    state.state = OPTIONAL_CHAIN;
+    state.stopAt = finish;
+    state.chain.shorts = nullptr;
     return state;
 }
 
@@ -4536,6 +4670,9 @@ IonBuilder::jsop_logical(JSOp op)
         return false;
 
     if (!improveTypesAtTest(test->getOperand(0), test->ifTrue() == current, test))
+        return false;
+
+    if (op == JSOP_COALESCE && !maybeEnterOptionalChain(rhsStart))
         return false;
 
     // Create the rhs block.

@@ -7440,6 +7440,27 @@ class LIsObjectAndBranch : public LControlInstructionHelper<2, BOX_PIECES, 0>
     }
 };
 
+class LIsNullOrUndefinedAndBranch : public LControlInstructionHelper<2, BOX_PIECES, 0>
+{
+  public:
+    LIR_HEADER(IsNullOrUndefinedAndBranch)
+
+    LIsNullOrUndefinedAndBranch(MBasicBlock* ifTrue, MBasicBlock* ifFalse, const LBoxAllocation& input) {
+        setSuccessor(0, ifTrue);
+        setSuccessor(1, ifFalse);
+        setBoxOperand(Input, input);
+    }
+
+    static const size_t Input = 0;
+
+    MBasicBlock* ifTrue() const {
+        return getSuccessor(0);
+    }
+    MBasicBlock* ifFalse() const {
+        return getSuccessor(1);
+    }
+};
+
 class LIsNullOrUndefined : public LInstructionHelper<1, BOX_PIECES, 0>
 {
   public:

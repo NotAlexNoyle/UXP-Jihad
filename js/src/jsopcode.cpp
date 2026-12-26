@@ -430,6 +430,11 @@ BytecodeParser::simulateOp(JSOp op, uint32_t offset, uint32_t* offsetStack, uint
         MOZ_ASSERT(ndefs == 1);
         break;
 
+      case JSOP_COALESCE:
+        // The value stays, whether it jumps or not.
+        MOZ_ASSERT(ndefs == 1);
+        break;
+
       case JSOP_DUP:
         MOZ_ASSERT(ndefs == 2);
         if (offsetStack)
