@@ -93,6 +93,7 @@ class IonBuilder
             LOGICAL,            // && x, || x, ?? x
             OPTIONAL_CHAIN,     // x of o?.x, where o is something
             LABEL,              // label: x
+            FINALLY,            // finally { x }, for one of those that enter it
             TRY                 // try { x } catch(e) { }
         };
 
@@ -181,6 +182,10 @@ class IonBuilder
                 DeferredEdge* shorts;
             } chain;
             struct {
+                // Where the block was entered from, and goes on after its end.
+                jsbytecode* returnPc;
+            } finally;
+            struct {
                 MBasicBlock* successor;
             } try_;
         };
@@ -207,6 +212,7 @@ class IonBuilder
         static CFGState CondSwitch(IonBuilder* builder, jsbytecode* exitpc, jsbytecode* defaultTarget);
         static CFGState OptionalChain(jsbytecode* finish);
         static CFGState Label(jsbytecode* exitpc);
+        static CFGState Finally(jsbytecode* retsub, jsbytecode* returnPc);
         static CFGState Try(jsbytecode* exitpc, MBasicBlock* successor);
     };
 
@@ -268,6 +274,8 @@ class IonBuilder
     ControlStatus processOptionalChainEnd(CFGState& state);
     ControlStatus processLogicalAssignment();
     ControlStatus processLabelEnd(CFGState& state);
+    ControlStatus processGosub();
+    ControlStatus processFinallyEnd(CFGState& state);
     ControlStatus processTryEnd(CFGState& state);
     ControlStatus processReturn(JSOp op);
     ControlStatus processThrow();
@@ -1259,6 +1267,10 @@ class IonBuilder
     Vector<ControlFlowInfo, 4, JitAllocPolicy> loops_;
     Vector<ControlFlowInfo, 0, JitAllocPolicy> switches_;
     Vector<ControlFlowInfo, 2, JitAllocPolicy> labels_;
+
+    // The bytecode of finally blocks built so far, each once for every place
+    // it is entered from.
+    size_t finallyBytes_;
     Vector<MDefinition*, 2, JitAllocPolicy> iterators_;
     Vector<LoopHeader, 0, JitAllocPolicy> loopHeaders_;
     BaselineInspector* inspector;

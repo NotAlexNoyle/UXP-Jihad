@@ -950,6 +950,15 @@ InitFromBailout(JSContext* cx, HandleScript caller, jsbytecode* callerPC,
             return false;
     }
 
+    if (catchingException && excInfo->finallyException()) {
+        // As JitFrames.cpp's RESUME_FINALLY does for a baseline frame.
+        if (!builder.writeValue(BooleanValue(true), "FinallyThrows") ||
+            !builder.writeValue(*excInfo->finallyException(), "FinallyException"))
+        {
+            return false;
+        }
+    }
+
     // BaselineFrame::frameSize is the size of everything pushed since
     // the builder.resetFramePushed() call.
     uint32_t frameSize = builder.framePushed();

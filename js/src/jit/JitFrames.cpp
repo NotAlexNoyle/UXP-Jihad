@@ -483,6 +483,33 @@ HandleExceptionIon(JSContext* cx, const InlineFrameIterator& frame, ResumeFromEx
             }
             break;
 
+          case JSTRY_FINALLY:
+            if (cx->isExceptionPending()) {
+                // See corresponding comment in ProcessTryNotes.
+                if (inForOfIterClose)
+                    break;
+
+                script->resetWarmUpCounter();
+
+                // Drop the exception instead of leaking cross compartment data.
+                RootedValue exception(cx);
+                if (!cx->getPendingException(&exception)) {
+                    exception = UndefinedValue();
+                    cx->setPendingExceptionAndCaptureStack(exception);
+                }
+
+                // Bailout at the start of the finally block.
+                jsbytecode* finallyPC = script->main() + tn->start + tn->length;
+                ExceptionBailoutInfo excInfo(frame.frameNo(), finallyPC, tn->stackDepth,
+                                             frame.pc(), UnwindEnvironmentToTryPc(script, tn),
+                                             exception.address());
+                uint32_t retval = ExceptionHandlerBailout(cx, frame, rfe, excInfo, overrecursed);
+                cx->clearPendingException();
+                if (retval == BAILOUT_RETURN_OK)
+                    return;
+            }
+            break;
+
           default:
             MOZ_CRASH("Unexpected try note");
         }

@@ -147,6 +147,7 @@ IonBuilder::IonBuilder(JSContext* analysisContext, CompileCompartment* comp,
     loops_(*temp),
     switches_(*temp),
     labels_(*temp),
+    finallyBytes_(0),
     iterators_(*temp),
     loopHeaders_(*temp),
     inspector(inspector),
@@ -1633,6 +1634,9 @@ IonBuilder::snoopControlFlow(JSOp op)
       case JSOP_NOP:
         return maybeLoop(op, info().getNote(gsn, pc));
 
+      case JSOP_GOSUB:
+        return processGosub();
+
       case JSOP_OPTIMIZE_SPREADCALL:
       {
         // Of the rest array of an inlined call, as it was made, it is known that
@@ -1721,6 +1725,7 @@ IonBuilder::inspectOpcode(JSOp op)
       case JSOP_LINENO:
       case JSOP_LOOPENTRY:
       case JSOP_JUMPTARGET:
+      case JSOP_FINALLY:
         return true;
 
       case JSOP_LABEL:
@@ -2212,9 +2217,20 @@ IonBuilder::inspectOpcode(JSOp op)
       case JSOP_IN:
         return jsop_in();
 
+      case JSOP_GETRVAL:
+        if (script()->noScriptRval())
+            pushConstant(UndefinedValue());
+        else
+            current->push(current->getSlot(info().returnValueSlot()));
+        return true;
+
       case JSOP_SETRVAL:
-        MOZ_ASSERT(!script()->noScriptRval());
-        current->setSlot(info().returnValueSlot(), current->pop());
+        // A finally block keeps the return value and puts it back (GETRVAL,
+        // SETRVAL) in a script whose value nobody wants, too.
+        if (script()->noScriptRval())
+            current->pop();
+        else
+            current->setSlot(info().returnValueSlot(), current->pop());
         return true;
 
       case JSOP_INSTANCEOF:
@@ -2434,6 +2450,9 @@ IonBuilder::processCfgEntry(CFGState& state)
 
       case CFGState::LABEL:
         return processLabelEnd(state);
+
+      case CFGState::FINALLY:
+        return processFinallyEnd(state);
 
       case CFGState::TRY:
         return processTryEnd(state);
@@ -3190,6 +3209,62 @@ IonBuilder::processLabelEnd(CFGState& state)
     pc = state.stopAt;
     if (!setCurrentAndSpecializePhis(successor))
         return ControlStatus_Error;
+    return ControlStatus_Joined;
+}
+
+// A finally block is entered by a GOSUB from the end of the try block, the end
+// of the catch block and each jump or return out of them, and by an exception.
+// The last goes to Baseline, as the catch block does (HandleExceptionIon). For
+// each GOSUB the block is built anew in its place. What the bytecode has on the
+// stack meanwhile, |false| and where to go on, is there for the bailouts.
+IonBuilder::ControlStatus
+IonBuilder::processGosub()
+{
+    static const size_t MaxFinallyBytes = 6000;
+
+    jsbytecode* start = pc + GetJumpOffset(pc);
+    jsbytecode* returnPc = GetNextPc(pc);
+
+    jsbytecode* retsub = start;
+    for (size_t depth = 0; ; retsub = GetNextPc(retsub)) {
+        if (JSOp(*retsub) == JSOP_FINALLY)
+            depth++;
+        else if (JSOp(*retsub) == JSOP_RETSUB && --depth == 0)
+            break;
+    }
+
+    finallyBytes_ += retsub - start;
+    if (finallyBytes_ > MaxFinallyBytes) {
+        abort("Too much code in finally blocks");
+        return ControlStatus_Abort;
+    }
+
+    // Its loops are others than those of the last time it was built.
+    for (size_t i = loopHeaders_.length(); i > 0; i--) {
+        jsbytecode* loop = loopHeaders_[i - 1].pc;
+        if (loop > start && loop < retsub)
+            loopHeaders_.erase(&loopHeaders_[i - 1]);
+    }
+
+    if (!cfgStack_.append(CFGState::Finally(retsub, returnPc)))
+        return ControlStatus_Error;
+
+    pushConstant(BooleanValue(false));
+    pushConstant(Int32Value(script()->pcToOffset(returnPc)));
+    pc = start;
+    return ControlStatus_Jumped;
+}
+
+IonBuilder::ControlStatus
+IonBuilder::processFinallyEnd(CFGState& state)
+{
+    MOZ_ASSERT(state.state == CFGState::FINALLY);
+
+    if (!current)
+        return ControlStatus_Ended;
+
+    current->popn(2);
+    pc = state.finally.returnPc;
     return ControlStatus_Joined;
 }
 
@@ -4424,6 +4499,16 @@ IonBuilder::CFGState::OptionalChain(jsbytecode* finish)
 }
 
 IonBuilder::CFGState
+IonBuilder::CFGState::Finally(jsbytecode* retsub, jsbytecode* returnPc)
+{
+    CFGState state;
+    state.state = FINALLY;
+    state.stopAt = retsub;
+    state.finally.returnPc = returnPc;
+    return state;
+}
+
+IonBuilder::CFGState
 IonBuilder::CFGState::Try(jsbytecode* exitpc, MBasicBlock* successor)
 {
     CFGState state;
@@ -4797,10 +4882,6 @@ bool
 IonBuilder::jsop_try()
 {
     MOZ_ASSERT(JSOp(*pc) == JSOP_TRY);
-
-    // Try-finally is not yet supported.
-    if (analysis().hasTryFinally())
-        return abort("Has try-finally");
 
     // Try-catch within inline frames is not yet supported.
     MOZ_ASSERT(!isInlineBuilder());

@@ -168,15 +168,18 @@ class ExceptionBailoutInfo
     size_t numExprSlots_;
     jsbytecode* faultPC_;
     jsbytecode* tryPC_;
+    const JS::Value* finallyException_;
 
   public:
     ExceptionBailoutInfo(size_t frameNo, jsbytecode* resumePC, size_t numExprSlots,
-                         jsbytecode* faultPC, jsbytecode* tryPC)
+                         jsbytecode* faultPC, jsbytecode* tryPC,
+                         const JS::Value* finallyException = nullptr)
       : frameNo_(frameNo),
         resumePC_(resumePC),
         numExprSlots_(numExprSlots),
         faultPC_(faultPC),
-        tryPC_(tryPC)
+        tryPC_(tryPC),
+        finallyException_(finallyException)
     { }
 
     ExceptionBailoutInfo()
@@ -184,7 +187,8 @@ class ExceptionBailoutInfo
         resumePC_(nullptr),
         numExprSlots_(0),
         faultPC_(nullptr),
-        tryPC_(nullptr)
+        tryPC_(nullptr),
+        finallyException_(nullptr)
     { }
 
     bool catchingException() const {
@@ -215,6 +219,12 @@ class ExceptionBailoutInfo
     }
     jsbytecode* tryPC() const {
         return tryPC_;
+    }
+
+    // Where a finally block is entered, the exception it throws again at its
+    // end: it is entered with |true| and the exception on the stack.
+    const JS::Value* finallyException() const {
+        return finallyException_;
     }
 };
 
