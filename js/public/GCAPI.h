@@ -256,6 +256,16 @@ FinishIncrementalGC(JSContext* cx, gcreason::Reason reason);
 extern JS_PUBLIC_API(void)
 AbortIncrementalGC(JSContext* cx);
 
+/**
+ * A full collection, now, in slices of |millis| one after another with nothing
+ * run between them. |stop| is asked after each: once it says true the
+ * collection is given up while it still marks, and one that already sweeps is
+ * left for the usual slices to end. False: it was stopped.
+ */
+extern JS_PUBLIC_API(bool)
+CollectUnlessStopped(JSContext* cx, JSGCInvocationKind gckind, gcreason::Reason reason,
+                     int64_t millis, bool (*stop)());
+
 namespace dbg {
 
 // The `JS::dbg::GarbageCollectionEvent` class is essentially a view of the

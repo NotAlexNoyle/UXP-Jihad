@@ -627,6 +627,8 @@ class GCRuntime
     void gcSlice(JS::gcreason::Reason reason, int64_t millis = 0);
     void finishGC(JS::gcreason::Reason reason);
     void abortGC();
+    bool collectUnlessStopped(JSGCInvocationKind gckind, JS::gcreason::Reason reason,
+                              int64_t millis, bool (*stop)());
     void startDebugGC(JSGCInvocationKind gckind, SliceBudget& budget);
     void debugGCSlice(SliceBudget& budget);
 
@@ -1229,6 +1231,12 @@ class GCRuntime
      * delayed so that we don't get back-to-back slices.
      */
     bool interFrameGC;
+
+    /*
+     * The slices follow one another at once (JS::CollectUnlessStopped): no
+     * trigger that was passed makes one of them the whole collection.
+     */
+    bool slicesTogether;
 
     /* Default budget for incremental GC slice. See js/SliceBudget.h. */
     int64_t defaultTimeBudget_;

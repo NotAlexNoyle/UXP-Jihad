@@ -1352,7 +1352,15 @@ struct JihadHeld
 static mozilla::Atomic<int> sJihadGcAsked(0);
 static mozilla::Atomic<bool> sJihadGcRuns(false);
 
-// The collection itself, on the main thread: in the running script (InterruptCallback, below) or between two tasks
+static bool
+JihadStopAsked()
+{
+    return sJihadStopUntilMs && JihadNowMs() < sJihadStopUntilMs;
+}
+
+// The collection itself, on the main thread: in the running script (InterruptCallback, below) or between two tasks. A stop
+// asked for while it runs breaks it off: what the page's worker takes meanwhile no collection here gives back, and the
+// page cannot be put away before this thread is free (docs/ENGINE.md, 0258).
 static void
 JihadCollect(JSContext* cx, const char* where)
 {
@@ -1367,8 +1375,15 @@ JihadCollect(JSContext* cx, const char* where)
     // made again 73 times (docs/rounds/eagler-2026-12-21, n12).
     JSObject* const global = JS::CurrentGlobalOrNull(cx);
     if (global && !isLast) js::NotifyAnimationActivity(global);
-    JS::PrepareForFullGC(cx);
-    JS::GCForReason(cx, squeezes ? GC_SHRINK : GC_NORMAL, JS::gcreason::MEM_PRESSURE);
+    if (!JS::CollectUnlessStopped(cx, squeezes ? GC_SHRINK : GC_NORMAL, JS::gcreason::MEM_PRESSURE, 50, JihadStopAsked)) {
+        sJihadGcRuns = false;
+        // asked for before, its window may be over by the time the last slice was: it counts from now
+        sJihadStopUntilMs = JihadNowMs() + 3000;
+        js::JihadRefuseWasmGrowth(sJihadStopUntilMs);
+        fprintf(stderr, "[jihad-bs] memory guard: the collection %s was broken off by a stop after %lld ms\n",
+                where, (long long)(JihadNowMs() - t0));
+        return;
+    }
     // The blocks a collection frees leave free pages in malloc's hands; the guard reads what the process holds
     const JihadHeld after(cx);
 #ifdef MOZ_MEMORY

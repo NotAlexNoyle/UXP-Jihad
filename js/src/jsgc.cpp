@@ -895,6 +895,7 @@ GCRuntime::GCRuntime(JSRuntime* rt) :
     startedCompacting(false),
     relocatedArenasToRelease(nullptr),
     interFrameGC(false),
+    slicesTogether(false),
     defaultTimeBudget_(SliceBudget::UnlimitedTimeBudget),
     incrementalAllowed(true),
     generationalDisabled(0),
@@ -5770,14 +5771,14 @@ GCRuntime::budgetIncrementalGC(JS::gcreason::Reason reason, SliceBudget& budget,
 
 
 
-    if (isTooMuchMalloc()) {
+    if (isTooMuchMalloc() && !slicesTogether) {
         budget.makeUnlimited();
         stats.nonincremental(AbortReason::MallocBytesTrigger);
     }
 
     bool reset = false;
     for (ZonesIter zone(rt, WithAtoms); !zone.done(); zone.next()) {
-        if (zone->usage.gcBytes() >= zone->threshold.gcTriggerBytes()) {
+        if (zone->usage.gcBytes() >= zone->threshold.gcTriggerBytes() && !slicesTogether) {
             budget.makeUnlimited();
             stats.nonincremental(AbortReason::GCBytesTrigger);
         }
@@ -5785,7 +5786,7 @@ GCRuntime::budgetIncrementalGC(JS::gcreason::Reason reason, SliceBudget& budget,
         if (isIncrementalGCInProgress() && zone->isGCScheduled() != zone->wasGCStarted())
             reset = true;
 
-        if (zone->isTooMuchMalloc()) {
+        if (zone->isTooMuchMalloc() && !slicesTogether) {
             budget.makeUnlimited();
             stats.nonincremental(AbortReason::MallocBytesTrigger);
         }
@@ -6184,6 +6185,50 @@ GCRuntime::abortGC()
 
     number++;
     resetIncrementalGC(gc::AbortReason::AbortRequested, session.lock);
+}
+
+bool
+GCRuntime::collectUnlessStopped(JSGCInvocationKind gckind, JS::gcreason::Reason reason,
+                                int64_t millis, bool (*stop)())
+{
+    JSContext* cx = rt->contextFromMainThread();
+    if (isIncrementalGCInProgress())
+        abortGC();
+
+    slicesTogether = true;
+    auto apart = mozilla::MakeScopeExit([&] { slicesTogether = false; });
+
+    JS::PrepareForFullGC(cx);
+    startGC(gckind, reason, millis);
+    while (isIncrementalGCInProgress()) {
+        if (stop()) {
+            if (state() == State::Mark)
+                abortGC();
+            return false;
+        }
+
+        // What is swept in the background is waited for here: a slice would
+        // only look, and end.
+        if (state() == State::Finalize) {
+            bool sweeping;
+            {
+                AutoLockGC lock(rt);
+                sweeping = isBackgroundSweeping();
+            }
+            if (sweeping) {
+#ifdef XP_WIN
+                Sleep(1);
+#else
+                usleep(1000);
+#endif
+                continue;
+            }
+        }
+
+        JS::PrepareForIncrementalGC(cx);
+        gcSlice(reason, millis);
+    }
+    return true;
 }
 
 void
@@ -6888,6 +6933,13 @@ JS_PUBLIC_API(void)
 JS::AbortIncrementalGC(JSContext* cx)
 {
     cx->gc.abortGC();
+}
+
+JS_PUBLIC_API(bool)
+JS::CollectUnlessStopped(JSContext* cx, JSGCInvocationKind gckind, gcreason::Reason reason,
+                         int64_t millis, bool (*stop)())
+{
+    return cx->gc.collectUnlessStopped(gckind, reason, millis, stop);
 }
 
 char16_t*

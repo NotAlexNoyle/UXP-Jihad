@@ -799,6 +799,27 @@ AbortGC(JSContext* cx, unsigned argc, Value* vp)
     return true;
 }
 
+static uint32_t sSlicesToStop = 0;
+
+static bool
+CollectInSlices(JSContext* cx, unsigned argc, Value* vp)
+{
+    CallArgs args = CallArgsFromVp(argc, vp);
+    uint32_t millis, shrinks = 0;
+    if (!ToUint32(cx, args.get(0), &millis) || !ToUint32(cx, args.get(1), &sSlicesToStop) ||
+        !ToUint32(cx, args.get(2), &shrinks))
+    {
+        return false;
+    }
+
+    // 0: never stopped
+    bool whole = JS::CollectUnlessStopped(cx, shrinks ? GC_SHRINK : GC_NORMAL, JS::gcreason::API,
+                                          millis ? millis : 1,
+                                          []() { return sSlicesToStop && --sSlicesToStop == 0; });
+    args.rval().setBoolean(whole);
+    return true;
+}
+
 static bool
 FullCompartmentChecks(JSContext* cx, unsigned argc, Value* vp)
 {
@@ -4186,6 +4207,11 @@ JS_FN_HELP("streamsAreEnabled", StreamsAreEnabled, 0, 0,
     JS_FN_HELP("abortgc", AbortGC, 1, 0,
 "abortgc()",
 "  Abort the current incremental GC."),
+
+    JS_FN_HELP("collectInSlices", CollectInSlices, 3, 0,
+"collectInSlices(millis, slices, shrink)",
+"  A full collection in slices of |millis| one after another, stopped after the\n"
+"  given number of them (0: never). True: it was a whole one."),
 
     JS_FN_HELP("fullcompartmentchecks", FullCompartmentChecks, 1, 0,
 "fullcompartmentchecks(true|false)",
