@@ -82,6 +82,7 @@
 #include "nsCycleCollector.h"
 #include "nsDOMJSUtils.h"
 #include "nsDOMMutationObserver.h"
+#include "nsGlobalWindow.h"
 #include "nsJSUtils.h"
 #include "nsWrapperCache.h"
 
@@ -924,38 +925,107 @@ CycleCollectedJSContext::LargeAllocationFailureCallback(void* aData)
   self->OnLargeAllocationFailure();
 }
 
+// A promise's job until it has run. It is rooted here and not in a
+// PromiseJobCallback: that one is cycle collected, for its life of a moment is
+// put into the table of JS holders and taken out again, and is only let go by
+// the next deferred sweep, with all that the job keeps alive.
 class PromiseJobRunnable final : public MicroTaskRunnable
 {
 public:
-  PromiseJobRunnable(JS::HandleObject aCallback, JS::HandleObject aAllocationSite,
+  PromiseJobRunnable(JSContext* aCx, JS::HandleObject aJob,
+                     JS::HandleObject aAllocationSite,
                      nsIGlobalObject* aIncumbentGlobal)
-    : mCallback(new PromiseJobCallback(aCallback, aAllocationSite, aIncumbentGlobal))
+    : mJob(aCx, aJob)
+    , mIncumbentGlobal(aIncumbentGlobal)
   {
-  }
-
-  virtual ~PromiseJobRunnable()
-  {
+    if (aAllocationSite) {
+      mAllocationSite.init(aCx, aAllocationSite);
+    }
   }
 
 protected:
   virtual void Run(AutoSlowOperation& aAso) override
   {
-    nsIGlobalObject* global = xpc::NativeGlobal(mCallback->CallbackPreserveColor());
+    nsIGlobalObject* global = xpc::NativeGlobal(mJob);
     if (global && !global->IsDying()) {
-      mCallback->Call("promise callback");
+      Call();
       aAso.CheckForInterrupt();
     }
   }
 
   virtual bool Suppressed() override
   {
-    nsIGlobalObject* global =
-      xpc::NativeGlobal(mCallback->CallbackPreserveColor());
+    nsIGlobalObject* global = xpc::NativeGlobal(mJob);
     return global && global->IsInSyncOperation();
   }
 
 private:
-  RefPtr<PromiseJobCallback> mCallback;
+  virtual ~PromiseJobRunnable() = default;
+
+  class MOZ_STACK_CLASS AutoMicroTask
+  {
+  public:
+    AutoMicroTask() : mContext(CycleCollectedJSContext::Get())
+    {
+      mContext->EnterMicroTask();
+    }
+    ~AutoMicroTask()
+    {
+      mContext->LeaveMicroTask();
+    }
+  private:
+    CycleCollectedJSContext* mContext;
+  };
+
+  // As a callback with no arguments whose exceptions are reported, see
+  // CallbackObject::CallSetup: the same refusals, the same settings.
+  void Call()
+  {
+    AutoMicroTask microTask;
+    bool isMainThread = NS_IsMainThread();
+
+    JSObject* realJob = js::UncheckedUnwrap(mJob);
+    nsIGlobalObject* globalObject;
+    nsGlobalWindow* win = isMainThread ? xpc::WindowGlobalOrNull(realJob) : nullptr;
+    if (win) {
+      // Nothing is run in a window that has been navigated away from.
+      if (!win->AsInner()->HasActiveDocument()) {
+        return;
+      }
+      globalObject = win;
+    } else {
+      globalObject = xpc::NativeGlobal(js::GetGlobalForObjectCrossCompartment(realJob));
+    }
+    if (!globalObject || !globalObject->GetGlobalJSObject() ||
+        (mIncumbentGlobal && !mIncumbentGlobal->GetGlobalJSObject()) ||
+        (isMainThread && !xpc::Scriptability::Get(realJob).Allowed())) {
+      return;
+    }
+
+    dom::AutoEntryScript aes(globalObject, "promise callback", isMainThread);
+    Maybe<dom::AutoIncumbentScript> incumbent;
+    if (mIncumbentGlobal) {
+      incumbent.emplace(mIncumbentGlobal);
+    }
+
+    JSContext* cx = aes.cx();
+    JS::Rooted<JSObject*> site(cx, mAllocationSite.initialized() ? mAllocationSite.get() : nullptr);
+    Maybe<JS::AutoSetAsyncStackForNewCalls> asyncStack;
+    if (site) {
+      asyncStack.emplace(cx, site, "promise callback");
+    }
+
+    // The job may be a wrapper: called in its own compartment, reported in
+    // that of the entry.
+    JSAutoCompartment ac(cx, mJob);
+    JS::Rooted<JS::Value> job(cx, JS::ObjectValue(*mJob));
+    JS::Rooted<JS::Value> rval(cx);
+    Unused << JS::Call(cx, JS::UndefinedHandleValue, job, JS::HandleValueArray::empty(), &rval);
+  }
+
+  JS::PersistentRooted<JSObject*> mJob;
+  JS::PersistentRooted<JSObject*> mAllocationSite;
+  nsCOMPtr<nsIGlobalObject> mIncumbentGlobal;
 };
 
 /* static */
@@ -985,7 +1055,7 @@ CycleCollectedJSContext::EnqueuePromiseJobCallback(JSContext* aCx,
   if (aIncumbentGlobal) {
     global = xpc::NativeGlobal(aIncumbentGlobal);
   }
-  RefPtr<MicroTaskRunnable> runnable = new PromiseJobRunnable(aJob, aAllocationSite, global);
+  RefPtr<MicroTaskRunnable> runnable = new PromiseJobRunnable(aCx, aJob, aAllocationSite, global);
   self->DispatchToMicroTask(runnable.forget());
   return true;
 }
