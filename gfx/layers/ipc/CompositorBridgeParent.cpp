@@ -3355,6 +3355,9 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
         }
         if (span2 >= 0 && total + span2 <= dfTall) { dfSpan = span2; dfFits = true; }
       }
+      // Nothing to read: what changed lies outside the frame (a video scrolled away from). Such a frame went the
+      // whole path, composed in full at the page's rate and read by nobody; now nothing is drawn (`quiet` below)
+      if (total == 0 && dfNCols == 0) dfFits = true;
       if (dfFits) {
         aReq->lo = iv[0][0]; aReq->hi = iv[0][1];
         aReq->lo2 = n > 1 ? iv[1][0] : 0; aReq->hi2 = n > 1 ? iv[1][1] : 0;
@@ -3416,7 +3419,8 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
     // T-513 (review): the regions of one composite are at most 12, bands included: chunks past that
     // would be read without being composed, so such a frame does not fit
     const bool fits = chunkRows >= 0 && fullAsked + chunkRows <= bandMax && nChunks + (b1 ? 1 : 0) + (b2 ? 1 : 0) <= 12;
-    if ((scrollOnly || diffFirst) && bandMax > 0 && (b1 || b2) && fits && aReq->dest && aReq->stride == aWidth * 4 &&
+    const bool quiet = diffFirst && !b1 && !b2 && nChunks == 0 && aReq->nCols == 0;
+    if ((scrollOnly || diffFirst) && bandMax > 0 && (b1 || b2 || quiet) && fits && aReq->dest && aReq->stride == aWidth * 4 &&
         !getenv("JIHAD_GPU_READ_THREAD")) {
       // Both bands stacked in the band target (band 2 under band 1), composed one after the
       // other, read ONCE into the compositor's scratch rows and split from there: a glReadPixels
@@ -3427,7 +3431,7 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
       const int fullRows = hs[0] + hs[1];   // read whole; the chunks under them only in their columns
       top += chunkRows;
       const TimeStamp tp0 = TimeStamp::Now();
-      bool ok = top > 0 && top <= bandMax;
+      bool ok = (top > 0 || quiet) && top <= bandMax;
       double msBegin = 0, msCompose = 0, msRead = 0, msShift = 0, msEnd = 0;
       int passRows = 0;
       // T-517: the bands and the column chunks as regions of one frame (LayerManagerComposite::
@@ -3438,7 +3442,7 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
       // band pass otherwise, as before
       bool cpuDone = false;
       double msCpuPrep = 0, msCpuDraw = 0;
-      if (ok && JihadCpuBandsWanted() && !aReq->verify && nChunks == 0 && aReq->nCols == 0 && !sPassPerRegion &&
+      if (ok && (quiet || (JihadCpuBandsWanted() && !sPassPerRegion)) && !aReq->verify && nChunks == 0 && aReq->nCols == 0 &&
           mCompositionManager && mLayerManager->GetRoot()) {
         const TimeStamp p0 = TimeStamp::Now();
         // the composite's steps before its render (CompositeToTarget's, as JihadDiffNow takes them): the shadow
@@ -3466,12 +3470,16 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
         mLayerManager->JihadDiffOnly();
         mLayerManager->JihadEndTransactionNoComposite();
         bool cpuOk = false;
-        cpuDone = JihadCpuBands(aReq, root, bands, aWidth, aHeight, ogl, &cpuOk, &msShift, &msCpuDraw);
+        cpuDone = quiet || JihadCpuBands(aReq, root, bands, aWidth, aHeight, ogl, &cpuOk, &msShift, &msCpuDraw);
+        if (quiet) {
+          ogl->JihadShiftRowsNow(aReq);   // the frame before it, where the daemon asks for it in another buffer
+          cpuOk = !aReq->cancelled;
+        }
         if (JihadCpuVideoWanted()) {
           // T-697: a composite clones the diff's baseline after its render, the image hosts' composited frames in it;
           // JihadDiffOnly cloned it before the video leaves composited theirs (left so, the next diff finds the video
           // changed again and that frame converts the same picture once more)
-          if (cpuDone && sJihadCpu.vchanged) mLayerManager->JihadRecloneBaseline();
+          if (cpuDone && !quiet && sJihadCpu.vchanged) mLayerManager->JihadRecloneBaseline();
           mCompositor->SetCompositionTime(TimeStamp());
         }
         msCpuPrep = (TimeStamp::Now() - p0).ToMilliseconds() - msShift - msCpuDraw;

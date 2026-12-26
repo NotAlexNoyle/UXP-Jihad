@@ -2772,10 +2772,15 @@ CompositorOGL::JihadBandScratch(size_t aBytes)
 bool
 CompositorOGL::JihadReadAsync(JihadFrameRequest* aReq)
 {
+  // A composite that is not read is sent to the GPU all the same. Kept by the driver, the commands of one unread frame after
+  // another became one buffer of 53 MB (and as much of the daemon's memory); sent at the daemon's end, it took the GPU longer
+  // than the kernel's ten seconds, which is a hang only a restart of the device ends (docs/rounds/e264-2026-12-26/gpu-hang-0848.txt).
   if (aReq && aReq->cancelled) {
+    mGLContext->fFlush();
     return false;   // T-509: given up, dest untouched
   }
   if (!aReq || !aReq->done) {
+    mGLContext->fFlush();
     return false;
   }
   aReq->composed = true;
@@ -2784,7 +2789,8 @@ CompositorOGL::JihadReadAsync(JihadFrameRequest* aReq)
     JihadSetCancel(&aReq->cancelled);   // T-513 (review)
     mJihadKeepAlpha = aReq->overview || aReq->overviewParts;   // T-504
     const TimeStamp t0 = TimeStamp::Now();
-    if (aReq->shift || aReq->src) mGLContext->fFlush();   // the GPU starts the composite while the rows are copied
+    // the GPU starts the composite while the rows are copied, and where none are read (above)
+    if (aReq->shift || aReq->src || (aReq->hi <= aReq->lo && aReq->hi2 <= aReq->lo2 && !aReq->nCols)) mGLContext->fFlush();
     JihadShiftRows(aReq);
     const TimeStamp t1 = TimeStamp::Now();
     aReq->ok = true;
