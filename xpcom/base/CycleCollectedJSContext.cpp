@@ -471,9 +471,7 @@ CycleCollectedJSContext::~CycleCollectedJSContext()
   // Clear mPendingException first, since it might be cycle collected.
   mPendingException = nullptr;
 
-  MOZ_ASSERT(mDebuggerMicroTaskQueue.empty());
-  MOZ_ASSERT(mPendingMicroTaskRunnables.empty());
-  // What is left all the same holds JS things and must not outlive the context.
+  // What is left (of a worker ended among its promise jobs) holds JS things and must not outlive the context.
   while (!mDebuggerMicroTaskQueue.empty()) {
     mDebuggerMicroTaskQueue.pop();
   }

@@ -539,6 +539,14 @@ nsCSSCompressedDataBlock::TryReplaceValue(nsCSSPropertyID aProperty,
   return true;
 }
 
+bool
+nsCSSCompressedDataBlock::HasSameValue(nsCSSPropertyID aProperty,
+                                       const nsCSSExpandedDataBlock& aBlock) const
+{
+  const nsCSSValue* value = ValueFor(aProperty);
+  return value && *value == *aBlock.PropertyAt(aProperty);
+}
+
 nsCSSCompressedDataBlock*
 nsCSSCompressedDataBlock::Clone() const
 {

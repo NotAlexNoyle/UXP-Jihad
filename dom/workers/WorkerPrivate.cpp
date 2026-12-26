@@ -6040,6 +6040,10 @@ WorkerPrivate::NotifyInternal(JSContext* aCx, Status aStatus)
              aStatus == Canceling ||
              aStatus == Killing);
 
+  // A chain of promise jobs which renews itself would keep the thread for good,
+  // each job being ended and the next begun.
+  GlobalScope()->NoteTerminating();
+
   // Always abort the script.
   return false;
 }

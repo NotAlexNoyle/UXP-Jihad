@@ -545,7 +545,8 @@ public:
                      css::Declaration* aDeclaration,
                      bool* aChanged,
                      bool aIsImportant,
-                     bool aIsSVGMode);
+                     bool aIsSVGMode,
+                     const nsCSSParser::BeforeChange* aBeforeChange = nullptr);
   void ParseLonghandProperty(const nsCSSPropertyID aPropID,
                              const nsAString& aPropValue,
                              nsIURI* aSheetURL,
@@ -581,7 +582,8 @@ public:
                      nsIPrincipal* aSheetPrincipal,
                      css::Declaration* aDeclaration,
                      bool* aChanged,
-                     bool aIsImportant);
+                     bool aIsImportant,
+                     const nsCSSParser::BeforeChange* aBeforeChange);
 
   bool ParseFontFamilyListString(const nsSubstring& aBuffer,
                                  nsIURI* aURL, // for error reporting
@@ -2442,7 +2444,8 @@ CSSParserImpl::ParseProperty(const nsCSSPropertyID aPropID,
                              css::Declaration* aDeclaration,
                              bool* aChanged,
                              bool aIsImportant,
-                             bool aIsSVGMode)
+                             bool aIsSVGMode,
+                             const nsCSSParser::BeforeChange* aBeforeChange)
 {
   NS_PRECONDITION(aSheetPrincipal, "Must have principal here!");
   NS_PRECONDITION(aBaseURI, "need base URI");
@@ -2451,7 +2454,9 @@ CSSParserImpl::ParseProperty(const nsCSSPropertyID aPropID,
 
   mData.AssertInitialState();
   mTempData.AssertInitialState();
-  aDeclaration->AssertMutable();
+  if (!aBeforeChange) {
+    aDeclaration->AssertMutable();
+  }
 
   nsCSSScanner scanner(aPropValue, 0);
   css::ErrorReporter reporter(scanner, mSheet, mChildLoader, aSheetURI);
@@ -2485,7 +2490,16 @@ CSSParserImpl::ParseProperty(const nsCSSPropertyID aPropID,
     REPORT_UNEXPECTED(PEDeclDropped);
     OUTPUT_ERROR();
     mTempData.ClearProperty(aPropID);
+  } else if (aBeforeChange &&
+             aDeclaration->HasSameValue(aPropID, aIsImportant, mTempData,
+                                        EnabledState())) {
+    CLEAR_ERROR();
+    mTempData.ClearProperty(aPropID);
   } else {
+    if (aBeforeChange) {
+      aDeclaration = (*aBeforeChange)();
+      aDeclaration->AssertMutable();
+    }
 
     // We know we don't need to force a ValueAppended call for the new
     // value.  So if we are not processing a shorthand, and there's
@@ -2518,7 +2532,8 @@ CSSParserImpl::ParseVariable(const nsAString& aVariableName,
                              nsIPrincipal* aSheetPrincipal,
                              css::Declaration* aDeclaration,
                              bool* aChanged,
-                             bool aIsImportant)
+                             bool aIsImportant,
+                             const nsCSSParser::BeforeChange* aBeforeChange)
 {
   NS_PRECONDITION(aSheetPrincipal, "Must have principal here!");
   NS_PRECONDITION(aBaseURI, "need base URI");
@@ -2528,7 +2543,9 @@ CSSParserImpl::ParseVariable(const nsAString& aVariableName,
 
   mData.AssertInitialState();
   mTempData.AssertInitialState();
-  aDeclaration->AssertMutable();
+  if (!aBeforeChange) {
+    aDeclaration->AssertMutable();
+  }
 
   nsCSSScanner scanner(aPropValue, 0);
   css::ErrorReporter reporter(scanner, mSheet, mChildLoader, aSheetURI);
@@ -2553,8 +2570,15 @@ CSSParserImpl::ParseVariable(const nsAString& aVariableName,
                                              aVariableName);
     REPORT_UNEXPECTED(PEDeclDropped);
     OUTPUT_ERROR();
+  } else if (aBeforeChange &&
+             aDeclaration->HasSameVariable(aVariableName, variableType,
+                                           variableValue, aIsImportant)) {
+    CLEAR_ERROR();
   } else {
     CLEAR_ERROR();
+    if (aBeforeChange) {
+      aDeclaration = (*aBeforeChange)();
+    }
     aDeclaration->AddVariable(aVariableName, variableType,
                               variableValue, aIsImportant, true);
     *aChanged = true;
@@ -20710,12 +20734,13 @@ nsCSSParser::ParseProperty(const nsCSSPropertyID aPropID,
                            css::Declaration*   aDeclaration,
                            bool*               aChanged,
                            bool                aIsImportant,
-                           bool                aIsSVGMode)
+                           bool                aIsSVGMode,
+                           const BeforeChange* aBeforeChange)
 {
   static_cast<CSSParserImpl*>(mImpl)->
     ParseProperty(aPropID, aPropValue, aSheetURI, aBaseURI,
                   aSheetPrincipal, aDeclaration, aChanged,
-                  aIsImportant, aIsSVGMode);
+                  aIsImportant, aIsSVGMode, aBeforeChange);
 }
 
 void
@@ -20748,11 +20773,13 @@ nsCSSParser::ParseVariable(const nsAString&    aVariableName,
                            nsIPrincipal*       aSheetPrincipal,
                            css::Declaration*   aDeclaration,
                            bool*               aChanged,
-                           bool                aIsImportant)
+                           bool                aIsImportant,
+                           const BeforeChange* aBeforeChange)
 {
   static_cast<CSSParserImpl*>(mImpl)->
     ParseVariable(aVariableName, aPropValue, aSheetURI, aBaseURI,
-                  aSheetPrincipal, aDeclaration, aChanged, aIsImportant);
+                  aSheetPrincipal, aDeclaration, aChanged, aIsImportant,
+                  aBeforeChange);
 }
 
 void

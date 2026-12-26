@@ -336,6 +336,24 @@ public:
     return block->TryReplaceValue(aProperty, aFromBlock, aChanged);
   }
 
+  /**
+   * Whether setting |aProperty|, which may be a shorthand, to what it is in
+   * |aBlock| would leave this declaration as it is.
+   */
+  bool HasSameValue(nsCSSPropertyID aProperty, bool aIsImportant,
+                    const nsCSSExpandedDataBlock& aBlock,
+                    CSSEnabledState aEnabledState) const;
+  bool HasSameVariable(const nsAString& aName,
+                       CSSVariableDeclarations::Type aType,
+                       const nsString& aValue, bool aIsImportant) const;
+
+  /**
+   * Whether removing the property, which may be a shorthand or a variable,
+   * would change anything.
+   */
+  bool HasAnyOf(nsCSSPropertyID aProperty) const;
+  bool HasAnyOf(const nsAString& aProperty) const;
+
   bool HasNonImportantValueFor(nsCSSPropertyID aProperty) const {
     MOZ_ASSERT(!nsCSSProps::IsShorthand(aProperty), "must be longhand");
     return !!mData->ValueFor(aProperty);

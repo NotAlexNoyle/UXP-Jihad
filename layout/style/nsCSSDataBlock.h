@@ -65,6 +65,13 @@ public:
   const nsCSSValue* ValueFor(nsCSSPropertyID aProperty) const;
 
   /**
+   * Whether the longhand |aProperty| is in this block with the very value it
+   * has in |aBlock|.
+   */
+  bool HasSameValue(nsCSSPropertyID aProperty,
+                    const nsCSSExpandedDataBlock& aBlock) const;
+
+  /**
    * Attempt to replace the value for |aProperty| stored in this block
    * with the matching value stored in |aFromBlock|.
    * This method will fail (returning false) if |aProperty| is not

@@ -45,6 +45,8 @@ protected:
   ~nsDOMCSSAttributeDeclaration();
 
   virtual nsresult SetCSSDeclaration(mozilla::css::Declaration* aDecl) override;
+  virtual void DeclarationWillChange() override;
+  virtual bool MayCreateDeclaration() override { return !!mElement; }
   virtual nsIDocument* DocToUpdate() override;
 
   RefPtr<Element> mElement;

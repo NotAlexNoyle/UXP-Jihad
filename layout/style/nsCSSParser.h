@@ -8,6 +8,8 @@
 #ifndef nsCSSParser_h___
 #define nsCSSParser_h___
 
+#include <functional>
+
 #include "mozilla/Attributes.h"
 #include "mozilla/css/Loader.h"
 
@@ -113,6 +115,12 @@ public:
                      nsIPrincipal*           aSheetPrincipal,
                      mozilla::css::Rule**    aResult);
 
+  // Called by ParseProperty and ParseVariable when the value has been parsed
+  // and is another than the declaration's, before anything is changed. What it
+  // returns, which has to hold the same, is changed in place of the
+  // declaration given.
+  typedef std::function<mozilla::css::Declaration*()> BeforeChange;
+
   // Parse the value of a single CSS property, and add or replace that
   // property in aDeclaration.
   //
@@ -129,7 +137,8 @@ public:
                      mozilla::css::Declaration* aDeclaration,
                      bool*               aChanged,
                      bool                aIsImportant,
-                     bool                aIsSVGMode = false);
+                     bool                aIsSVGMode = false,
+                     const BeforeChange* aBeforeChange = nullptr);
 
   // Same as ParseProperty but returns an nsCSSValue in aResult
   // rather than storing the property in a Declaration.  aPropID
@@ -158,7 +167,8 @@ public:
                      nsIPrincipal*       aSheetPrincipal,
                      mozilla::css::Declaration* aDeclaration,
                      bool*               aChanged,
-                     bool                aIsImportant);
+                     bool                aIsImportant,
+                     const BeforeChange* aBeforeChange = nullptr);
   /**
    * Parse aBuffer into a media list |aMediaList|, which must be
    * non-null, replacing its current contents.  If aHTMLMode is true,

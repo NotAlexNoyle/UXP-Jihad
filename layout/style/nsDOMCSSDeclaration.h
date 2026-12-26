@@ -108,19 +108,23 @@ protected:
     eOperation_Read,
 
     // We are calling GetCSSDeclaration so that we can set a property on it
-    // or re-parse the whole declaration.  Allocates a new declaration if we
-    // don't have one yet and calls AttributeWillChange.  A nullptr return value
-    // indicates an error allocating the declaration.
+    // or re-parse the whole declaration.  A nullptr return value means that
+    // there is none (see GetDeclarationToModify).
     eOperation_Modify,
 
     // We are calling GetCSSDeclaration so that we can remove a property from
     // it.  Does not allocates a new declaration if we don't have one yet;
-    // returns nullptr in this case.  If we do have a declaration, calls
-    // AttributeWillChange.
+    // returns nullptr in this case.
     eOperation_RemoveProperty
   };
   virtual mozilla::css::Declaration* GetCSSDeclaration(Operation aOperation) = 0;
   virtual nsresult SetCSSDeclaration(mozilla::css::Declaration* aDecl) = 0;
+  // Called before the declaration is changed, and not at all where setting or
+  // removing a property leaves it as it is (CSSOM: no "updated", so no style
+  // attribute is written and no mutation record made).
+  virtual void DeclarationWillChange() {}
+  // Whether a declaration may be made where there is none.
+  virtual bool MayCreateDeclaration() { return false; }
   // Document that we must call BeginUpdate/EndUpdate on around the
   // calls to SetCSSDeclaration and the style rule mutation that leads
   // to it.
@@ -145,6 +149,10 @@ protected:
                                          "reference; reference counting here has unacceptable "
                                          "performance overhead (see bug 649163)") mCSSLoader;
   };
+
+  // The declaration there is or a new, empty one, which is its owner's when it
+  // is given to SetCSSDeclaration only.
+  already_AddRefed<mozilla::css::Declaration> GetDeclarationToModify();
 
   // On failure, mPrincipal should be set to null in aCSSParseEnv.
   // If mPrincipal is null, the other members may not be set to

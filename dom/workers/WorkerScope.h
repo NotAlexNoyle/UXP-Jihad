@@ -69,6 +69,13 @@ protected:
   virtual ~WorkerGlobalScope();
 
 public:
+  // The worker is told to end: no promise job of its is run any more.
+  void
+  NoteTerminating()
+  {
+    StartDying();
+  }
+
   virtual JSObject*
   WrapObject(JSContext* aCx, JS::Handle<JSObject*> aGivenProto) override;
 

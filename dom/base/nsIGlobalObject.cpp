@@ -130,6 +130,9 @@ class QueuedMicrotask : public MicroTaskRunnable {
 
   /* unsafe */
   void Run(AutoSlowOperation& aAso) final {
+    if (mGlobal->IsDying()) {
+      return;
+    }
     IgnoredErrorResult rv;
     mCallback->Call(static_cast<ErrorResult&>(rv));
   }

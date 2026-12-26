@@ -366,6 +366,13 @@ bool nsCSSValue::operator==(const nsCSSValue& aOther) const
       return mValue.mFloat == aOther.mValue.mFloat;
     }
   }
+  // A URL whose image has been asked for is the same value still.
+  if (mUnit == eCSSUnit_Image && aOther.mUnit == eCSSUnit_URL) {
+    return mValue.mImage->Equals(*aOther.mValue.mURL);
+  }
+  if (mUnit == eCSSUnit_URL && aOther.mUnit == eCSSUnit_Image) {
+    return mValue.mURL->Equals(*aOther.mValue.mImage);
+  }
   return false;
 }
 

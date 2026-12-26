@@ -95,60 +95,20 @@ nsDOMCSSAttributeDeclaration::GetCSSDeclaration(Operation aOperation)
   if (!mElement)
     return nullptr;
 
-  css::Declaration* declaration;
-  if (mIsSMILOverride) {
-    declaration = mElement->GetSMILOverrideStyleDeclaration();
-  } else {
-    declaration = mElement->GetInlineStyleDeclaration();
-  }
+  return mIsSMILOverride ? mElement->GetSMILOverrideStyleDeclaration()
+                         : mElement->GetInlineStyleDeclaration();
+}
 
-  // Notify observers that our style="" attribute is going to change
-  // unless:
-  //   * this is a declaration that holds SMIL animation values (which
-  //     aren't reflected in the DOM style="" attribute), or
-  //   * we're getting the declaration for reading, or
-  //   * we're getting it for property removal but we don't currently have
-  //     a declaration.
-
-  // XXXbz this is a bit of a hack, especially doing it before the
-  // BeginUpdate(), but this is a good chokepoint where we know we
-  // plan to modify the CSSDeclaration, so need to notify
-  // AttributeWillChange if this is inline style.
-  if (!mIsSMILOverride &&
-      ((aOperation == eOperation_Modify) ||
-       (aOperation == eOperation_RemoveProperty && declaration))) {
+void
+nsDOMCSSAttributeDeclaration::DeclarationWillChange()
+{
+  // SMIL animation values aren't reflected in the DOM style="" attribute.
+  if (!mIsSMILOverride) {
     nsNodeUtils::AttributeWillChange(mElement, kNameSpaceID_None,
                                      nsGkAtoms::style,
                                      nsIDOMMutationEvent::MODIFICATION,
                                      nullptr);
   }
-
-  if (declaration) {
-    return declaration;
-  }
-
-  if (aOperation != eOperation_Modify) {
-    return nullptr;
-  }
-
-  // cannot fail
-  RefPtr<css::Declaration> decl;
-  decl = new css::Declaration();
-  decl->InitializeEmpty();
-
-  // this *can* fail (inside SetAttrAndNotify, at least).
-  nsresult rv;
-  if (mIsSMILOverride) {
-    rv = mElement->SetSMILOverrideStyleDeclaration(decl, false);
-  } else {
-    rv = mElement->SetInlineStyleDeclaration(decl, nullptr, false);
-  }
-
-  if (NS_FAILED(rv)) {
-    return nullptr; // the decl will be destroyed along with the style rule
-  }
-
-  return decl;
 }
 
 void

@@ -244,6 +244,73 @@ Declaration::RemovePropertyByID(nsCSSPropertyID aProperty)
 }
 
 bool
+Declaration::HasSameValue(nsCSSPropertyID aProperty, bool aIsImportant,
+                          const nsCSSExpandedDataBlock& aBlock,
+                          CSSEnabledState aEnabledState) const
+{
+  AssertNotExpanded();
+  const nsCSSCompressedDataBlock* data = aIsImportant ? mImportantData : mData;
+  if (!data) {
+    return false;
+  }
+  if (!nsCSSProps::IsShorthand(aProperty)) {
+    return data->HasSameValue(aProperty, aBlock);
+  }
+  CSSPROPS_FOR_SHORTHAND_SUBPROPERTIES(p, aProperty, aEnabledState) {
+    if (!data->HasSameValue(*p, aBlock)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool
+Declaration::HasSameVariable(const nsAString& aName,
+                             CSSVariableDeclarations::Type aType,
+                             const nsString& aValue, bool aIsImportant) const
+{
+  const CSSVariableDeclarations* variables =
+    aIsImportant ? mImportantVariables : mVariables;
+  CSSVariableDeclarations::Type type;
+  nsString value;
+  return variables && variables->Get(aName, type, value) &&
+         type == aType && value == aValue;
+}
+
+bool
+Declaration::HasAnyOf(nsCSSPropertyID aProperty) const
+{
+  AssertNotExpanded();
+  auto has = [this](nsCSSPropertyID aLonghand) {
+    return mData->ValueFor(aLonghand) ||
+           (mImportantData && mImportantData->ValueFor(aLonghand));
+  };
+  if (!nsCSSProps::IsShorthand(aProperty)) {
+    return has(aProperty);
+  }
+  CSSPROPS_FOR_SHORTHAND_SUBPROPERTIES(p, aProperty,
+                                       CSSEnabledState::eForAllContent) {
+    if (has(*p)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool
+Declaration::HasAnyOf(const nsAString& aProperty) const
+{
+  bool found = false;
+  DispatchPropertyOperation(aProperty,
+    [&](nsCSSPropertyID propID) { found = HasAnyOf(propID); },
+    [&](const nsAString& name) {
+      found = (mVariables && mVariables->Has(name)) ||
+              (mImportantVariables && mImportantVariables->Has(name));
+    });
+  return found;
+}
+
+bool
 Declaration::HasProperty(nsCSSPropertyID aProperty) const
 {
   MOZ_ASSERT(0 <= aProperty && aProperty < eCSSProperty_COUNT_no_shorthands,

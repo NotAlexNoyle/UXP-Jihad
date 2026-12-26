@@ -106,10 +106,7 @@ nsDOMCSSDeclaration::GetCssText(nsAString& aCssText)
 NS_IMETHODIMP
 nsDOMCSSDeclaration::SetCssText(const nsAString& aCssText)
 {
-  // We don't need to *do* anything with the old declaration, but we need
-  // to ensure that it exists, or else SetCSSDeclaration may crash.
-  css::Declaration* olddecl = GetCSSDeclaration(eOperation_Modify);
-  if (!olddecl) {
+  if (!GetCSSDeclaration(eOperation_Modify) && !MayCreateDeclaration()) {
     return NS_ERROR_NOT_AVAILABLE;
   }
 
@@ -139,6 +136,7 @@ nsDOMCSSDeclaration::SetCssText(const nsAString& aCssText)
   }
   newdecl = decl.forget();
 
+  DeclarationWillChange();
   return SetCSSDeclaration(newdecl);
 }
 
@@ -267,12 +265,23 @@ nsDOMCSSDeclaration::GetCSSParsingEnvironmentForRule(css::Rule* aRule,
   aCSSParseEnv.mCSSLoader = document ? document->CSSLoader() : nullptr;
 }
 
+already_AddRefed<css::Declaration>
+nsDOMCSSDeclaration::GetDeclarationToModify()
+{
+  RefPtr<css::Declaration> decl = GetCSSDeclaration(eOperation_Modify);
+  if (!decl && MayCreateDeclaration()) {
+    decl = new css::Declaration();
+    decl->InitializeEmpty();
+  }
+  return decl.forget();
+}
+
 nsresult
 nsDOMCSSDeclaration::ParsePropertyValue(const nsCSSPropertyID aPropID,
                                         const nsAString& aPropValue,
                                         bool aIsImportant)
 {
-  css::Declaration* olddecl = GetCSSDeclaration(eOperation_Modify);
+  RefPtr<css::Declaration> olddecl = GetDeclarationToModify();
   if (!olddecl) {
     return NS_ERROR_NOT_AVAILABLE;
   }
@@ -289,15 +298,23 @@ nsDOMCSSDeclaration::ParsePropertyValue(const nsCSSPropertyID aPropID,
   // between when we mutate the declaration and when we set the new
   // rule (see stack in bug 209575).
   mozAutoDocConditionalContentUpdateBatch autoUpdate(DocToUpdate(), true);
-  RefPtr<css::Declaration> decl = olddecl->EnsureMutable();
+  RefPtr<css::Declaration> decl;
+  // The old value may be read of it, after which it is not mutable any more.
+  nsCSSParser::BeforeChange beforeChange = [&]() {
+    DeclarationWillChange();
+    decl = olddecl->EnsureMutable();
+    return decl.get();
+  };
 
   bool changed;
   nsCSSParser cssParser(env.mCSSLoader);
   cssParser.ParseProperty(aPropID, aPropValue,
                           env.mSheetURI, env.mBaseURI, env.mPrincipal,
-                          decl, &changed, aIsImportant);
-  if (!changed) {
-    // Parsing failed -- but we don't throw an exception for that.
+                          olddecl, &changed, aIsImportant, false,
+                          &beforeChange);
+  if (!decl) {
+    // Parsing failed -- but we don't throw an exception for that -- or it is
+    // that already.
     return NS_OK;
   }
 
@@ -311,7 +328,7 @@ nsDOMCSSDeclaration::ParseCustomPropertyValue(const nsAString& aPropertyName,
 {
   MOZ_ASSERT(nsCSSProps::IsCustomPropertyName(aPropertyName));
 
-  css::Declaration* olddecl = GetCSSDeclaration(eOperation_Modify);
+  RefPtr<css::Declaration> olddecl = GetDeclarationToModify();
   if (!olddecl) {
     return NS_ERROR_NOT_AVAILABLE;
   }
@@ -328,16 +345,23 @@ nsDOMCSSDeclaration::ParseCustomPropertyValue(const nsAString& aPropertyName,
   // between when we mutate the declaration and when we set the new
   // rule (see stack in bug 209575).
   mozAutoDocConditionalContentUpdateBatch autoUpdate(DocToUpdate(), true);
-  RefPtr<css::Declaration> decl = olddecl->EnsureMutable();
+  RefPtr<css::Declaration> decl;
+  // The old value may be read of it, after which it is not mutable any more.
+  nsCSSParser::BeforeChange beforeChange = [&]() {
+    DeclarationWillChange();
+    decl = olddecl->EnsureMutable();
+    return decl.get();
+  };
 
   bool changed;
   auto propName = Substring(aPropertyName, CSS_CUSTOM_NAME_PREFIX_LENGTH);
   nsCSSParser cssParser(env.mCSSLoader);
   cssParser.ParseVariable(propName, aPropValue, env.mSheetURI,
-                          env.mBaseURI, env.mPrincipal, decl,
-                          &changed, aIsImportant);
-  if (!changed) {
-    // Parsing failed -- but we don't throw an exception for that.
+                          env.mBaseURI, env.mPrincipal, olddecl,
+                          &changed, aIsImportant, &beforeChange);
+  if (!decl) {
+    // Parsing failed -- but we don't throw an exception for that -- or it is
+    // that already.
     return NS_OK;
   }
 
@@ -348,8 +372,8 @@ nsresult
 nsDOMCSSDeclaration::RemovePropertyInternal(nsCSSPropertyID aPropID)
 {
   css::Declaration* olddecl = GetCSSDeclaration(eOperation_RemoveProperty);
-  if (!olddecl) {
-    return NS_OK; // no decl, so nothing to remove
+  if (!olddecl || !olddecl->HasAnyOf(aPropID)) {
+    return NS_OK; // nothing to remove
   }
 
   // For nsDOMCSSAttributeDeclaration, SetCSSDeclaration will lead to
@@ -359,6 +383,7 @@ nsDOMCSSDeclaration::RemovePropertyInternal(nsCSSPropertyID aPropID)
   // rule (see stack in bug 209575).
   mozAutoDocConditionalContentUpdateBatch autoUpdate(DocToUpdate(), true);
 
+  DeclarationWillChange();
   RefPtr<css::Declaration> decl = olddecl->EnsureMutable();
   decl->RemovePropertyByID(aPropID);
   return SetCSSDeclaration(decl);
@@ -368,8 +393,8 @@ nsresult
 nsDOMCSSDeclaration::RemovePropertyInternal(const nsAString& aPropertyName)
 {
   css::Declaration* olddecl = GetCSSDeclaration(eOperation_RemoveProperty);
-  if (!olddecl) {
-    return NS_OK; // no decl, so nothing to remove
+  if (!olddecl || !olddecl->HasAnyOf(aPropertyName)) {
+    return NS_OK; // nothing to remove
   }
 
   // For nsDOMCSSAttributeDeclaration, SetCSSDeclaration will lead to
@@ -379,6 +404,7 @@ nsDOMCSSDeclaration::RemovePropertyInternal(const nsAString& aPropertyName)
   // rule (see stack in bug 209575).
   mozAutoDocConditionalContentUpdateBatch autoUpdate(DocToUpdate(), true);
 
+  DeclarationWillChange();
   RefPtr<css::Declaration> decl = olddecl->EnsureMutable();
   decl->RemoveProperty(aPropertyName);
   return SetCSSDeclaration(decl);
