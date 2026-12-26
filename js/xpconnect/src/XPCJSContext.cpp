@@ -1441,7 +1441,8 @@ jihad_malloc_purge()
 #endif
 }
 
-// The document this window shows and those of its frames, at any depth, run no more script, till another takes its place
+// The document this window shows and those of its frames, at any depth, run no more script, till another takes its place; their
+// workers are ended
 // (main thread; aWindow: the outer window)
 extern "C" MOZ_EXPORT void
 jihad_js_block_window(nsISupports* aWindow)
@@ -1461,6 +1462,9 @@ jihad_js_block_window(nsISupports* aWindow)
         JSObject* global = win ? win->GetGlobalJSObject() : nullptr;
         if (global)
             xpc::Scriptability::Get(global).Block();
+        // Its workers end now, not when its successor has committed: one that took 60 MB a second took the last 200 MB meanwhile
+        if (win)
+            mozilla::dom::workers::CancelWorkersForWindow(win->AsInner());
     }
 }
 
