@@ -6410,6 +6410,7 @@ class MArrowNewTarget
     TRIVIAL_NEW_WRAPPERS
     NAMED_OPERANDS((0, callee))
 
+    MDefinition* foldsTo(TempAllocator& alloc) override;
     bool congruentTo(const MDefinition* ins) const override {
         return congruentIfOperandsEqual(ins);
     }
@@ -7424,19 +7425,19 @@ class MLambda
 };
 
 class MLambdaArrow
-  : public MBinaryInstruction,
+  : public MTernaryInstruction,
     public MixPolicy<ObjectPolicy<0>, BoxPolicy<1>>::Data
 {
     const LambdaFunctionInfo info_;
 
     MLambdaArrow(CompilerConstraintList* constraints, MDefinition* envChain,
-                 MDefinition* newTarget_, JSFunction* fun)
-      : MBinaryInstruction(envChain, newTarget_), info_(fun)
+                 MDefinition* newTarget_, MConstant* cst)
+      : MTernaryInstruction(envChain, newTarget_, cst), info_(&cst->toObject().as<JSFunction>())
     {
         setResultType(MIRType::Object);
-        MOZ_ASSERT(!ObjectGroup::useSingletonForClone(fun));
-        if (!fun->isSingleton())
-            setResultTypeSet(MakeSingletonTypeSet(constraints, fun));
+        MOZ_ASSERT(!ObjectGroup::useSingletonForClone(info().fun));
+        if (!info().fun->isSingleton())
+            setResultTypeSet(MakeSingletonTypeSet(constraints, info().fun));
     }
 
   public:
@@ -7444,8 +7445,15 @@ class MLambdaArrow
     TRIVIAL_NEW_WRAPPERS
     NAMED_OPERANDS((0, environmentChain), (1, newTargetDef))
 
+    MConstant* functionOperand() const {
+        return getOperand(2)->toConstant();
+    }
     const LambdaFunctionInfo& info() const {
         return info_;
+    }
+    [[nodiscard]] bool writeRecoverData(CompactBufferWriter& writer) const override;
+    bool canRecoverOnBailout() const override {
+        return true;
     }
     bool appendRoots(MRootList& roots) const override {
         return info_.appendRoots(roots);

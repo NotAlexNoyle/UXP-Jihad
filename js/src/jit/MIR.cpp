@@ -4774,10 +4774,21 @@ MStoreSlot::printOpcode(GenericPrinter& out) const
 MDefinition*
 MFunctionEnvironment::foldsTo(TempAllocator& alloc)
 {
-    if (!input()->isLambda())
+    if (input()->isLambda())
+        return input()->toLambda()->environmentChain();
+    if (input()->isLambdaArrow())
+        return input()->toLambdaArrow()->environmentChain();
+    return this;
+}
+
+MDefinition*
+MArrowNewTarget::foldsTo(TempAllocator& alloc)
+{
+    if (!callee()->isLambdaArrow())
         return this;
 
-    return input()->toLambda()->environmentChain();
+    MDefinition* newTarget = callee()->toLambdaArrow()->newTargetDef();
+    return newTarget->type() == type() ? newTarget : this;
 }
 
 static bool
