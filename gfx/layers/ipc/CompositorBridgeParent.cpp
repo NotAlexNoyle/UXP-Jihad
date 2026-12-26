@@ -3466,7 +3466,11 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
         // the video leaves' pictures are the ones it would draw at this instant, their buffer transforms at those
         // pictures' sizes; the job's diff's instant when it took one (F2: the pictures the diff found changed are
         // the ones drawn); cleared below as CompositeToTarget's end clears it (the GPU pass sets its own)
-        if (JihadCpuVideoWanted()) mCompositor->SetCompositionTime(sJihadVideoTime.IsNull() ? time : sJihadVideoTime);
+        // Without that switch too where the diff had an instant: the baseline is taken at the same one, and a
+        // composite-until time that has passed is cleared by it (left standing, it asked for frame after frame of a
+        // page that stands still)
+        const bool atTime = JihadCpuVideoWanted() || !sJihadVideoTime.IsNull();
+        if (atTime) mCompositor->SetCompositionTime(sJihadVideoTime.IsNull() ? time : sJihadVideoTime);
         mLayerManager->JihadDiffOnly();
         mLayerManager->JihadEndTransactionNoComposite();
         bool cpuOk = false;
@@ -3475,7 +3479,7 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
           ogl->JihadShiftRowsNow(aReq);   // the frame before it, where the daemon asks for it in another buffer
           cpuOk = !aReq->cancelled;
         }
-        if (JihadCpuVideoWanted()) {
+        if (atTime) {
           // T-697: a composite clones the diff's baseline after its render, the image hosts' composited frames in it;
           // JihadDiffOnly cloned it before the video leaves composited theirs (left so, the next diff finds the video
           // changed again and that frame converts the same picture once more)
@@ -3912,7 +3916,8 @@ CompositorBridgeParent::JihadDiffNow()
   TimeStamp time = mIsTesting ? mTestTime : mCompositorScheduler->GetLastComposeTime();
   mCompositionManager->TransformShadowTree(time, mVsyncRate);
   if (sJihadContentOnly) JihadHideForJob();   // T-505: as the frame will be composed
-  // T-697 (F2, the review of 2026-12-06): with JIHAD_GPU_CPU_VIDEO the diff runs at a composition time, as a
+  // T-697 (F2, the review of 2026-12-06): where a video's next picture is awaited (a composite-until time stands) or
+  // with JIHAD_GPU_CPU_VIDEO the diff runs at a composition time, as a
   // composite's runs (EndTransaction sets it before UpdateAndRender's diff). At none (CompositeToTarget's end clears
   // it) ImageHost::GetFrameID answers the last composited picture while it is still queued: a picture that became
   // current by time alone was no change, the band held no video rows, and the frame went the whole GPU path and its
@@ -3920,14 +3925,15 @@ CompositorBridgeParent::JihadDiffNow()
   // (sJihadVideoTime); the compositor's clock is then put back exactly as it was (the time, and a composite-until
   // time the set may have cleared: nothing in the diff raises it)
   TimeStamp prevTime, prevUntil;
-  if (JihadCpuVideoWanted()) {
+  const bool atTime = JihadCpuVideoWanted() || !mCompositor->GetCompositeUntilTime().IsNull();
+  if (atTime) {
     sJihadVideoTime = mIsTesting ? mTestTime : TimeStamp::Now();
     prevTime = mCompositor->GetCompositionTime();
     prevUntil = mCompositor->GetCompositeUntilTime();
     mCompositor->SetCompositionTime(sJihadVideoTime);
   }
   nsIntRegion changed = mLayerManager->JihadDiffOnly();
-  if (JihadCpuVideoWanted()) {
+  if (atTime) {
     mCompositor->SetCompositionTime(prevTime);
     if (!prevUntil.IsNull()) mCompositor->CompositeUntil(prevUntil);
   }
