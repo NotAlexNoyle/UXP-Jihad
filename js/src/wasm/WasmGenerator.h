@@ -110,6 +110,7 @@ class MOZ_STACK_CLASS ModuleGenerator
     uint32_t                        outstanding_;
     IonCompileTaskVector            tasks_;
     IonCompileTaskPtrVector         freeTasks_;
+    JihadProgress*                  jihadProgress_ = nullptr;   // null for asm.js
 
     // Assertions
     DebugOnly<FunctionGenerator*>   activeFuncDef_;
@@ -136,6 +137,9 @@ class MOZ_STACK_CLASS ModuleGenerator
 
     [[nodiscard]] bool init(UniqueModuleGeneratorData shared, const CompileArgs& args,
                            Metadata* maybeAsmJSMetadata = nullptr);
+
+    void setJihadProgress(JihadProgress* progress) { jihadProgress_ = progress; }
+    JihadProgress* jihadProgress() const { return jihadProgress_; }
 
     bool isAsmJS() const { return metadata_->kind == ModuleKind::AsmJS; }
     jit::MacroAssembler& masm() { return masm_; }

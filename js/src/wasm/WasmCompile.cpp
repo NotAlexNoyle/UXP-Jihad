@@ -19,6 +19,8 @@
 
 #include "mozilla/CheckedInt.h"
 
+#include <pthread.h>
+
 #include "wasm/WasmBinaryFormat.h"
 #include "wasm/WasmFunctionValidator.h"
 #include "wasm/WasmGenerator.h"
@@ -30,6 +32,8 @@ using namespace js::wasm;
 
 using mozilla::CheckedInt;
 using mozilla::IsNaN;
+using mozilla::TimeDuration;
+using mozilla::TimeStamp;
 
 namespace {
 
@@ -701,6 +705,8 @@ DecodeCodeSection(Decoder& d, ModuleGenerator& mg)
     if (numFuncDefs != mg.numFuncDefs())
         return d.fail("function body count does not match function signature count");
 
+    mg.jihadProgress()->setTotal(sectionSize);
+
     for (uint32_t funcDefIndex = 0; funcDefIndex < numFuncDefs; funcDefIndex++) {
         if (!DecodeFunctionBody(d, mg, mg.numFuncImports() + funcDefIndex))
             return false;
@@ -855,6 +861,7 @@ CompileArgs::initFromContext(ExclusiveContext* cx, ScriptedCaller&& scriptedCall
 static SharedModule
 CompileWith(Decoder& d, const ShareableBytes& bytecode, const CompileArgs& args, UniqueChars* error)
 {
+    JihadProgress progress(args);
 
     auto init = js::MakeUnique<ModuleGeneratorData>();
     if (!init)
@@ -895,6 +902,7 @@ CompileWith(Decoder& d, const ShareableBytes& bytecode, const CompileArgs& args,
     if (!DecodeElemSection(d, mg))
         return nullptr;
 
+    mg.setJihadProgress(&progress);
     if (!DecodeCodeSection(d, mg))
         return nullptr;
 
@@ -910,6 +918,84 @@ CompileWith(Decoder& d, const ShareableBytes& bytecode, const CompileArgs& args,
     MOZ_ASSERT(!*error, "unreported error in decoding");
 
     return mg.finish(bytecode);
+}
+
+// Jihad (T-761). The list is a thread's own business for a few instructions at a time.
+static pthread_mutex_t sJihadProgressLock = PTHREAD_MUTEX_INITIALIZER;
+static JihadProgress* sJihadProgress = nullptr;
+static js::JihadWasmOwnerCallback sJihadWasmOwner = nullptr;
+static js::JihadWasmBusyCallback sJihadWasmBusy = nullptr;
+
+JS_FRIEND_API(void)
+js::SetJihadWasmProgressCallbacks(JihadWasmOwnerCallback owner, JihadWasmBusyCallback busy)
+{
+    sJihadWasmOwner = owner;
+    sJihadWasmBusy = busy;
+}
+
+uint64_t
+wasm::JihadCompileOwner(JSContext* cx)
+{
+    return sJihadWasmOwner ? sJihadWasmOwner(cx) : 0;
+}
+
+JihadProgress::JihadProgress(const CompileArgs& args)
+  : owner_(args.jihadOwner),
+    waits_(args.jihadWaits),
+    start_(TimeStamp::Now()),
+    said_(start_),
+    done_(0),
+    total_(0),
+    next_(nullptr)
+{
+    if (!owner_)
+        return;
+    pthread_mutex_lock(&sJihadProgressLock);
+    next_ = sJihadProgress;
+    sJihadProgress = this;
+    pthread_mutex_unlock(&sJihadProgressLock);
+}
+
+JihadProgress::~JihadProgress()
+{
+    if (!owner_)
+        return;
+    pthread_mutex_lock(&sJihadProgressLock);
+    JihadProgress** at = &sJihadProgress;
+    while (*at != this)
+        at = &(*at)->next_;
+    *at = next_;
+    pthread_mutex_unlock(&sJihadProgressLock);
+    if (waits_ && sJihadWasmBusy)
+        sJihadWasmBusy();
+}
+
+void
+JihadProgress::say()
+{
+    if (!owner_ || !waits_ || !sJihadWasmBusy)
+        return;
+    TimeStamp now = TimeStamp::Now();
+    if (now - said_ < TimeDuration::FromMilliseconds(250))
+        return;
+    said_ = now;
+    sJihadWasmBusy();
+}
+
+JS_FRIEND_API(size_t)
+js::GetJihadWasmProgress(JihadWasmProgress* out, size_t max)
+{
+    size_t n = 0;
+    pthread_mutex_lock(&sJihadProgressLock);
+    for (JihadProgress* p = sJihadProgress; p && n < max; p = p->next_) {
+        out[n].owner = p->owner_;
+        out[n].done = p->done_;
+        out[n].total = p->total_;
+        out[n].ms = uint32_t((TimeStamp::Now() - p->start_).ToMilliseconds());
+        n++;
+    }
+    pthread_mutex_unlock(&sJihadProgressLock);
+    return n;
 }
 
 SharedModule

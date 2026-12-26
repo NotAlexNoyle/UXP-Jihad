@@ -219,6 +219,15 @@ ModuleGenerator::finishOutstandingTask()
                 break;
             }
 
+            // Jihad (T-761): a thread that waits here for a large function says so now and then
+            if (jihadProgress_ && jihadProgress_->waits()) {
+                HelperThreadState().wait(lock, GlobalHelperThreadState::CONSUMER,
+                                         mozilla::TimeDuration::FromMilliseconds(500));
+                AutoUnlockHelperThreadState unlock(lock);
+                jihadProgress_->say();
+                continue;
+            }
+
             HelperThreadState().wait(lock, GlobalHelperThreadState::CONSUMER);
         }
     }
@@ -398,6 +407,9 @@ ModuleGenerator::finishTask(IonCompileTask* task)
     if (!masm_.asmMergeWith(results.masm()))
         return false;
     MOZ_ASSERT(masm_.size() == offsetInWhole + results.masm().size());
+
+    if (jihadProgress_)
+        jihadProgress_->add(func.bytes().length());
 
     freeTasks_.infallibleAppend(task);
     return true;

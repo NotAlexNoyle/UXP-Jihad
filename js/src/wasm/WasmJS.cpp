@@ -811,6 +811,7 @@ GetBufferSource(JSContext* cx, JSObject* obj, unsigned errorNumber, MutableBytes
 static bool
 InitCompileArgs(JSContext* cx, CompileArgs* compileArgs)
 {
+    compileArgs->jihadOwner = JihadCompileOwner(cx);
     ScriptedCaller scriptedCaller;
     if (!DescribeScriptedCaller(cx, &scriptedCaller))
         return false;
@@ -841,6 +842,7 @@ WasmModuleObject::construct(JSContext* cx, unsigned argc, Value* vp)
     CompileArgs compileArgs;
     if (!InitCompileArgs(cx, &compileArgs))
         return false;
+    compileArgs.jihadWaits = true;
 
     UniqueChars error;
     bool lacks = false;

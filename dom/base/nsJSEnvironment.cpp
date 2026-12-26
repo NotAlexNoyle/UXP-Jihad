@@ -2359,6 +2359,66 @@ JihadWasmLacks(JSContext* aCx)
   }));
 }
 
+// Jihad (T-761, cavekit-webassembly.md R9): how far a page's WebAssembly compilations are, for the embedder's loading overlay.
+// Whom a compilation is for: the page's window, or the window of the worker's page (0 for a shared worker or a service).
+static uint64_t
+JihadWasmOwner(JSContext* aCx)
+{
+  if (NS_IsMainThread()) {
+    nsGlobalWindow* win = xpc::CurrentWindowOrNull(aCx);
+    return win ? win->WindowID() : 0;
+  }
+  workers::WorkerPrivate* worker = workers::GetWorkerPrivateFromContext(aCx);
+  return worker ? worker->WindowID() : 0;
+}
+
+static void (*sJihadWasmBusyHook)() = nullptr;
+
+// A script waits for the compilation it began. On the main thread nothing else runs meanwhile, the embedder's loop neither:
+// it is called from here, and runs no script.
+static void
+JihadWasmBusy()
+{
+  if (NS_IsMainThread() && sJihadWasmBusyHook) {
+    sJihadWasmBusyHook();
+  }
+}
+
+extern "C" MOZ_EXPORT void
+jihad_wasm_busy_hook(void (*aHook)())
+{
+  sJihadWasmBusyHook = aHook;
+}
+
+// The compilations that run now for documents that are shown: each with the page load it is for (the id of the top
+// document's window: a frame's or a worker's module counts as the page's).
+extern "C" MOZ_EXPORT int
+jihad_wasm_progress(uint64_t* aLoad, uint32_t* aDone, uint32_t* aTotal, uint32_t* aMs, int aMax)
+{
+  MOZ_ASSERT(NS_IsMainThread());
+  js::JihadWasmProgress runs[16];
+  size_t count = js::GetJihadWasmProgress(runs, 16);
+  int n = 0;
+  for (size_t i = 0; i < count && n < aMax; i++) {
+    nsGlobalWindow* inner = nsGlobalWindow::GetInnerWindowWithId(runs[i].owner);
+    if (!inner || !inner->AsInner()->IsCurrentInnerWindow()) {
+      continue;
+    }
+    nsCOMPtr<nsPIDOMWindowOuter> outer = inner->AsInner()->GetOuterWindow();
+    nsCOMPtr<nsPIDOMWindowOuter> top = outer ? outer->GetTop() : nullptr;
+    nsPIDOMWindowInner* page = top ? top->GetCurrentInnerWindow() : nullptr;
+    if (!page) {
+      continue;
+    }
+    aLoad[n] = page->WindowID();
+    aDone[n] = runs[i].done;
+    aTotal[n] = runs[i].total;
+    aMs[n] = runs[i].ms;
+    n++;
+  }
+  return n;
+}
+
 static bool
 StartAsyncTaskCallback(JSContext* aCx, JS::AsyncTask* aTask)
 {
@@ -2419,6 +2479,7 @@ nsJSContext::EnsureStatics()
 
   JS::SetAsyncTaskCallbacks(sContext, StartAsyncTaskCallback, FinishAsyncTaskCallback);
   js::SetJihadWasmLacksCallback(JihadWasmLacks);
+  js::SetJihadWasmProgressCallbacks(JihadWasmOwner, JihadWasmBusy);
 
   // Set these global xpconnect options...
   Preferences::RegisterCallbackAndCall(SetMemoryHighWaterMarkPrefChangedCallback,

@@ -690,6 +690,29 @@ typedef void (*JihadWasmLacksCallback)(JSContext* cx);
 JS_FRIEND_API(void)
 SetJihadWasmLacksCallback(JihadWasmLacksCallback callback);
 
+/*
+ * Jihad (T-761): how far the WebAssembly compilations that run now are. `owner` is asked on the thread of the script that
+ * begins one, whom it is for (0: it is not kept). `busy` is called on a thread whose script waits for the compilation it
+ * began (new WebAssembly.Module), a few times a second and once at its end: nothing else can run there meanwhile. It must
+ * run no script. Set once, before any script runs.
+ */
+typedef uint64_t (*JihadWasmOwnerCallback)(JSContext* cx);
+typedef void (*JihadWasmBusyCallback)();
+JS_FRIEND_API(void)
+SetJihadWasmProgressCallbacks(JihadWasmOwnerCallback owner, JihadWasmBusyCallback busy);
+
+struct JihadWasmProgress
+{
+    uint64_t owner;
+    uint32_t done;      // bytes of function bodies compiled
+    uint32_t total;     // of so many
+    uint32_t ms;        // since it began
+};
+
+// The compilations that run now, `max` at most; how many were written. Any thread may ask.
+JS_FRIEND_API(size_t)
+GetJihadWasmProgress(JihadWasmProgress* out, size_t max);
+
 /**
  * Return the outermost enclosing function (script) of the scripted caller.
  * This function returns nullptr in several cases:
