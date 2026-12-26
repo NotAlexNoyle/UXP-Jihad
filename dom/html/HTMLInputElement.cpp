@@ -1665,11 +1665,15 @@ HTMLInputElement::GetValueInternal(nsAString& aValue) const
       if (nsContentUtils::LegacyIsCallerChromeOrNativeCode()) {
         aValue.Assign(mFirstFilePath);
       } else {
-        // Just return the leaf name
-        if (mFilesOrDirectories.IsEmpty()) {
-          aValue.Truncate();
-        } else {
-          GetDOMFileOrDirectoryName(mFilesOrDirectories[0], aValue);
+        // The leaf name behind the HTML standard's fixed "C:\\fakepath\\"
+        // (https://html.spec.whatwg.org/#dom-input-value-filename), which
+        // every other engine gives and pages cut off by its length.
+        aValue.Truncate();
+        if (!mFilesOrDirectories.IsEmpty()) {
+          nsAutoString leaf;
+          GetDOMFileOrDirectoryName(mFilesOrDirectories[0], leaf);
+          aValue.AssignLiteral("C:\\fakepath\\");
+          aValue.Append(leaf);
         }
       }
 
