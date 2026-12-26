@@ -8,6 +8,8 @@
 #include "mozilla/DebugOnly.h"
 #include "mozilla/SizePrintfMacros.h"
 
+#include <algorithm>
+
 #include "builtin/Eval.h"
 #include "builtin/TypedObject.h"
 #include "frontend/SourceNotes.h"
@@ -159,6 +161,9 @@ IonBuilder::IonBuilder(JSContext* analysisContext, CompileCompartment* comp,
     failedLexicalCheck_(info->script()->failedLexicalCheck()),
     nonStringIteration_(false),
     lazyArguments_(nullptr),
+    visitedForArguments_(nullptr),
+    argumentsStorePc_(nullptr),
+    argumentsStoredElsewhere_(false),
     inlineCallInfo_(nullptr),
     restArray_(nullptr),
     restElements_(nullptr),
@@ -816,6 +821,12 @@ IonBuilder::build()
 {
     if (!init())
         return false;
+
+    if (info().analysisMode() == Analysis_ArgumentsUsage) {
+        visitedForArguments_ = alloc().lifoAlloc()->new_<BitSet>(script()->length());
+        if (!visitedForArguments_ || !visitedForArguments_->init(alloc()))
+            return false;
+    }
 
     if (script()->hasBaselineScript())
         script()->baselineScript()->resetMaxInliningDepth();
@@ -1570,6 +1581,8 @@ IonBuilder::traverseBytecode()
 
         // Nothing in inspectOpcode() is allowed to advance the pc.
         JSOp op = JSOp(*pc);
+        if (visitedForArguments_)
+            noteForArguments(op);
         if (!inspectOpcode(op))
             return false;
 
@@ -4910,10 +4923,8 @@ IonBuilder::jsop_try()
     // Try-catch within inline frames is not yet supported.
     MOZ_ASSERT(!isInlineBuilder());
 
-    // Try-catch during the arguments usage analysis is not yet supported. Code
-    // accessing the arguments within the 'catch' block is not accounted for.
-    if (info().analysisMode() == Analysis_ArgumentsUsage)
-        return abort("Try-catch during arguments usage analysis");
+    // The 'catch' block is not compiled. What it does with the arguments the
+    // arguments usage analysis asks of argumentsStayInTheirSlot() afterwards.
 
     graph().setHasTryBlock();
 
@@ -4974,6 +4985,75 @@ IonBuilder::jsop_try()
 
     // Start parsing the try block.
     return setCurrentAndSpecializePhis(tryBlock);
+}
+
+// The arguments usage analysis: remember which bytecode was seen, and whether
+// |arguments| was stored anywhere but in the variable of its own name.
+void
+IonBuilder::noteForArguments(JSOp op)
+{
+    visitedForArguments_->insert(script()->pcToOffset(pc));
+
+    if (op == JSOP_ARGUMENTS) {
+        argumentsStorePc_ = GetNextPc(pc);
+        return;
+    }
+    if (op != JSOP_SETLOCAL && op != JSOP_INITLEXICAL && op != JSOP_SETARG && op != JSOP_SETRVAL)
+        return;
+    if (pc == argumentsStorePc_ || argumentsStoredElsewhere_)
+        return;
+
+    // Through phis, whose operands may still be to come at a loop's head: a
+    // variable that would bring the arguments round is stored to in the loop.
+    // The object itself is in a slot of its own, which has phis too: it is known
+    // by the definition in the entry block.
+    MDefinition* arguments = graph().entryBlock()->getSlot(info().argsObjSlot());
+    MDefinition* seen[16];
+    size_t length = 1;
+    seen[0] = current->peek(-1);
+    for (size_t i = 0; i < length; i++) {
+        if (seen[i] == arguments) {
+            argumentsStoredElsewhere_ = true;
+            return;
+        }
+        if (!seen[i]->isPhi())
+            continue;
+        for (size_t j = 0; j < seen[i]->numOperands(); j++) {
+            MDefinition* def = seen[i]->getOperand(j);
+            if (std::find(seen, seen + length, def) != seen + length)
+                continue;
+            if (length == mozilla::ArrayLength(seen)) {
+                argumentsStoredElsewhere_ = true;
+                return;
+            }
+            seen[length++] = def;
+        }
+    }
+}
+
+// A script with a try block has code which is not compiled: the catch block,
+// and what is reached through it alone. Nothing of that code may use the
+// arguments, nor change a formal, for the frame to stand in for the object:
+// the arguments are in one variable only, set once, and that code neither
+// reads nor sets it.
+bool
+IonBuilder::argumentsStayInTheirSlot()
+{
+    if (argumentsStoredElsewhere_ || !argumentsStorePc_ || JSOp(*argumentsStorePc_) != JSOP_SETLOCAL)
+        return false;
+
+    uint32_t slot = GET_LOCALNO(argumentsStorePc_);
+    for (jsbytecode* p = script()->code(); p < script()->codeEnd(); p = GetNextPc(p)) {
+        JSOp op = JSOp(*p);
+        bool visited = visitedForArguments_->contains(script()->pcToOffset(p));
+        if (!visited && (op == JSOP_SETARG || op == JSOP_ARGUMENTS))
+            return false;
+        if (JOF_OPTYPE(op) != JOF_LOCAL || GET_LOCALNO(p) != slot || p == argumentsStorePc_)
+            continue;
+        if (!visited || op != JSOP_GETLOCAL)
+            return false;
+    }
+    return true;
 }
 
 IonBuilder::ControlStatus

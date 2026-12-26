@@ -4227,6 +4227,9 @@ jit::AnalyzeArgumentsUsage(JSContext* cx, JSScript* scriptArg)
         return false;
     }
 
+    if (graph.hasTryBlock() && !builder.argumentsStayInTheirSlot())
+        return true;
+
     MDefinition* argumentsValue = graph.entryBlock()->getSlot(info.argsObjSlot());
 
     bool argumentsContentsObserved = false;

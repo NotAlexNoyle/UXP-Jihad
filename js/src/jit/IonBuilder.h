@@ -12,6 +12,7 @@
 #include "mozilla/LinkedList.h"
 
 #include "jit/BaselineInspector.h"
+#include "jit/BitSet.h"
 #include "jit/BytecodeAnalysis.h"
 #include "jit/IonAnalysis.h"
 #include "jit/IonOptimizationLevels.h"
@@ -233,6 +234,9 @@ class IonBuilder
     // call overrecursed, if false is returned.  Overrecursion is not
     // signaled as OOM and will not in general be caught by OOM paths.
     [[nodiscard]] bool build();
+
+    // After an arguments usage analysis of a script with a try block.
+    bool argumentsStayInTheirSlot();
     [[nodiscard]] bool buildInline(IonBuilder* callerBuilder, MResumePoint* callerResumePoint,
                                   CallInfo& callInfo);
 
@@ -1313,6 +1317,15 @@ class IonBuilder
     // If this script can use a lazy arguments object, it will be pre-created
     // here.
     MInstruction* lazyArguments_;
+
+    // For the arguments usage analysis only: the bytecode that was compiled,
+    // the pc which gives the |arguments| variable its value, and whether the
+    // arguments were stored in any other variable.
+    BitSet* visitedForArguments_;
+    jsbytecode* argumentsStorePc_;
+    bool argumentsStoredElsewhere_;
+
+    void noteForArguments(JSOp op);
 
     // If this is an inline builder, the call info for the builder.
     const CallInfo* inlineCallInfo_;
