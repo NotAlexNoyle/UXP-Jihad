@@ -12,6 +12,8 @@
 #include "nsContentUtils.h"
 
 #include "mozilla/dom/EncodingUtils.h"
+#include "mozilla/Unused.h"
+#include "nsIChannel.h"
 
 namespace mozilla {
 namespace dom {
@@ -52,6 +54,20 @@ ScriptLoadHandler::OnIncrementalData(nsIIncrementalStreamLoader* aLoader,
 
   // Below we will/shall consume entire data chunk.
   *aConsumedLength = aDataLength;
+
+  // Jihad: room for the whole text at once where its length is known (a
+  // character a byte at most). Grown by doubling, a client's script of 22 MB
+  // was copied from 32 MB to 64 on its way. A failure here is none.
+  if (mBuffer.empty()) {
+    nsCOMPtr<nsIRequest> request;
+    aLoader->GetRequest(getter_AddRefs(request));
+    nsCOMPtr<nsIChannel> channel = do_QueryInterface(request);
+    int64_t length = -1;
+    if (channel && NS_SUCCEEDED(channel->GetContentLength(&length)) &&
+        length > int64_t(aDataLength) && length < 64 * 1024 * 1024) {
+      mozilla::Unused << mBuffer.reserve(size_t(length) + 16);
+    }
+  }
 
   // Decoder has already been initialized. -- trying to decode all loaded bytes.
   nsresult rv = TryDecodeRawData(aData, aDataLength,

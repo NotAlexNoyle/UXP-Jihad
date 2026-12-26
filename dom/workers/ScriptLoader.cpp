@@ -17,7 +17,9 @@
 #include "nsIProtocolHandler.h"
 #include "nsIScriptError.h"
 #include "nsIScriptSecurityManager.h"
+#include "nsIIncrementalStreamLoader.h"
 #include "nsIStreamLoader.h"
+#include "nsIUnicodeDecoder.h"
 #include "nsIStreamListenerTee.h"
 #include "nsIThreadRetargetableRequest.h"
 #include "nsIURI.h"
@@ -50,6 +52,7 @@
 #include "mozilla/dom/cache/Cache.h"
 #include "mozilla/dom/cache/CacheStorage.h"
 #include "mozilla/dom/ChannelInfo.h"
+#include "mozilla/dom/EncodingUtils.h"
 #include "mozilla/dom/Exceptions.h"
 #include "mozilla/dom/InternalResponse.h"
 #include "mozilla/dom/nsCSPService.h"
@@ -512,7 +515,9 @@ private:
 
 NS_IMPL_ISUPPORTS0(CachePromiseHandler)
 
-class LoaderListener final : public nsIStreamLoaderObserver
+// Jihad: a script's text is decoded as it arrives. Kept whole until its end and
+// decoded then, a client's 22 MB took 67 MB at once, 45 of them its text.
+class LoaderListener final : public nsIIncrementalStreamLoaderObserver
                            , public nsIRequestObserver
 {
 public:
@@ -521,14 +526,16 @@ public:
   LoaderListener(ScriptLoaderRunnable* aRunnable, uint32_t aIndex)
     : mRunnable(aRunnable)
     , mIndex(aIndex)
+    , mText(nullptr)
+    , mLength(0)
+    , mCapacity(0)
+    , mBytes(0)
+    , mStatus(NS_OK)
   {
     MOZ_ASSERT(mRunnable);
   }
 
-  NS_IMETHOD
-  OnStreamComplete(nsIStreamLoader* aLoader, nsISupports* aContext,
-                   nsresult aStatus, uint32_t aStringLen,
-                   const uint8_t* aString) override;
+  NS_DECL_NSIINCREMENTALSTREAMLOADEROBSERVER
 
   NS_IMETHOD
   OnStartRequest(nsIRequest* aRequest, nsISupports* aContext) override;
@@ -542,13 +549,25 @@ public:
   }
 
 private:
-  ~LoaderListener() {}
+  ~LoaderListener() { js_free(mText); }
+
+  // Decodes aData behind what there is.
+  void
+  Decode(nsIIncrementalStreamLoader* aLoader, const uint8_t* aData,
+         uint32_t aLength);
 
   RefPtr<ScriptLoaderRunnable> mRunnable;
   uint32_t mIndex;
+
+  nsCOMPtr<nsIUnicodeDecoder> mDecoder;
+  char16_t* mText;     // from js_malloc, given to the ScriptLoadInfo
+  size_t mLength;
+  size_t mCapacity;
+  uint64_t mBytes;     // as they came, for the limit of a worker's script
+  nsresult mStatus;    // the first failure of the decoding
 };
 
-NS_IMPL_ISUPPORTS(LoaderListener, nsIStreamLoaderObserver, nsIRequestObserver)
+NS_IMPL_ISUPPORTS(LoaderListener, nsIIncrementalStreamLoaderObserver, nsIRequestObserver)
 
 class ScriptLoaderHolder;
 
@@ -637,15 +656,14 @@ private:
   }
 
   nsresult
-  OnStreamComplete(nsIStreamLoader* aLoader, uint32_t aIndex,
-                   nsresult aStatus, uint32_t aStringLen,
-                   const uint8_t* aString)
+  OnStreamComplete(nsIIncrementalStreamLoader* aLoader, uint32_t aIndex,
+                   nsresult aStatus, char16_t*& aText, size_t aLength)
   {
     AssertIsOnMainThread();
     MOZ_ASSERT(aIndex < mLoadInfos.Length());
 
-    nsresult rv = OnStreamCompleteInternal(aLoader, aStatus, aStringLen,
-                                           aString, mLoadInfos[aIndex]);
+    nsresult rv = OnStreamCompleteInternal(aLoader, aStatus, aText, aLength,
+                                           mLoadInfos[aIndex]);
     LoadingFinished(aIndex, rv);
     return NS_OK;
   }
@@ -992,10 +1010,8 @@ private:
     // where to put the result.
     RefPtr<LoaderListener> listener = new LoaderListener(this, aIndex);
 
-    // We don't care about progress so just use the simple stream loader for
-    // OnStreamComplete notification only.
-    nsCOMPtr<nsIStreamLoader> loader;
-    rv = NS_NewStreamLoader(getter_AddRefs(loader), listener);
+    nsCOMPtr<nsIIncrementalStreamLoader> loader;
+    rv = NS_NewIncrementalStreamLoader(getter_AddRefs(loader), listener);
     if (NS_WARN_IF(NS_FAILED(rv))) {
       return rv;
     }
@@ -1038,8 +1054,8 @@ private:
   }
 
   nsresult
-  OnStreamCompleteInternal(nsIStreamLoader* aLoader, nsresult aStatus,
-                           uint32_t aStringLen, const uint8_t* aString,
+  OnStreamCompleteInternal(nsIIncrementalStreamLoader* aLoader, nsresult aStatus,
+                           char16_t*& aText, size_t aLength,
                            ScriptLoadInfo& aLoadInfo)
   {
     AssertIsOnMainThread();
@@ -1053,8 +1069,6 @@ private:
     if (NS_FAILED(aStatus)) {
       return aStatus;
     }
-
-    NS_ASSERTION(aString, "This should never be null!");
 
     nsCOMPtr<nsIRequest> request;
     nsresult rv = aLoader->GetRequest(getter_AddRefs(request));
@@ -1119,22 +1133,9 @@ private:
     // May be null.
     nsIDocument* parentDoc = mWorkerPrivate->GetDocument();
 
-    if (aStringLen > GetWorkerScriptMaxSizeInBytes()) {
-      // XXX ReportToConsole
-      return NS_ERROR_DOM_ABORT_ERR;
-    }
-
-    // Use the regular ScriptLoader for this grunt work! Should be just fine
-    // because we're running on the main thread.
-    // Unlike <script> tags, Worker scripts are always decoded as UTF-8,
-    // per spec. So we explicitly pass in the charset hint.
-    rv = ScriptLoader::ConvertToUTF16(aLoadInfo.mChannel, aString, aStringLen,
-                                      NS_LITERAL_STRING("UTF-8"), parentDoc,
-                                      aLoadInfo.mScriptTextBuf,
-                                      aLoadInfo.mScriptTextLength);
-    if (NS_FAILED(rv)) {
-      return rv;
-    }
+    aLoadInfo.mScriptTextBuf = aText;
+    aLoadInfo.mScriptTextLength = aLength;
+    aText = nullptr;
 
     if (!aLoadInfo.mScriptTextLength && !aLoadInfo.mScriptTextBuf) {
       nsContentUtils::ReportToConsole(nsIScriptError::warningFlag,
@@ -1457,12 +1458,110 @@ public:
   }
 };
 
-NS_IMETHODIMP
-LoaderListener::OnStreamComplete(nsIStreamLoader* aLoader, nsISupports* aContext,
-                                 nsresult aStatus, uint32_t aStringLen,
-                                 const uint8_t* aString)
+void
+LoaderListener::Decode(nsIIncrementalStreamLoader* aLoader,
+                       const uint8_t* aData, uint32_t aLength)
 {
-  return mRunnable->OnStreamComplete(aLoader, mIndex, aStatus, aStringLen, aString);
+  mBytes += aLength;
+  if (NS_FAILED(mStatus) || !aLength) {
+    return;
+  }
+
+  if (mBytes > GetWorkerScriptMaxSizeInBytes()) {
+    // XXX ReportToConsole
+    mStatus = NS_ERROR_DOM_ABORT_ERR;
+    return;
+  }
+
+  if (!mDecoder) {
+    // Unlike <script> tags, worker scripts are always decoded as UTF-8, per
+    // spec, but for a byte order mark, which the decoder swallows.
+    nsAutoCString charset;
+    if (!nsContentUtils::CheckForBOM(aData, aLength, charset)) {
+      charset.AssignLiteral("UTF-8");
+    }
+    mDecoder = EncodingUtils::DecoderForEncoding(charset);
+  }
+
+  const char* src = reinterpret_cast<const char*>(aData);
+  int32_t srcLength = aLength;
+  int32_t room = 0;
+  mStatus = mDecoder->GetMaxLength(src, srcLength, &room);
+  if (NS_FAILED(mStatus)) {
+    return;
+  }
+
+  size_t needed = mLength + room;
+  if (needed > mCapacity) {
+    // All of it at once where the length is known (a character a byte, and one
+    // more, at most), so that nothing is copied.
+    size_t capacity = std::max(needed, mCapacity + mCapacity / 2);
+    if (!mText) {
+      nsCOMPtr<nsIRequest> request;
+      aLoader->GetRequest(getter_AddRefs(request));
+      nsCOMPtr<nsIChannel> channel = do_QueryInterface(request);
+      int64_t length = -1;
+      if (channel && NS_SUCCEEDED(channel->GetContentLength(&length)) &&
+          length > 0 && length < 64 * 1024 * 1024) {
+        capacity = std::max(needed, size_t(length) + 16);
+      }
+    }
+    auto text = static_cast<char16_t*>(js_realloc(mText, capacity * sizeof(char16_t)));
+    if (!text && capacity > needed) {
+      // A length that is not so is no reason to fail.
+      capacity = needed;
+      text = static_cast<char16_t*>(js_realloc(mText, capacity * sizeof(char16_t)));
+    }
+    if (!text) {
+      mStatus = NS_ERROR_OUT_OF_MEMORY;
+      return;
+    }
+    mText = text;
+    mCapacity = capacity;
+  }
+
+  mStatus = mDecoder->Convert(src, &srcLength, mText + mLength, &room);
+  if (NS_SUCCEEDED(mStatus)) {
+    mLength += room;
+  }
+}
+
+NS_IMETHODIMP
+LoaderListener::OnIncrementalData(nsIIncrementalStreamLoader* aLoader,
+                                  nsISupports* aContext, uint32_t aDataLength,
+                                  const uint8_t* aData,
+                                  uint32_t* aConsumedLength)
+{
+  // Too little to tell a byte order mark: it comes again with what follows.
+  if (!mDecoder && aDataLength < 3) {
+    *aConsumedLength = 0;
+    return NS_OK;
+  }
+
+  Decode(aLoader, aData, aDataLength);
+  *aConsumedLength = aDataLength;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
+LoaderListener::OnStreamComplete(nsIIncrementalStreamLoader* aLoader,
+                                 nsISupports* aContext, nsresult aStatus,
+                                 uint32_t aDataLength, const uint8_t* aData)
+{
+  if (NS_SUCCEEDED(aStatus)) {
+    Decode(aLoader, aData, aDataLength);
+    aStatus = mStatus;
+
+    // What was taken for a text that came out shorter goes back.
+    if (mLength && mCapacity - mLength > 2048) {
+      if (void* text = js_realloc(mText, mLength * sizeof(char16_t))) {
+        mText = static_cast<char16_t*>(text);
+        mCapacity = mLength;
+      }
+    }
+  }
+
+  return mRunnable->OnStreamComplete(aLoader, mIndex, aStatus, mText, mLength);
 }
 
 NS_IMETHODIMP
