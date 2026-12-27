@@ -358,10 +358,32 @@ AnnexB::ConvertSampleTo4BytesAVCC(mozilla::MediaRawData* aSample)
   if (nalLenSize == 4) {
     return true;
   }
+  // The lengths stand in the clear parts of an encrypted sample, and those
+  // parts grow with them.
+  CryptoSample crypto = aSample->mCrypto;
+  const size_t pieces = std::min(crypto.mPlainSizes.Length(), crypto.mEncryptedSizes.Length());
+  if (crypto.mValid && !pieces && !crypto.mIV.IsEmpty()) {
+    return false;
+  }
+  size_t piece = 0;
+  uint64_t pieceAt = 0;
   mozilla::Vector<uint8_t> dest;
   ByteWriter writer(dest);
   ByteReader reader(aSample->Data(), aSample->Size());
   while (reader.Remaining() > nalLenSize) {
+    if (pieces) {
+      const nsTArray<uint32_t>& plain = aSample->mCrypto.mPlainSizes;
+      const nsTArray<uint32_t>& cipher = aSample->mCrypto.mEncryptedSizes;
+      const uint64_t at = aSample->Size() - reader.Remaining();
+      while (piece < pieces && at >= pieceAt + plain[piece] + cipher[piece]) {
+        pieceAt += uint64_t(plain[piece]) + cipher[piece];
+        piece++;
+      }
+      if (piece == pieces || at + nalLenSize > pieceAt + plain[piece]) {
+        return false;
+      }
+      crypto.mPlainSizes[piece] += 4 - nalLenSize;
+    }
     uint32_t nalLen;
     switch (nalLenSize) {
       case 1: nalLen = reader.ReadU8();  break;
@@ -379,7 +401,23 @@ AnnexB::ConvertSampleTo4BytesAVCC(mozilla::MediaRawData* aSample)
     }
   }
   nsAutoPtr<MediaRawDataWriter> samplewriter(aSample->CreateWriter());
-  return samplewriter->Replace(dest.begin(), dest.length());
+  if (!samplewriter->Replace(dest.begin(), dest.length())) {
+    return false;
+  }
+  samplewriter->mCrypto = crypto;
+  aSample->mExtraData = ExtraDataOf4BytesAVCC(aSample->mExtraData);
+  return true;
+}
+
+/* static */ already_AddRefed<mozilla::MediaByteBuffer>
+AnnexB::ExtraDataOf4BytesAVCC(const mozilla::MediaByteBuffer* aExtraData)
+{
+  RefPtr<mozilla::MediaByteBuffer> extra = new mozilla::MediaByteBuffer();
+  extra->AppendElements(*aExtraData);
+  if (extra->Length() >= 7 && (*extra)[0] == 1) {
+    (*extra)[4] |= 3;
+  }
+  return extra.forget();
 }
 
 bool

@@ -8,6 +8,10 @@
 
 #include "mozilla/Atomics.h"
 
+#ifdef MOZ_EME
+#include "mozilla/CDMProxy.h"
+#endif
+
 #include "mozilla/MozPromise.h"
 #include "mozilla/ReentrantMonitor.h"
 #include "mozilla/StateMirroring.h"
@@ -433,6 +437,20 @@ private:
 
   MediaDecoderOwner* GetOwner() const override;
 
+#ifdef MOZ_EME
+  typedef MozPromise<RefPtr<CDMProxy>, bool /* aIgnored */, /* IsExclusive = */ true> CDMProxyPromise;
+
+  // Resolved when a CDMProxy is available and the capabilities are known or
+  // rejected when this decoder is about to shut down.
+  RefPtr<CDMProxyPromise> RequestCDMProxy() const;
+
+  void SetCDMProxy(CDMProxy* aProxy);
+
+  // A plain file can come to a sample without a key as well as a MediaSource.
+  void NotifyWaitingForKey() override { mWaitingForKeyEvent.Notify(); }
+  MediaEventSource<void>* WaitingForKeyEvent() override { return &mWaitingForKeyEvent; }
+#endif
+
   static bool IsOggEnabled();
   static bool IsOpusEnabled();
   static bool IsWaveEnabled();
@@ -581,6 +599,12 @@ private:
   RefPtr<MediaDecoderStateMachine> mDecoderStateMachine;
 
   RefPtr<ResourceCallback> mResourceCallback;
+
+#ifdef MOZ_EME
+  MozPromiseHolder<CDMProxyPromise> mCDMProxyPromiseHolder;
+  RefPtr<CDMProxyPromise> mCDMProxyPromise;
+  MediaEventProducer<void> mWaitingForKeyEvent;
+#endif
 
 protected:
   // The promise resolving/rejection is queued as a "micro-task" which will be

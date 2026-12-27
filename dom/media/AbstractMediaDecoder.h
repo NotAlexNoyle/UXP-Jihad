@@ -32,6 +32,9 @@ class MediaResource;
 class ReentrantMonitor;
 class VideoFrameContainer;
 class MediaDecoderOwner;
+#ifdef MOZ_EME
+class CDMProxy;
+#endif
 
 typedef nsDataHashtable<nsCStringHashKey, nsCString> MetadataTags;
 
@@ -81,7 +84,7 @@ public:
 
   // Notify the media decoder that a decryption key is required before emitting
   // further output. This only needs to be overridden for decoders that expect
-  // encryption, such as the MediaSource decoder.
+  // encryption.
   virtual void NotifyWaitingForKey() {}
 
   // Return an event that will be notified when a decoder is waiting for a

@@ -1,0 +1,15 @@
+ClearKey content decryption module, for tests of Encrypted Media Extensions.
+
+Origin:   mozilla/gecko-dev, branch esr78, commit 600df6aa643726626d2eab36bc0f6e34bbe5ac2a,
+          media/gmp-clearkey/0.1 (without the plugin's entry points and the Windows decoder).
+Licence:  Apache License 2.0; ClearKeyCDM.* and ClearKeyStorage.* are MPL 2.0.
+
+content_decryption_module.h and content_decryption_module_export.h are from
+https://chromium.googlesource.com/chromium/cdm (CDM_MODULE_VERSION 4), under the BSD-style licence in LICENSE
+(the text is that of chromium/src, the project the files belong to; chromium/cdm holds no copy).
+They describe the interface the module speaks (ContentDecryptionModule_10 and Host_10).
+
+The module is part of the engine's library and is made by CreateClearKeyModule() (ClearKeyModule.h).
+Its host is dom/media/eme/ClearKeyTransport.cpp. Pages get it only with the pref media.eme.clearkey.testing.
+
+Changes to the origin's files are marked "Jihad:".

@@ -33,6 +33,10 @@ H264Converter::H264Converter(PlatformDecoderModule* aPDM,
   , mDecoderOptions(aParams.mOptions)
   , mLastError(NS_OK)
 {
+  if (mCurrentConfig.mExtraData) {
+    // The decoder is made for the samples as Input() hands them on.
+    mCurrentConfig.mExtraData = mp4_demuxer::AnnexB::ExtraDataOf4BytesAVCC(mCurrentConfig.mExtraData);
+  }
   CreateDecoder(aParams.mDiagnostics);
 }
 

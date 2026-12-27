@@ -567,6 +567,20 @@ pref("media.track.enabled", false);
 
 // Whether to enable MediaSource support.
 pref("media.mediasource.enabled", true);
+#ifdef MOZ_EME
+// Encrypted Media Extensions: whether pages see the interface.
+pref("media.eme.apiVisible", true);
+// Clear Key protects nothing and is there for the conformance tests.
+pref("media.eme.clearkey.testing", false);
+// Its pictures may be drawn on a canvas, for the tests that compare them.
+pref("media.eme.clearkey.canvas", false);
+// A library of Clear Key for the decryption helper; empty: the engine's own.
+pref("media.eme.clearkey.module", "");
+// The user's word for the Widevine module.
+pref("media.eme.widevine.enabled", false);
+// Where it is; empty: not installed.
+pref("media.eme.widevine.module", "");
+#endif
 pref("media.mediasource.mp4.enabled", true);
 pref("media.mediasource.webm.enabled", true);
 pref("media.mediasource.webm.audio.enabled", true);

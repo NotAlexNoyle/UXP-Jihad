@@ -813,7 +813,8 @@ WebMDemuxer::GetNextPacket(TrackInfo::TrackType aType, MediaRawDataQueue *aSampl
     }
 
     if (packetEncryption == NESTEGG_PACKET_HAS_SIGNAL_BYTE_UNENCRYPTED ||
-        packetEncryption == NESTEGG_PACKET_HAS_SIGNAL_BYTE_ENCRYPTED) {
+        packetEncryption == NESTEGG_PACKET_HAS_SIGNAL_BYTE_ENCRYPTED ||
+        packetEncryption == NESTEGG_PACKET_HAS_SIGNAL_BYTE_PARTITIONED) {
       nsAutoPtr<MediaRawDataWriter> writer(sample->CreateWriter());
       unsigned char const* iv;
       size_t ivLength;
@@ -832,8 +833,31 @@ WebMDemuxer::GetNextPacket(TrackInfo::TrackType aType, MediaRawDataQueue *aSampl
         for (uint32_t i = 0; i < 8; i++) {
           writer->mCrypto.mIV.AppendElement(0);
         }
-        writer->mCrypto.mPlainSizes.AppendElement(0);
-        writer->mCrypto.mEncryptedSizes.AppendElement(length);
+        uint8_t numPartitions = 0;
+        const uint32_t* partitions = nullptr;
+        if (packetEncryption == NESTEGG_PACKET_HAS_SIGNAL_BYTE_PARTITIONED) {
+          nestegg_packet_offsets(holder->Packet(), &partitions, &numPartitions);
+        }
+        if (!numPartitions) {
+          writer->mCrypto.mPlainSizes.AppendElement(0);
+          writer->mCrypto.mEncryptedSizes.AppendElement(length);
+        } else {
+          // The offsets part the frame into pieces that are clear and encrypted
+          // in turn; the first is clear, and may be empty.
+          uint32_t last = 0;
+          for (uint32_t p = 0; p <= numPartitions; p++) {
+            uint32_t end = p < numPartitions ? partitions[p] : length;
+            if (end < last || end > length) {
+              return NS_ERROR_DOM_MEDIA_DEMUXER_ERR;
+            }
+            (p % 2 ? writer->mCrypto.mEncryptedSizes
+                   : writer->mCrypto.mPlainSizes).AppendElement(end - last);
+            last = end;
+          }
+          if (numPartitions % 2 == 0) {
+            writer->mCrypto.mEncryptedSizes.AppendElement(0);
+          }
+        }
       }
     }
     if (aType == TrackInfo::kVideoTrack) {

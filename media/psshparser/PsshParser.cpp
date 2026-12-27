@@ -170,7 +170,7 @@ ParseCENCInitData(const uint8_t* aInitData,
     }
     uint32_t kidCount = reader.ReadU32();
 
-    if (kidCount * CENC_KEY_LEN > reader.Remaining()) {
+    if (kidCount > reader.Remaining() / CENC_KEY_LEN) {
       // Not enough bytes remaining to read all keys.
       return false;
     }

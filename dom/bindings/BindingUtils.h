@@ -3250,6 +3250,10 @@ class PinnedStringId
 bool
 GenericBindingGetter(JSContext* cx, unsigned argc, JS::Value* vp);
 
+// For an attribute whose value is a Promise: what it throws is a rejection.
+bool
+GenericPromiseReturningBindingGetter(JSContext* cx, unsigned argc, JS::Value* vp);
+
 bool
 GenericBindingSetter(JSContext* cx, unsigned argc, JS::Value* vp);
 

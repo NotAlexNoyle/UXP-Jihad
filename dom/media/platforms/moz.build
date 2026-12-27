@@ -39,6 +39,9 @@ if CONFIG['OS_TARGET'] == 'Linux':
     DIRS += ['jihadomx']
     DEFINES['MOZ_JIHAD_OMX'] = True
 
+if CONFIG['MOZ_EME']:
+    DIRS += ['agnostic/eme']
+
 if CONFIG['MOZ_GMP']:
     DIRS += ['agnostic/gmp']
 

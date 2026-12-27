@@ -583,7 +583,7 @@ public:
 class CryptoSample : public CryptoTrack
 {
 public:
-  nsTArray<uint16_t> mPlainSizes;
+  nsTArray<uint32_t> mPlainSizes;
   nsTArray<uint32_t> mEncryptedSizes;
   nsTArray<uint8_t> mIV;
   nsTArray<nsCString> mSessionIds;

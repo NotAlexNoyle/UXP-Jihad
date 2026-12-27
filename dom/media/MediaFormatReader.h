@@ -19,6 +19,10 @@
 
 namespace mozilla {
 
+#ifdef MOZ_EME
+class CDMProxy;
+#endif
+
 class MediaFormatReader final : public MediaDecoderReader
 {
   typedef TrackInfo::TrackType TrackType;
@@ -88,6 +92,10 @@ public:
     return mTrackDemuxersMayBlock;
   }
 
+#ifdef MOZ_EME
+  void SetCDMProxy(CDMProxy* aProxy) override;
+#endif
+
   // Returns a string describing the state of the decoder data.
   // Used for debugging purposes.
   void GetMozDebugReaderData(nsAString& aString);
@@ -99,6 +107,8 @@ private:
 
   bool HasVideo() const { return mVideo.mTrackDemuxer; }
   bool HasAudio() const { return mAudio.mTrackDemuxer; }
+
+  bool IsWaitingOnCDMResource();
 
   bool InitDemuxer();
   // Notify the demuxer that new data has been received.
@@ -180,6 +190,11 @@ private:
   size_t SizeOfQueue(TrackType aTrack);
 
   RefPtr<PDMFactory> mPlatform;
+#ifdef MOZ_EME
+  // Makes the decoders of encrypted streams. A track may go from clear to
+  // encrypted and back, so both kinds can be needed.
+  RefPtr<PDMFactory> mEncryptedPlatform;
+#endif
 
   class DecoderCallback : public MediaDataDecoderCallback {
   public:
@@ -257,11 +272,13 @@ private:
     // Callback that receives output and error notifications from the decoder.
     nsAutoPtr<DecoderCallback> mCallback;
 
-    // Monitor protecting mDescription and mDecoder.
+    // Monitor protecting mDescription, mDecrypts and mDecoder.
     Monitor mMonitor;
     // The platform decoder.
     RefPtr<MediaDataDecoder> mDecoder;
     const char* mDescription;
+    // Whether mDecoder is given samples that were decrypted first.
+    bool mDecrypts = false;
     void ShutdownDecoder()
     {
       MonitorAutoLock mon(mMonitor);
@@ -269,6 +286,7 @@ private:
         mDecoder->Shutdown();
       }
       mDescription = "shutdown";
+      mDecrypts = false;
       mDecoder = nullptr;
     }
 
@@ -297,6 +315,14 @@ private:
     {
       MOZ_ASSERT(mOwner->OnTaskQueue());
       return mWaitingForData || mWaitingForKey;
+    }
+
+    // Whether the stream being decoded now is encrypted.
+    bool IsEncrypted() const
+    {
+      MOZ_ASSERT(mOwner->OnTaskQueue());
+      return mInfo ? (*mInfo)->mCrypto.mValid
+                   : mOriginalInfo && mOriginalInfo->mCrypto.mValid;
     }
 
     // MediaDataDecoder handler's variables.
@@ -584,6 +610,10 @@ private:
 
   RefPtr<VideoFrameContainer> mVideoFrameContainer;
   layers::ImageContainer* GetImageContainer();
+
+#ifdef MOZ_EME
+  RefPtr<CDMProxy> mCDMProxy;
+#endif
 
 #ifdef MOZ_GMP
   RefPtr<GMPCrashHelper> mCrashHelper;

@@ -5,6 +5,9 @@
 
 #include "mozilla/ClearOnShutdown.h"
 #include "JihadSeekTrace.h"
+#ifdef MOZ_EME
+#include "mozilla/CDMProxy.h"
+#endif
 #include "mozilla/dom/HTMLMediaElement.h"
 #include "mozilla/Preferences.h"
 #include "nsContentUtils.h"
@@ -345,16 +348,30 @@ MediaFormatReader::DecoderFactory::DoCreateDecoder(TrackType aTrack)
   auto decoderCreatingError = "error creating audio decoder";
   MediaResult result = MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR, decoderCreatingError);
 
-  if (!mOwner->mPlatform) {
-    mOwner->mPlatform = new PDMFactory();
-    if (mOwner->IsEncrypted()) {
-      return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR, "EME not supported");
+  RefPtr<PDMFactory> platform;
+  if (ownerData.IsEncrypted()) {
+#ifdef MOZ_EME
+    if (!mOwner->mCDMProxy) {
+      return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR, "no CDM for an encrypted stream");
     }
+    if (!mOwner->mEncryptedPlatform) {
+      mOwner->mEncryptedPlatform = new PDMFactory();
+      mOwner->mEncryptedPlatform->SetCDMProxy(mOwner->mCDMProxy);
+    }
+    platform = mOwner->mEncryptedPlatform;
+#else
+    return MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR, "EME not supported");
+#endif
+  } else {
+    if (!mOwner->mPlatform) {
+      mOwner->mPlatform = new PDMFactory();
+    }
+    platform = mOwner->mPlatform;
   }
 
   switch (aTrack) {
     case TrackInfo::kAudioTrack: {
-      data.mDecoder = mOwner->mPlatform->CreateDecoder({
+      data.mDecoder = platform->CreateDecoder({
         ownerData.mInfo
         ? *ownerData.mInfo->GetAsAudioInfo()
         : *ownerData.mOriginalInfo->GetAsAudioInfo(),
@@ -375,7 +392,7 @@ MediaFormatReader::DecoderFactory::DoCreateDecoder(TrackType aTrack)
       using Option = CreateDecoderParams::Option;
       using OptionSet = CreateDecoderParams::OptionSet;
 
-      data.mDecoder = mOwner->mPlatform->CreateDecoder({
+      data.mDecoder = platform->CreateDecoder({
         ownerData.mInfo
         ? *ownerData.mInfo->GetAsVideoInfo()
         : *ownerData.mOriginalInfo->GetAsVideoInfo(),
@@ -422,6 +439,7 @@ MediaFormatReader::DecoderFactory::DoInitDecoder(TrackType aTrack)
       MonitorAutoLock mon(ownerData.mMonitor);
       ownerData.mDecoder = data.mDecoder.forget();
       ownerData.mDescription = ownerData.mDecoder->GetDescriptionName();
+      ownerData.mDecrypts = ownerData.IsEncrypted();
       mOwner->SetVideoDecodeThreshold();
       mOwner->ScheduleUpdate(aTrack);
     },
@@ -537,6 +555,9 @@ MediaFormatReader::Shutdown()
 
   mDemuxer = nullptr;
   mPlatform = nullptr;
+#ifdef MOZ_EME
+  mEncryptedPlatform = nullptr;
+#endif
   mVideoFrameContainer = nullptr;
 
   mCompositorUpdatedListener.DisconnectIfExists();
@@ -590,6 +611,66 @@ MediaFormatReader::InitInternal()
   return NS_OK;
 }
 
+#ifdef MOZ_EME
+class DispatchKeyNeededEvent : public Runnable {
+public:
+  DispatchKeyNeededEvent(AbstractMediaDecoder* aDecoder,
+                         nsTArray<uint8_t>& aInitData,
+                         const nsString& aInitDataType)
+    : mDecoder(aDecoder)
+    , mInitData(aInitData)
+    , mInitDataType(aInitDataType)
+  {
+  }
+  NS_IMETHOD Run() override {
+    // Note: Null check the owner, as the decoder could have been shutdown
+    // since this event was dispatched.
+    MediaDecoderOwner* owner = mDecoder->GetOwner();
+    if (owner) {
+      owner->DispatchEncrypted(mInitData, mInitDataType);
+    }
+    mDecoder = nullptr;
+    return NS_OK;
+  }
+private:
+  RefPtr<AbstractMediaDecoder> mDecoder;
+  nsTArray<uint8_t> mInitData;
+  nsString mInitDataType;
+};
+
+void
+MediaFormatReader::SetCDMProxy(CDMProxy* aProxy)
+{
+  RefPtr<CDMProxy> proxy = aProxy;
+  RefPtr<MediaFormatReader> self = this;
+  nsCOMPtr<nsIRunnable> r = NS_NewRunnableFunction([=] () {
+    MOZ_ASSERT(self->OnTaskQueue());
+    self->mCDMProxy = proxy;
+    self->mEncryptedPlatform = nullptr;
+    // An encrypted stream after a clear one may have waited for this.
+    if (self->mInitDone) {
+      if (self->HasAudio()) {
+        self->ScheduleUpdate(TrackInfo::kAudioTrack);
+      }
+      if (self->HasVideo()) {
+        self->ScheduleUpdate(TrackInfo::kVideoTrack);
+      }
+    }
+  });
+  OwnerThread()->Dispatch(r.forget());
+}
+#endif // MOZ_EME
+
+bool
+MediaFormatReader::IsWaitingOnCDMResource() {
+  MOZ_ASSERT(OnTaskQueue());
+#ifdef MOZ_EME
+  return IsEncrypted() && !mCDMProxy;
+#else
+  return false;
+#endif
+}
+
 RefPtr<MediaDecoderReader::MetadataPromise>
 MediaFormatReader::AsyncReadMetadata()
 {
@@ -625,7 +706,9 @@ MediaFormatReader::OnDemuxerInitDone(nsresult)
   UniquePtr<MetadataTags> tags(MakeUnique<MetadataTags>());
 
   RefPtr<PDMFactory> platform;
-  platform = new PDMFactory();
+  if (!IsWaitingOnCDMResource()) {
+    platform = new PDMFactory();
+  }
 
   // To decode, we need valid video and a place to put it.
   bool videoActive = !!mDemuxer->GetNumberTracks(TrackInfo::kVideoTrack) &&
@@ -692,6 +775,13 @@ MediaFormatReader::OnDemuxerInitDone(nsresult)
 
   UniquePtr<EncryptionInfo> crypto = mDemuxer->GetCrypto();
   if (mDecoder && crypto && crypto->IsEncrypted()) {
+#ifdef MOZ_EME
+    // Try and dispatch 'encrypted'. Won't go if ready state still HAVE_NOTHING.
+    for (uint32_t i = 0; i < crypto->mInitDatas.Length(); i++) {
+      NS_DispatchToMainThread(
+        new DispatchKeyNeededEvent(mDecoder, crypto->mInitDatas[i].mInitData, crypto->mInitDatas[i].mType));
+    }
+#endif
     mInfo.mCrypto = *crypto;
   }
 
@@ -1182,6 +1272,16 @@ MediaFormatReader::HandleDemuxedSamples(TrackType aTrack,
   }
 
   if (!decoder.mDecoder) {
+#ifdef MOZ_EME
+    if (decoder.IsEncrypted() && !mCDMProxy) {
+      // The stream began clear, and the page has set no keys yet. SetCDMProxy()
+      // takes it up again.
+      if (mDecoder) {
+        mDecoder->NotifyWaitingForKey();
+      }
+      return;
+    }
+#endif
     mDecoderFactory->CreateDecoder(aTrack);
     return;
   }
@@ -2350,17 +2450,22 @@ MediaFormatReader::GetMozDebugReaderData(nsAString& aString)
   nsAutoCString result;
   const char* audioName = "unavailable";
   const char* videoName = audioName;
+  bool audioDecrypts = false;
+  bool videoDecrypts = false;
 
   if (HasAudio()) {
     MonitorAutoLock mon(mAudio.mMonitor);
     audioName = mAudio.mDescription;
+    audioDecrypts = mAudio.mDecrypts;
   }
   if (HasVideo()) {
     MonitorAutoLock mon(mVideo.mMonitor);
     videoName = mVideo.mDescription;
+    videoDecrypts = mVideo.mDecrypts;
   }
 
   result += nsPrintfCString("audio decoder: %s\n", audioName);
+  result += nsPrintfCString("audio decrypted: %s\n", audioDecrypts ? "yes" : "no");
   result += nsPrintfCString("audio frames decoded: %lld\n",
                             mAudio.mNumSamplesOutputTotal);
   if (HasAudio()) {
@@ -2382,6 +2487,7 @@ MediaFormatReader::GetMozDebugReaderData(nsAString& aString)
                               mAudio.mLastStreamSourceID);
   }
   result += nsPrintfCString("video decoder: %s\n", videoName);
+  result += nsPrintfCString("video decrypted: %s\n", videoDecrypts ? "yes" : "no");
   result += nsPrintfCString("hardware video decoding: %s\n",
                             VideoIsHardwareAccelerated() ? "enabled" : "disabled");
   result += nsPrintfCString("video frames decoded: %lld (skipped:%lld)\n",

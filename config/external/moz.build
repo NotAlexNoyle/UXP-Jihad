@@ -59,6 +59,9 @@ external_dirs += [
     'media/psshparser'
 ]
 
+if CONFIG['MOZ_EME']:
+    external_dirs += ['media/clearkey']
+
 if CONFIG['MOZ_UPDATER']:
     external_dirs += ['modules/xz-embedded']
 

@@ -1,0 +1,25 @@
+# -*- Mode: python; indent-tabs-mode: nil; tab-width: 40 -*-
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+EXPORTS.clearkey += [
+    'ClearKeyModule.h',
+    'content_decryption_module.h',
+    'content_decryption_module_export.h',
+]
+
+# Not unified: the module has a RefPtr class of its own.
+SOURCES += [
+    'ClearKeyBase64.cpp',
+    'ClearKeyCDM.cpp',
+    'ClearKeyDecryptionManager.cpp',
+    'ClearKeyModule.cpp',
+    'ClearKeyPersistence.cpp',
+    'ClearKeySession.cpp',
+    'ClearKeySessionManager.cpp',
+    'ClearKeyStorage.cpp',
+    'ClearKeyUtils.cpp',
+]
+
+FINAL_LIBRARY = 'xul'

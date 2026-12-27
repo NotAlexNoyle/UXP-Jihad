@@ -495,7 +495,10 @@ Moof::ProcessCenc()
   nsTArray<MediaByteRange> cencRanges;
   if (!GetAuxInfo(AtomType("cenc"), &cencRanges) ||
       cencRanges.Length() != mIndex.Length()) {
-    return false;
+    if (!mSenc.IsValid() || mSenc.mRanges.Length() != mIndex.Length()) {
+      return false;
+    }
+    cencRanges = mSenc.mRanges;
   }
   for (int i = 0; i < cencRanges.Length(); i++) {
     mIndex[i].mCencRange = cencRanges[i];
@@ -532,6 +535,8 @@ Moof::ParseTraf(Box& aBox, Trex& aTrex, Mvhd& aMvhd, Mdhd& aMdhd, Edts& aEdts, S
         mSaizs.AppendElement(Saiz(box, aSinf.mDefaultEncryptionType));
       } else if (box.IsType("saio")) {
         mSaios.AppendElement(Saio(box, aSinf.mDefaultEncryptionType));
+      } else if (box.IsType("senc") && aSinf.IsValid()) {
+        mSenc = Senc(box, aSinf.mDefaultIVSize);
       }
     }
   }
@@ -1075,6 +1080,42 @@ Saio::Saio(Box& aBox, AtomType aDefaultType)
     }
   }
   mValid = true;
+}
+
+Senc::Senc(Box& aBox, uint8_t aIVSize)
+{
+  BoxReader reader(aBox);
+  uint32_t flags;
+  uint32_t count;
+  if (!reader->ReadU32(flags) || !reader->ReadU32(count)) {
+    LOG(Senc, "Incomplete Box (missing flags or count)");
+    return;
+  }
+  const bool hasSubsamples = flags & 2;
+  const size_t least = aIVSize + (hasSubsamples ? sizeof(uint16_t) : 0);
+  if (!least || count > reader->Remaining() / least ||
+      !mRanges.SetCapacity(count, fallible)) {
+    LOG(Senc, "Incomplete Box (missing count:%u)", count);
+    return;
+  }
+  for (uint32_t i = 0; i < count; i++) {
+    uint64_t start = aBox.NextOffset() - reader->Remaining();
+    const uint8_t* skipped;
+    if (!reader->Read(aIVSize, &skipped)) {
+      return;
+    }
+    if (hasSubsamples) {
+      uint16_t subsamples;
+      if (!reader->ReadU16(subsamples) ||
+          !reader->Read(size_t(subsamples) * 6, &skipped)) {
+        return;
+      }
+    }
+    mRanges.AppendElement(
+      MediaByteRange(start, aBox.NextOffset() - reader->Remaining()));
+  }
+  // Bytes left over tell that the vectors are of another size than the track's.
+  mValid = !reader->Remaining();
 }
 
 Sbgp::Sbgp(Box& aBox)

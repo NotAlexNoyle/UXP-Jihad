@@ -24,7 +24,11 @@ public:
   // Convert a sample from Annex B to AVCC.
   // an AVCC extradata must not be set.
   static bool ConvertSampleToAVCC(mozilla::MediaRawData* aSample);
+  // The lengths before the units become four bytes long, in the sample's own
+  // extradata too, and the map of its encrypted parts goes with them.
   static bool ConvertSampleTo4BytesAVCC(mozilla::MediaRawData* aSample);
+  static already_AddRefed<mozilla::MediaByteBuffer> ExtraDataOf4BytesAVCC(
+    const mozilla::MediaByteBuffer* aExtraData);
 
   // Parse an AVCC extradata and construct the Annex B sample header.
   static already_AddRefed<mozilla::MediaByteBuffer> ConvertExtraDataToAnnexB(

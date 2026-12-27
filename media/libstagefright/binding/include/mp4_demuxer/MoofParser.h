@@ -218,6 +218,17 @@ private:
   Saio& mSaio;
 };
 
+// SampleEncryption box: where each sample's initialization vector and
+// subsample sizes lie, for fragments without a (whole) saiz and saio pair.
+class Senc final : public Atom
+{
+public:
+  Senc() { }
+  Senc(Box& aBox, uint8_t aIVSize);
+
+  nsTArray<mozilla::MediaByteRange> mRanges;
+};
+
 class Moof final : public Atom
 {
 public:
@@ -235,6 +246,7 @@ public:
 
   nsTArray<Saiz> mSaizs;
   nsTArray<Saio> mSaios;
+  Senc mSenc;
 
 private:
     // aDecodeTime is updated to the end of the parsed TRAF on return.
