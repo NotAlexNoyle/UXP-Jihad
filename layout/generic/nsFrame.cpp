@@ -2231,7 +2231,12 @@ nsIFrame::BuildDisplayListForStackingContext(nsDisplayListBuilder* aBuilder,
   // nsSVGIntegrationsUtils::PaintFilter.
   bool useOpacity = HasVisualOpacity() && !nsSVGUtils::CanOptimizeOpacity(this) &&
                     (!usingSVGEffects || nsDisplayOpacity::NeedsActiveLayer(aBuilder, this));
-  bool useBlendMode = effects->mMixBlendMode != NS_STYLE_BLEND_NORMAL;
+  // On a page drawn dark a photo multiplied with its white ground would be black.
+  bool useBlendMode = effects->mMixBlendMode != NS_STYLE_BLEND_NORMAL &&
+    !(PresContext()->DrawsDark() &&
+      (effects->mMixBlendMode == NS_STYLE_BLEND_MULTIPLY ||
+       effects->mMixBlendMode == NS_STYLE_BLEND_DARKEN ||
+       effects->mMixBlendMode == NS_STYLE_BLEND_COLOR_BURN));
   bool useStickyPosition = disp->mPosition == NS_STYLE_POSITION_STICKY &&
     IsScrollFrameActive(aBuilder,
                         nsLayoutUtils::GetNearestScrollableFrame(GetParent(),

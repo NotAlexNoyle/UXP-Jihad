@@ -393,6 +393,8 @@ private: // data
   Maybe<AnimationState> mAnimationState;
 
   // Image locking.
+  uint8_t                    mDarkPlate = 0;   // JihadDark::Vanishes: not asked, no, yes
+  bool                       mCovers = false;  // JihadDark::Covers
   uint32_t                   mLockCount;
 
   // The type of decoder this image needs. Computed from the MIME type in Init().

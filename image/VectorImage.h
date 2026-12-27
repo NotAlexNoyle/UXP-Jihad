@@ -117,6 +117,8 @@ private:
                                           // loading?
   bool           mIsDrawing;              // Are we currently drawing?
   bool           mHaveAnimations;         // Is our SVG content SMIL-animated?
+  uint8_t        mDarkPlate = 0;          // JihadDark::Vanishes: not asked, no, yes
+  uint8_t        mCovers = 0;             // JihadDark::Covers: the same
                                           // (Only set after mIsFullyLoaded.)
   bool           mHasPendingInvalidation; // Invalidate observers next refresh
                                           // driver tick.

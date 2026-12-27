@@ -9,6 +9,7 @@
 
 #include "gfx2DGlue.h"
 #include "gfxUtils.h"
+#include "JihadDark.h"
 #include "mozilla/Attributes.h"
 #include "mozilla/DebugOnly.h"
 #include "mozilla/gfx/2D.h"
@@ -3825,7 +3826,8 @@ nsTextPaintStyle::GetTextColor()
       case eStyleSVGPaintType_None:
         return NS_RGBA(0, 0, 0, 0);
       case eStyleSVGPaintType_Color:
-        return nsLayoutUtils::GetColor(mFrame, eCSSProperty_fill);
+        return JihadDark::Shape(mFrame,
+                 nsLayoutUtils::GetColor(mFrame, eCSSProperty_fill));
       default:
         NS_ERROR("cannot resolve SVG paint to nscolor");
         return NS_RGBA(0, 0, 0, 255);
@@ -4859,7 +4861,8 @@ public:
                 Maybe<bool> aIsSelected) :
     nsCharClipDisplayItem(aBuilder, aFrame),
     mOpacity(1.0f),
-    mDisableSubpixelAA(false) {
+    mDisableSubpixelAA(false),
+    mLiesOnPicture(false) {
     mIsFrameSelected = aIsSelected;
     MOZ_COUNT_CTOR(nsDisplayText);
   }
@@ -4912,6 +4915,8 @@ public:
     mDisableSubpixelAA = true;
   }
 
+  void SetLiesOnPicture(bool aLies) override { mLiesOnPicture = aLies; }
+
   bool CanApplyOpacity() const override
   {
     nsTextFrame* f = static_cast<nsTextFrame*>(mFrame);
@@ -4946,6 +4951,7 @@ public:
 
   float mOpacity;
   bool mDisableSubpixelAA;
+  bool mLiesOnPicture;
 };
 
 class nsDisplayTextGeometry : public nsCharClipGeometry
@@ -4954,6 +4960,7 @@ public:
   nsDisplayTextGeometry(nsDisplayText* aItem, nsDisplayListBuilder* aBuilder)
     : nsCharClipGeometry(aItem, aBuilder)
     , mOpacity(aItem->mOpacity)
+    , mLiesOnPicture(aItem->mLiesOnPicture)
   {
     nsTextFrame* f = static_cast<nsTextFrame*>(aItem->Frame());
     f->GetTextDecorations(f->PresContext(), nsTextFrame::eResolvedColors, mDecorations);
@@ -4966,6 +4973,7 @@ public:
    */
   nsTextFrame::TextDecorations mDecorations;
   float mOpacity;
+  bool mLiesOnPicture;
 };
 
 nsDisplayItemGeometry*
@@ -4993,7 +5001,8 @@ nsDisplayText::ComputeInvalidationRegion(nsDisplayListBuilder* aBuilder,
       mVisIEndEdge != geometry->mVisIEndEdge ||
       !oldRect.IsEqualInterior(newRect) ||
       !geometry->mBorderRect.IsEqualInterior(GetBorderRect()) ||
-      mOpacity != geometry->mOpacity) {
+      mOpacity != geometry->mOpacity ||
+      mLiesOnPicture != geometry->mLiesOnPicture) {
     aInvalidRegion->Or(oldRect, newRect);
   }
 }
@@ -5068,6 +5077,7 @@ nsDisplayText::Paint(nsDisplayListBuilder* aBuilder,
     params.state = nsTextFrame::PaintTextParams::PaintText;
   }
 
+  JihadDark::AutoAsWritten asWritten(mLiesOnPicture);
   f->PaintText(params, *this, mOpacity);
 }
 
@@ -6190,7 +6200,9 @@ nsTextFrame::PaintOneShadow(const PaintShadowParams& aParams,
   nscolor shadowColor;
   const nscolor* decorationOverrideColor;
   if (aShadowDetails->mHasColor) {
-    shadowColor = aShadowDetails->mColor;
+    shadowColor = JihadDark::Draws(PresContext())
+                  ? JihadDark::Ground(aShadowDetails->mColor)
+                  : aShadowDetails->mColor;
     decorationOverrideColor = &shadowColor;
   } else {
     shadowColor = aParams.foregroundColor;

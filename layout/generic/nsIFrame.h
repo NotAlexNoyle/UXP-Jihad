@@ -1516,6 +1516,11 @@ public:
     if (!aDisp->mAppearance)
       return false;
     nsPresContext* pc = PresContext();
+    // A theme's pictures of fields and buttons have the system's own colours,
+    // and the words on them are drawn light.
+    if (pc->DrawsDark()) {
+      return false;
+    }
     nsITheme *theme = pc->GetTheme();
     if(!theme ||
        !theme->ThemeSupportsWidget(pc, mutable_this, aDisp->mAppearance))

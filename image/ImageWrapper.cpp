@@ -308,6 +308,12 @@ ImageWrapper::GetImageSpaceInvalidationRect(const nsIntRect& aRect)
   return mInnerImage->GetImageSpaceInvalidationRect(aRect);
 }
 
+bool
+ImageWrapper::JihadCovers()
+{
+  return mInnerImage->JihadCovers();
+}
+
 already_AddRefed<imgIContainer>
 ImageWrapper::Unwrap()
 {

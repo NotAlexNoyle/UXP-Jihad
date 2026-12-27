@@ -427,6 +427,18 @@ public:
    */
   nscolor DefaultColor() const { return mDefaultColor; }
   nscolor DefaultBackgroundColor() const { return mBackgroundColor; }
+
+  /**
+   * Whether this page's colours are drawn dark (JihadDark), and what the page's
+   * own colours say about it: a page dark by its own design is left alone.
+   * True when the answer has changed, and what is painted has to be again.
+   */
+  bool DrawsDark() const { return mDrawsDark; }
+  // The canvas's ground and the body's words, and what a box that covers the
+  // page says instead (JihadDark::Covering). True: the page is drawn the other
+  // way from now on.
+  bool NoteOwnColors(nscolor aGround, nscolor aWords);
+  bool NoteCovering(uint8_t aCovering);
   nscolor DefaultLinkColor() const { return mLinkColor; }
   nscolor DefaultActiveLinkColor() const { return mActiveLinkColor; }
   nscolor DefaultVisitedLinkColor() const { return mVisitedLinkColor; }
@@ -1369,6 +1381,14 @@ protected:
   unsigned              mFocusRingStyle : 1;
   unsigned              mDrawImageBackground : 1;
   unsigned              mDrawColorBackground : 1;
+  unsigned              mDarkWanted : 1;
+  unsigned              mOwnDark : 1;
+  unsigned              mCanvasDark : 1;
+  unsigned              mCovering : 2;     // JihadDark::Covering's
+  unsigned              mDrawsDark : 1;
+  // A preference that a media query reads has changed.
+  unsigned              mPrefChangePendingMedia : 1;
+  unsigned              mPrefChangePendingOther : 1;
   unsigned              mNeverAnimate : 1;
   unsigned              mIsRenderingOnlySelection : 1;
   unsigned              mPaginated : 1;

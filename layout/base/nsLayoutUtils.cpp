@@ -5,6 +5,7 @@
 
 #include "nsLayoutUtils.h"
 
+#include "JihadDark.h"
 #include "mozilla/ArrayUtils.h"
 #include "mozilla/BasicEvents.h"
 #include "mozilla/ClearOnShutdown.h"
@@ -3489,6 +3490,9 @@ nsLayoutUtils::PaintFrame(nsRenderingContext* aRenderingContext, nsIFrame* aFram
     builder.SetDirtyRect(dirtyRect);
     aFrame->BuildDisplayListForStackingContext(&builder, &list);
   }
+  if (JihadDark::On()) {
+    JihadDark::NoteWhatWordsLieOn(&builder, &list);
+  }
 
   nsIAtom* frameType = aFrame->GetType();
 
@@ -5878,6 +5882,9 @@ nsLayoutUtils::PaintTextShadow(const nsIFrame* aFrame,
       shadowColor = shadowDetails->mColor;
     else
       shadowColor = aForegroundColor;
+    if (presCtx->DrawsDark()) {
+      shadowColor = JihadDark::Ground(shadowColor);
+    }
 
     // Conjure an nsRenderingContext from a gfxContext for drawing the text
     // to blur.
@@ -7297,6 +7304,12 @@ nsLayoutUtils::SurfaceFromElement(HTMLVideoElement* aElement,
   NS_WARNING_ASSERTION(
     (aSurfaceFlags & SFE_PREFER_NO_PREMULTIPLY_ALPHA) == 0,
     "We can't support non-premultiplied alpha for video!");
+
+#ifdef MOZ_EME
+  if (aElement->ContainsRestrictedContent()) {
+    return result;
+  }
+#endif
 
   uint16_t readyState;
   if (NS_SUCCEEDED(aElement->GetReadyState(&readyState)) &&

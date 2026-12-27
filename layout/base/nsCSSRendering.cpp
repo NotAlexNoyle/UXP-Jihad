@@ -8,6 +8,7 @@
 #include <ctime>
 
 #include "gfx2DGlue.h"
+#include "JihadDark.h"
 #include "mozilla/ArrayUtils.h"
 #include "mozilla/DebugOnly.h"
 #include "mozilla/gfx/2D.h"
@@ -28,6 +29,7 @@
 #include "nsStyleContext.h"
 #include "nsGkAtoms.h"
 #include "nsCSSAnonBoxes.h"
+#include "nsCSSPseudoElements.h"
 #include "nsIContent.h"
 #include "nsIDocumentInlines.h"
 #include "nsIScrollableFrame.h"
@@ -673,7 +675,7 @@ nsCSSRendering::PaintBorder(nsPresContext* aPresContext,
   nsStyleBorder newStyleBorder(*styleBorder);
 
   NS_FOR_CSS_SIDES(side) {
-    nscolor color = aStyleContext->GetVisitedDependentColor(
+    nscolor color = aStyleContext->GetVisitedDependentColorAsWritten(
       nsCSSProps::SubpropertyEntryFor(eCSSProperty_border_color)[side]);
     newStyleBorder.mBorderColor[side] = StyleComplexColor::FromColor(color);
   }
@@ -704,7 +706,8 @@ nsCSSRendering::PaintBorderWithStyleBorder(nsPresContext* aPresContext,
   // renderer draw the border.  DO not get the data from aForFrame, since the passed in style context
   // may be different!  Always use |aStyleContext|!
   const nsStyleDisplay* displayData = aStyleContext->StyleDisplay();
-  if (displayData->mAppearance) {
+  // (On a page drawn dark no theme draws: nsIFrame::IsThemed.)
+  if (displayData->mAppearance && !aPresContext->DrawsDark()) {
     nsITheme *theme = aPresContext->GetTheme();
     if (theme &&
         theme->ThemeSupportsWidget(aPresContext, aForFrame,
@@ -801,6 +804,20 @@ nsCSSRendering::PaintBorderWithStyleBorder(nsPresContext* aPresContext,
   NS_FOR_CSS_SIDES (i) {
     borderStyles[i] = aStyleBorder.GetBorderStyle(i);
     borderColors[i] = ourColor->CalcComplexColor(aStyleBorder.mBorderColor[i]);
+    if (aPresContext->DrawsDark()) {
+      if (borderStyles[i] == NS_STYLE_BORDER_STYLE_INSET ||
+          borderStyles[i] == NS_STYLE_BORDER_STYLE_OUTSET) {
+        borderStyles[i] = NS_STYLE_BORDER_STYLE_SOLID;
+        borderColors[i] = JihadDark::Edge(borderColors[i]);
+      } else if (aForFrame->GetContent() &&
+                 aForFrame->GetContent()->IsAnyOfHTMLElements(nsGkAtoms::input,
+                                                              nsGkAtoms::textarea,
+                                                              nsGkAtoms::select)) {
+        borderColors[i] = JihadDark::FieldLine(borderColors[i]);
+      } else {
+        borderColors[i] = JihadDark::Line(borderColors[i]);
+      }
+    }
     aStyleBorder.GetCompositeColors(i, &compositeColors[i]);
   }
 
@@ -1386,6 +1403,9 @@ nsCSSRendering::PaintBoxShadowOuter(nsPresContext* aPresContext,
       shadowColor = shadowItem->mColor;
     else
       shadowColor = aForFrame->StyleColor()->mColor;
+    if (aPresContext->DrawsDark()) {
+      shadowColor = JihadDark::Ground(shadowColor);
+    }
 
     Color gfxShadowColor(Color::FromABGR(shadowColor));
     gfxShadowColor.a *= aOpacity;
@@ -1656,9 +1676,12 @@ nsCSSRendering::PaintBoxShadowInner(nsPresContext* aPresContext,
     shadowGfxRect.Round();
 
     // Set the shadow color; if not specified, use the foreground color
-    Color shadowColor = Color::FromABGR(shadowItem->mHasColor ?
-                                          shadowItem->mColor :
-                                          aForFrame->StyleColor()->mColor);
+    nscolor insetColor = shadowItem->mHasColor ? shadowItem->mColor
+                                               : aForFrame->StyleColor()->mColor;
+    if (aPresContext->DrawsDark()) {
+      insetColor = JihadDark::Ground(insetColor);
+    }
+    Color shadowColor = Color::FromABGR(insetColor);
 
     renderContext->Save();
 
@@ -2668,6 +2691,8 @@ nsCSSRendering::PaintGradient(nsPresContext* aPresContext,
   int32_t firstUnsetPosition = -1;
   for (uint32_t i = 0; i < aGradient->mStops.Length(); ++i) {
     const nsStyleGradientStop& stop = aGradient->mStops[i];
+    const nscolor stopColor = JihadDark::Draws(aPresContext)
+                              ? JihadDark::Stop(stop.mColor) : stop.mColor;
     double position;
     switch (stop.mLocation.GetUnit()) {
     case eStyleUnit_None:
@@ -2686,7 +2711,7 @@ nsCSSRendering::PaintGradient(nsPresContext* aPresContext,
           firstUnsetPosition = i;
         }
         stops.AppendElement(ColorStop(0, stop.mIsInterpolationHint,
-                                      Color::FromABGR(stop.mColor)));
+                                      Color::FromABGR(stopColor)));
         continue;
       }
       break;
@@ -2714,7 +2739,7 @@ nsCSSRendering::PaintGradient(nsPresContext* aPresContext,
       position = std::max(position, stops[i - 1].mPosition);
     }
     stops.AppendElement(ColorStop(position, stop.mIsInterpolationHint,
-                                  Color::FromABGR(stop.mColor)));
+                                  Color::FromABGR(stopColor)));
     if (firstUnsetPosition > 0) {
       // Interpolate positions for all stops that didn't have a specified position
       double p = stops[firstUnsetPosition - 1].mPosition;
@@ -3138,7 +3163,7 @@ nsCSSRendering::PaintBackgroundWithSC(const PaintBGParams& aParams,
   // renderer draw the background and bail out.
   // XXXzw this ignores aParams.bgClipRect.
   const nsStyleDisplay* displayData = aParams.frame->StyleDisplay();
-  if (displayData->mAppearance) {
+  if (displayData->mAppearance && !aParams.presCtx.DrawsDark()) {
     nsITheme *theme = aParams.presCtx.GetTheme();
     if (theme && theme->ThemeSupportsWidget(&aParams.presCtx,
                                             aParams.frame,
@@ -3696,6 +3721,10 @@ nsCSSRendering::PrepareImageLayer(nsPresContext* aPresContext,
   }
   if (aFlags & nsCSSRendering::PAINTBG_TO_WINDOW) {
     irFlags |= nsImageRenderer::FLAG_PAINTING_TO_WINDOW;
+  }
+  if (aPresContext->DrawsDark() &&
+      !(aFlags & nsCSSRendering::PAINTBG_MASK_IMAGE)) {
+    irFlags |= nsImageRenderer::FLAG_DARK_PLATE;
   }
 
   nsBackgroundLayerState state(aForFrame, &aLayer.mImage, irFlags);
@@ -5595,6 +5624,15 @@ nsImageRenderer::Draw(nsPresContext*       aPresContext,
     {
       CSSIntSize imageSize(nsPresContext::AppUnitsToIntCSSPixels(mSize.width),
                            nsPresContext::AppUnitsToIntCSSPixels(mSize.height));
+      uint32_t drawFlags = ConvertImageRendererToDrawFlags(mFlags);
+      if ((mFlags & FLAG_DARK_PLATE) &&
+          aFill.width <= aDest.width + AppUnitsPerCSSPixel() &&
+          aFill.height <= aDest.height + AppUnitsPerCSSPixel() &&
+          nsPresContext::AppUnitsToFloatCSSPixels(aFill.width) *
+          nsPresContext::AppUnitsToFloatCSSPixels(aFill.height) <= 40000.0f) {
+        // An icon or a logo, shown once: no pattern, nothing words lie on.
+        drawFlags |= imgIContainer::FLAG_DARK_PLATE;
+      }
       result =
         nsLayoutUtils::DrawBackgroundImage(*ctx,
                                            aPresContext,
@@ -5602,12 +5640,15 @@ nsImageRenderer::Draw(nsPresContext*       aPresContext,
                                            samplingFilter,
                                            aDest, aFill, aRepeatSize,
                                            aAnchor, aDirtyRect,
-                                           ConvertImageRendererToDrawFlags(mFlags),
+                                           drawFlags,
                                            mExtendMode);
       break;
     }
     case eStyleImageType_Gradient:
     {
+      // (A gauge's filled part keeps its colour: it is what the gauge says.)
+      JihadDark::AutoAsWritten asWritten(
+        mForFrame->StyleContext()->GetPseudo() == nsCSSPseudoElements::mozMeterBar);
       nsCSSRendering::PaintGradient(aPresContext, aRenderingContext,
                                     mGradientData, aDirtyRect,
                                     aDest, aFill, aRepeatSize, aSrc, mSize);

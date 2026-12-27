@@ -379,6 +379,8 @@ public:
    * do change handling for in nsStyleContext::CalcDifference.
    */
   nscolor GetVisitedDependentColor(nsCSSPropertyID aProperty);
+  // The same as the page's styles have it, though the page is drawn dark.
+  nscolor GetVisitedDependentColorAsWritten(nsCSSPropertyID aProperty);
 
   /**
    * aColors should be a two element array of nscolor in which the first

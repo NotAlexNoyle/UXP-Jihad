@@ -6,6 +6,7 @@
 // Main header first:
 // This is also necessary to ensure our definition of M_SQRT1_2 is picked up
 #include "nsSVGUtils.h"
+#include "JihadDark.h"
 #include <algorithm>
 
 // Keep others in (case-insensitive) order:
@@ -1456,8 +1457,8 @@ nsSVGUtils::MakeFillPatternFor(nsIFrame* aFrame,
   // On failure, use the fallback colour in case we have an
   // objectBoundingBox where the width or height of the object is zero.
   // See http://www.w3.org/TR/SVG11/coords.html#ObjectBoundingBox
-  Color color(Color::FromABGR(GetFallbackOrPaintColor(aFrame->StyleContext(),
-                                                      &nsStyleSVG::mFill)));
+  Color color(Color::FromABGR(JihadDark::Shape(aFrame,
+    GetFallbackOrPaintColor(aFrame->StyleContext(), &nsStyleSVG::mFill))));
   color.a *= fillOpacity;
   aOutPattern->InitColorPattern(ToDeviceColor(color));
 }
@@ -1524,8 +1525,8 @@ nsSVGUtils::MakeStrokePatternFor(nsIFrame* aFrame,
   // On failure, use the fallback colour in case we have an
   // objectBoundingBox where the width or height of the object is zero.
   // See http://www.w3.org/TR/SVG11/coords.html#ObjectBoundingBox
-  Color color(Color::FromABGR(GetFallbackOrPaintColor(aFrame->StyleContext(),
-                                                      &nsStyleSVG::mStroke)));
+  Color color(Color::FromABGR(JihadDark::Shape(aFrame,
+    GetFallbackOrPaintColor(aFrame->StyleContext(), &nsStyleSVG::mStroke))));
   color.a *= strokeOpacity;
   aOutPattern->InitColorPattern(ToDeviceColor(color));
 }

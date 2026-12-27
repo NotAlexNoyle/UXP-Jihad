@@ -6,6 +6,7 @@
 /* the interface (to internal code) for retrieving computed style data */
 
 #include "CSSVariableImageTable.h"
+#include "JihadDark.h"
 #include "mozilla/DebugOnly.h"
 #include "mozilla/Maybe.h"
 
@@ -1366,6 +1367,40 @@ static const ColorIndexSet gVisitedIndices[2] = { { 0, 0 }, { 1, 0 } };
 
 nscolor
 nsStyleContext::GetVisitedDependentColor(nsCSSPropertyID aProperty)
+{
+  const nscolor color = GetVisitedDependentColorAsWritten(aProperty);
+  if (MOZ_LIKELY(!JihadDark::Draws(PresContext()))) {
+    return color;
+  }
+  switch (aProperty) {
+    case eCSSProperty_background_color:
+      // How far a bar is filled is told by its colour.
+      if (mPseudoTag == nsCSSPseudoElements::mozProgressBar ||
+          mPseudoTag == nsCSSPseudoElements::mozMeterBar) {
+        return color;
+      }
+      // A ground cut out by a mask is a glyph, one seen through letters theirs.
+      return StyleSVGReset()->mMask.BottomLayer().mImage.IsEmpty() &&
+             StyleBackground()->BottomLayer().mClip != StyleGeometryBox::Text
+             ? JihadDark::Ground(color) : JihadDark::Words(color);
+    case eCSSProperty_border_top_color:
+    case eCSSProperty_border_right_color:
+    case eCSSProperty_border_bottom_color:
+    case eCSSProperty_border_left_color:
+    case eCSSProperty_outline_color:
+    case eCSSProperty_column_rule_color:
+      return JihadDark::Line(color);
+    case eCSSProperty_fill:
+    case eCSSProperty_stroke:
+    case eCSSProperty__webkit_text_stroke_color:
+      return color;
+    default:
+      return JihadDark::Words(color);
+  }
+}
+
+nscolor
+nsStyleContext::GetVisitedDependentColorAsWritten(nsCSSPropertyID aProperty)
 {
   NS_ASSERTION(aProperty == eCSSProperty_caret_color ||
 	       aProperty == eCSSProperty_color ||

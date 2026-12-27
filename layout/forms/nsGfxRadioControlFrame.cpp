@@ -60,7 +60,7 @@ PaintCheckedRadioButton(nsIFrame* aFrame,
     ToRect(nsLayoutUtils::RectToGfxRect(rect,
                                         aFrame->PresContext()->AppUnitsPerDevPixel()));
 
-  ColorPattern color(ToDeviceColor(aFrame->StyleColor()->mColor));
+  ColorPattern color(ToDeviceColor(aFrame->StyleContext()->GetVisitedDependentColor(eCSSProperty_color)));
 
   RefPtr<PathBuilder> builder = aDrawTarget->CreatePathBuilder();
   AppendEllipseToPath(builder, devPxRect.Center(), devPxRect.Size());

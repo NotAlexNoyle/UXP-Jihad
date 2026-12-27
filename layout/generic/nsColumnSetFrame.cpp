@@ -82,8 +82,9 @@ nsColumnSetFrame::PaintColumnRule(nsRenderingContext* aCtx,
   if (!ruleWidth)
     return;
 
+  // (PaintBorder() below draws it dark)
   nscolor ruleColor =
-    GetVisitedDependentColor(eCSSProperty_column_rule_color);
+    StyleContext()->GetVisitedDependentColorAsWritten(eCSSProperty_column_rule_color);
 
   // In order to re-use a large amount of code, we treat the column rule as a border.
   // We create a new border style object and fill in all the details of the column rule as

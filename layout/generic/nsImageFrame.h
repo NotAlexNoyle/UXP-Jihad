@@ -434,6 +434,11 @@ public:
                      nsRenderingContext* aCtx) override;
 
   virtual already_AddRefed<imgIContainer> GetImage() override;
+  virtual already_AddRefed<imgIContainer> PictureDrawn() const override
+  {
+    nsCOMPtr<imgIContainer> picture = mImage;
+    return picture.forget();
+  }
 
   /**
    * @return The dest rect we'll use when drawing this image, in app units.

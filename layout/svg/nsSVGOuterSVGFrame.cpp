@@ -71,6 +71,7 @@ nsSVGOuterSVGFrame::nsSVGOuterSVGFrame(nsStyleContext* aContext)
     , mFullZoom(aContext->PresContext()->GetFullZoom())
     , mViewportInitialized(false)
     , mIsRootContent(false)
+    , mDrawing(JihadDark::eAsItIs)
 {
   // Outer-<svg> has CSS layout, so remove this bit:
   RemoveStateBits(NS_FRAME_SVG_LAYOUT);
@@ -759,6 +760,16 @@ nsSVGOuterSVGFrame::BuildDisplayList(nsDisplayListBuilder*   aBuilder,
   }
 
   DisplayBorderBackgroundOutline(aBuilder, aLists);
+
+  if (aBuilder->IsForPainting()) {
+    mDrawing = PresContext()->DrawsDark()
+               ? JihadDark::WhatIs(this) : JihadDark::eAsItIs;
+    if (mDrawing == JihadDark::ePlate) {
+      aLists.BorderBackground()->AppendNewToTop(
+        new (aBuilder) nsDisplaySolidColor(aBuilder, this,
+          nsRect(aBuilder->ToReferenceFrame(this), GetSize()), JihadDark::Plate()));
+    }
+  }
 
   // Per-spec, we always clip root-<svg> even when 'overflow' has its initial
   // value of 'visible'. See also the "visual overflow" comments in Reflow.

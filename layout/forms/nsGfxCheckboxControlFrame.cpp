@@ -52,7 +52,7 @@ PaintCheckMark(nsIFrame* aFrame,
   }
   RefPtr<Path> path = builder->Finish();
   aDrawTarget->Fill(path,
-                    ColorPattern(ToDeviceColor(aFrame->StyleColor()->mColor)));
+                    ColorPattern(ToDeviceColor(aFrame->StyleContext()->GetVisitedDependentColor(eCSSProperty_color))));
 }
 
 static void
@@ -71,7 +71,7 @@ PaintIndeterminateMark(nsIFrame* aFrame,
   Rect devPxRect = NSRectToSnappedRect(rect, appUnitsPerDevPixel, *aDrawTarget);
 
   aDrawTarget->FillRect(
-    devPxRect, ColorPattern(ToDeviceColor(aFrame->StyleColor()->mColor)));
+    devPxRect, ColorPattern(ToDeviceColor(aFrame->StyleContext()->GetVisitedDependentColor(eCSSProperty_color))));
 }
 
 //------------------------------------------------------------

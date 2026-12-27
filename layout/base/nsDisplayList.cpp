@@ -50,6 +50,7 @@
 #include "ImageLayers.h"
 #include "ImageContainer.h"
 #include "nsCanvasFrame.h"
+#include "JihadDark.h"
 #include "StickyScrollContainer.h"
 #include "mozilla/AnimationPerformanceWarning.h"
 #include "mozilla/AnimationUtils.h"
@@ -3189,6 +3190,28 @@ nsDisplayBackgroundImage::Paint(nsDisplayListBuilder* aBuilder,
   PaintInternal(aBuilder, aCtx, mVisibleRect, &mBounds);
 }
 
+already_AddRefed<imgIContainer>
+nsDisplayItem::PictureDrawn() const
+{
+  return nullptr;
+}
+
+already_AddRefed<imgIContainer>
+nsDisplayBackgroundImage::PictureDrawn() const
+{
+  nsCOMPtr<imgIContainer> picture;
+  if (mBackgroundStyle) {
+    const nsStyleImageLayers::Layer& layer = mBackgroundStyle->mImage.mLayers[mLayer];
+    imgRequestProxy* request = layer.mImage.GetType() == eStyleImageType_Image &&
+                               layer.mClip != StyleGeometryBox::Text
+                               ? layer.mImage.GetImageData() : nullptr;
+    if (request) {
+      request->GetImage(getter_AddRefs(picture));
+    }
+  }
+  return picture.forget();
+}
+
 void
 nsDisplayBackgroundImage::PaintInternal(nsDisplayListBuilder* aBuilder,
                                         nsRenderingContext* aCtx, const nsRect& aBounds,
@@ -3212,6 +3235,7 @@ nsDisplayBackgroundImage::PaintInternal(nsDisplayListBuilder* aBuilder,
                                                   StyleFrame(), flags, mLayer,
                                                   CompositionOp::OP_OVER);
   params.bgClipRect = aClipRect;
+  JihadDark::AutoAsWords asWords(clip == StyleGeometryBox::Text);
   image::DrawResult result =
     nsCSSRendering::PaintBackground(params);
 

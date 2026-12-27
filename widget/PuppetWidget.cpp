@@ -11,6 +11,7 @@
 
 #include "ClientLayerManager.h"
 #include "gfxPlatform.h"
+#include "gfxUtils.h"            // ToDeviceColor (the dark ground)
 #include "mozilla/dom/TabChild.h"
 #include "mozilla/Hal.h"
 #include "mozilla/IMEStateManager.h"
@@ -24,6 +25,7 @@
 #include "nsContentUtils.h"
 #include "nsIWidgetListener.h"
 #include "imgIContainer.h"
+#include "JihadDark.h"
 #include "nsView.h"
 #include "nsViewManager.h"        // T-502: the root view for PresShell::Paint
 #include "mozilla/TimeStamp.h"
@@ -772,10 +774,13 @@ PuppetWidget::JihadRenderDocument(nsIDocShell* aDocShell, double aZoom,
   int32_t h = mBounds.height > 0 ? mBounds.height : 1;
 
   // Clear the whole target to white first so any area RenderDocument does not cover
-  // (e.g. a viewport smaller than the buffer) reads white, not the initial black.
+  // (e.g. a viewport smaller than the buffer) reads white, not the initial black. With the
+  // dark mode on it is the page's own ground: no white edge beside a dark page.
+  const nscolor ground = mozilla::JihadDark::On()
+    ? NS_ComposeColors(NS_RGB(255, 255, 255), presShell->GetCanvasBackground()) : NS_RGB(255, 255, 255);
   mDrawTarget->FillRect(mozilla::gfx::Rect(0, 0, mDrawTarget->GetSize().width,
                                            mDrawTarget->GetSize().height),
-                        mozilla::gfx::ColorPattern(mozilla::gfx::Color(1.f, 1.f, 1.f, 1.f)));
+                        mozilla::gfx::ColorPattern(mozilla::gfx::ToDeviceColor(ground)));
 
   RefPtr<gfxContext> ctx = gfxContext::CreateOrNull(mDrawTarget);
   if (!ctx) {

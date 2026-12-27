@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "SVGContextPaint.h"
+#include "JihadDark.h"
 
 #include "gfxContext.h"
 #include "mozilla/gfx/2D.h"
@@ -67,8 +68,8 @@ SetupInheritablePaint(const DrawTarget* aDrawTarget,
       return;
     }
   }
-  nscolor color =
-    nsSVGUtils::GetFallbackOrPaintColor(aFrame->StyleContext(), aFillOrStroke);
+  nscolor color = JihadDark::Shape(aFrame,
+    nsSVGUtils::GetFallbackOrPaintColor(aFrame->StyleContext(), aFillOrStroke));
   aTargetPaint.SetColor(color);
 }
 

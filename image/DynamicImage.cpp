@@ -330,6 +330,12 @@ DynamicImage::GetImageSpaceInvalidationRect(const nsIntRect& aRect)
   return aRect;
 }
 
+bool
+DynamicImage::JihadCovers()
+{
+  return false;
+}
+
 already_AddRefed<imgIContainer>
 DynamicImage::Unwrap()
 {

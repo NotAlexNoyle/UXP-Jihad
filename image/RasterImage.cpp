@@ -18,6 +18,7 @@
 #include "IDecodingTask.h"
 #include "ImageContainer.h"
 #include "ImageRegion.h"
+#include "JihadDark.h"
 #include "Layers.h"
 #include "LookupResult.h"
 #include "nsIConsoleService.h"
@@ -30,6 +31,7 @@
 #include "FrameAnimator.h"
 
 #include "gfxContext.h"
+#include "gfxDrawable.h"
 
 #include "mozilla/gfx/2D.h"
 #include "mozilla/DebugOnly.h"
@@ -1342,6 +1344,40 @@ RasterImage::DrawInternal(DrawableSurface&& aSurface,
     couldRedecodeForBetterFrame = CanDownscaleDuringDecode(aSize, aFlags);
   }
 
+  if ((aFlags & FLAG_DARK_PLATE) && frameIsFinished) {
+    if (mDarkPlate == 0) {
+      RefPtr<SourceSurface> picture = aSurface->GetSourceSurface();
+      if (picture) {
+        mDarkPlate = JihadDark::Vanishes(picture) ? 2 : 1;
+        mCovers = JihadDark::Covers(picture);
+        if (mCovers && picture->GetFormat() == SurfaceFormat::B8G8R8A8) {
+          // Words over it were drawn before that was known.
+          RefPtr<RasterImage> self = this;
+          NS_DispatchToMainThread(NS_NewRunnableFunction([self]() {
+            self->NotifyProgress(NoProgress, IntRect(IntPoint(), self->mSize));
+          }));
+        }
+      }
+    }
+    if (mDarkPlate == 2) {
+      RefPtr<SourceSurface> picture = aSurface->GetSourceSurface();
+      // (small as the page's author has it, whatever the page is drawn at)
+      RefPtr<SourceSurface> light = mSize.width <= 64 && mSize.height <= 64
+                                    ? JihadDark::Light(picture) : nullptr;
+      if (light && light->GetSize() == finalSize) {
+        RefPtr<gfxDrawable> sign = new gfxSurfaceDrawable(light, light->GetSize());
+        sign->Draw(aContext, region.Rect(), region.GetExtendMode(), aSamplingFilter,
+                   1.0, gfxMatrix());
+        return couldRedecodeForBetterFrame ? DrawResult::WRONG_SIZE : DrawResult::SUCCESS;
+      }
+      gfxContextAutoSaveRestore save(aContext);
+      aContext->SetColor(Color::FromABGR(JihadDark::Plate()));
+      aContext->NewPath();
+      aContext->Rectangle(region.Rect());
+      aContext->Fill();
+    }
+  }
+
   if (!aSurface->Draw(aContext, region, aSamplingFilter, aFlags)) {
     RecoverFromInvalidFrames(aSize, aFlags);
     return DrawResult::TEMPORARY_ERROR;
@@ -1698,6 +1734,12 @@ RasterImage::ReportDecoderError()
       consoleService->LogMessage(errorObject);
     }
   }
+}
+
+bool
+RasterImage::JihadCovers()
+{
+  return mCovers;
 }
 
 already_AddRefed<imgIContainer>

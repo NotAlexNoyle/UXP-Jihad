@@ -14,6 +14,7 @@
 
 #include "nsCOMPtr.h"
 #include "nsPresContext.h"
+#include "JihadDark.h"
 #include "nsIPresShell.h"
 #include "nsDocShell.h"
 #include "nsIContentViewer.h"
@@ -219,6 +220,13 @@ nsPresContext::nsPresContext(nsIDocument* aDocument, nsPresContextType aType)
   SetBackgroundColorDraw(true);
 
   mBackgroundColor = NS_RGB(0xFF, 0xFF, 0xFF);
+  mDarkWanted = false;
+  mOwnDark = false;
+  mCanvasDark = false;
+  mCovering = JihadDark::eNone;
+  mDrawsDark = false;
+  mPrefChangePendingMedia = false;
+  mPrefChangePendingOther = false;
 
   mUseDocumentColors = true;
   mUseDocumentFonts = true;
@@ -392,6 +400,34 @@ static bool sNoTheme = false;
 // Set to true when LookAndFeelChanged needs to be called.  This is used
 // because the look and feel is a service, so there's no need to notify it from
 // more than one prescontext.
+bool
+nsPresContext::NoteOwnColors(nscolor aGround, nscolor aWords)
+{
+  if (!mDarkWanted) {
+    return false;
+  }
+  // A frame that lets the page behind it show has no ground of its own.
+  mCanvasDark = NS_GET_A(aGround) > 0 && JihadDark::Luminance(aGround) <= 0.1f &&
+                JihadDark::Luminance(aWords) >= 0.25f;
+  return NoteCovering(mCovering);
+}
+
+bool
+nsPresContext::NoteCovering(uint8_t aCovering)
+{
+  if (!mDarkWanted) {
+    return false;
+  }
+  mCovering = aCovering;
+  mOwnDark = aCovering == JihadDark::eNone ? mCanvasDark
+                                           : aCovering == JihadDark::eDark;
+  if (mDrawsDark == !mOwnDark) {
+    return false;
+  }
+  mDrawsDark = !mOwnDark;
+  return true;
+}
+
 static bool sLookAndFeelChanged;
 
 // Set to true when ThemeChanged needs to be called on mTheme.  This is used
@@ -432,6 +468,10 @@ nsPresContext::GetDocumentColorPreferences()
 
   mIsChromeOriginImage = mDocument->IsBeingUsedAsImage() &&
                          IsChromeURI(mDocument->GetDocumentURI());
+
+  mDarkWanted = mType == eContext_Galley && !isChromeDocShell &&
+                JihadDark::Wanted(mDocument);
+  mDrawsDark = mDarkWanted && !mOwnDark;
 
   if (isChromeDocShell || mIsChromeOriginImage) {
     usePrefColors = false;
@@ -697,6 +737,12 @@ nsPresContext::PreferenceChanged(const char* aPrefName)
     // Changes to bidi.numeral also needs to empty the text run cache.
     // This is handled in gfxTextRunWordCache.cpp.
   }
+  if (prefName.EqualsLiteral("browser.display.prefers_color_scheme") ||
+      StringBeginsWith(prefName, NS_LITERAL_CSTRING("browser.display.dark_pages.not"))) {
+    mPrefChangePendingMedia = true;
+  } else if (!StringBeginsWith(prefName, NS_LITERAL_CSTRING("browser.display.dark_pages"))) {
+    mPrefChangePendingOther = true;
+  }
   if (StringBeginsWith(prefName, NS_LITERAL_CSTRING("gfx.font_rendering."))) {
     // Changes to font_rendering prefs need to trigger a reflow
     mPrefChangePendingNeedsReflow = true;
@@ -727,7 +773,9 @@ nsPresContext::UpdateAfterPreferencesChanged()
 {
   mPrefChangedTimer = nullptr;
 
-  if (!mContainer) {
+  // A vector picture never has a container: its own styles may ask for the
+  // colour scheme all the same.
+  if (!mContainer && !(mPrefChangePendingMedia && mDocument->IsBeingUsedAsImage())) {
     // Delay updating until there is a container
     mNeedsPrefUpdate = true;
     return;
@@ -757,6 +805,21 @@ nsPresContext::UpdateAfterPreferencesChanged()
 
   // Preferences require rerunning selector matching because we rebuild
   // the pref style sheet for some preference changes.
+  if (mPrefChangePendingMedia) {
+    mPrefChangePendingMedia = false;
+    // Only a page whose own rules ask is styled anew; all are painted anew.
+    const bool all = mPrefChangePendingOther;
+    mPrefChangePendingOther = false;
+    if (!all && mShell) {
+      mShell->UpdateCanvasBackground();
+      if (nsIFrame* root = mShell->GetRootFrame()) {
+        root->InvalidateFrameSubtree();
+      }
+    }
+    MediaFeatureValuesChanged(all ? eRestyle_Subtree : nsRestyleHint(0), hint);
+    return;
+  }
+  mPrefChangePendingOther = false;
   RebuildAllStyleData(hint, eRestyle_Subtree);
 }
 

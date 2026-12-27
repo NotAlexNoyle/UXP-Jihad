@@ -203,6 +203,9 @@ interface imgIContainer : nsISupports
    * (a "window into SVG space") based on the border image area, and we need to
    * be sure we don't subsequently scale that viewport in a way that distorts
    * its contents by stretching them more in one dimension than the other.
+   *
+   * FLAG_DARK_PLATE: The picture is drawn on a page drawn dark: one that would
+   * not be seen there gets a light plate behind it (JihadDark::Vanishes).
    */
   const unsigned long FLAG_NONE                            = 0x0;
   const unsigned long FLAG_SYNC_DECODE                     = 0x1;
@@ -216,6 +219,7 @@ interface imgIContainer : nsISupports
   const unsigned long FLAG_BYPASS_SURFACE_CACHE            = 0x100;
   const unsigned long FLAG_FORCE_PRESERVEASPECTRATIO_NONE  = 0x200;
   const unsigned long FLAG_FORCE_UNIFORM_SCALING           = 0x400;
+  const unsigned long FLAG_DARK_PLATE                      = 0x800;
 
   /**
    * A constant specifying the default set of decode flags (i.e., the default
@@ -539,4 +543,11 @@ interface imgIContainer : nsISupports
    * Removes any ImageWrappers and returns the unwrapped base image.
    */
   [notxpcom, nostdcall] TempRefImgIContainer unwrap();
+
+  /*
+   * Whether this picture, clear at places, is there for the most part all the
+   * same (JihadDark::Covers); a raster image knows once it was drawn on a page
+   * drawn dark, and has it drawn again then.
+   */
+  [notxpcom, nostdcall] boolean jihadCovers();
 };

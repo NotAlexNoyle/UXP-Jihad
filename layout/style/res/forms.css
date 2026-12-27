@@ -1087,12 +1087,10 @@ input[type=number]::-moz-number-spin-box {
   writing-mode: horizontal-tb;
   display: flex;
   flex-direction: column;
-%ifdef XP_WIN
-  /* The Window's Theme's spin buttons have a very narrow minimum width, so
-   * make it something reasonable:
+  /* The Window's Theme's spin buttons have a very narrow minimum width, and
+   * with no theme they have none at all, so make it something reasonable:
    */
   width: 16px;
-%endif
   /* If the spin-box has auto height, it ends up enlarging the default height
    * of the control, so we limit it to 1em here. The height doesn't affect
    * the rendering of the spinner-buttons; it's only for layout purposes.
@@ -1116,6 +1114,7 @@ input[type=number]::-moz-number-spin-up {
   background-image: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="6" height="5"><path d="M1,4 L3,0 5,4" fill="dimgrey"/></svg>');
   background-repeat: no-repeat;
   background-position: center bottom;
+  min-height: 7px; /* the arrow's, where no theme gives it one */
   border: 1px solid darkgray;
   border-bottom: none;
   /* [JK] I think the border-*-*-radius properties here can remain physical,
@@ -1134,6 +1133,7 @@ input[type=number]::-moz-number-spin-down {
   background-image: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="6" height="5"><path d="M1,1 L3,5 5,1" fill="dimgrey"/></svg>');
   background-repeat: no-repeat;
   background-position: center top;
+  min-height: 7px;
   border: 1px solid darkgray;
   border-top: none;
   border-bottom-left-radius: 4px;

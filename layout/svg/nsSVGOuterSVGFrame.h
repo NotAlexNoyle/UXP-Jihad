@@ -6,11 +6,14 @@
 #ifndef __NS_SVGOUTERSVGFRAME_H__
 #define __NS_SVGOUTERSVGFRAME_H__
 
+#include "JihadDark.h"
 #include "mozilla/Attributes.h"
 #include "nsAutoPtr.h"
 #include "nsISVGSVGFrame.h"
 #include "nsSVGContainerFrame.h"
+#include "nsHashKeys.h"
 #include "nsRegion.h"
+#include "nsTHashtable.h"
 
 class gfxContext;
 class nsSVGForeignObjectFrame;
@@ -198,6 +201,13 @@ protected:
 
   bool mViewportInitialized;
   bool mIsRootContent;
+
+public:
+  // How this drawing is painted on a page drawn dark (JihadDark::WhatIs).
+  mozilla::JihadDark::Drawing mDrawing;
+  // Its dark parts that lie on nothing, for the painting that follows (never
+  // more than their addresses).
+  nsTHashtable<nsVoidPtrHashKey> mBareShapes;
 };
 
 ////////////////////////////////////////////////////////////////////////

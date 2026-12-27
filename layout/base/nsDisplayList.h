@@ -1566,6 +1566,15 @@ public:
   virtual void NotifyRenderingChanged() {}
 
   /**
+   * For JihadDark: whether what is behind these words is a picture, and whether
+   * this background is a gradient (its colours are the page's) and no picture;
+   * and the picture this item draws, if it does.
+   */
+  virtual void SetLiesOnPicture(bool aLies) {}
+  virtual bool IsGradient() const { return false; }
+  virtual already_AddRefed<imgIContainer> PictureDrawn() const;
+
+  /**
    * @param aSnap set to true if the edges of the rectangles of the opaque
    * region would be snapped to device pixels when drawing
    * @return a region of the item that is opaque --- that is, every pixel
@@ -2754,6 +2763,14 @@ public:
                            uint32_t aLayer, const nsRect& aBackgroundRect,
                            const nsStyleBackground* aBackgroundStyle);
   virtual ~nsDisplayBackgroundImage();
+
+  virtual bool IsGradient() const override
+  {
+    return mBackgroundStyle &&
+           mBackgroundStyle->mImage.mLayers[mLayer].mImage.GetType() ==
+             eStyleImageType_Gradient;
+  }
+  virtual already_AddRefed<imgIContainer> PictureDrawn() const override;
 
   // This will create and append new items for all the layers of the
   // background. Returns whether we appended a themed background.

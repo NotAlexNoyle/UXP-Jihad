@@ -64,6 +64,7 @@ EXPORTS += [
     'DisplayListClipState.h',
     'FrameLayerBuilder.h',
     'FrameProperties.h',
+    'JihadDark.h',
     'LayerState.h',
     'LayoutConstants.h',
     'LayoutLogging.h',
@@ -114,6 +115,9 @@ EXPORTS.mozilla += [
     'RestyleManagerBase.h',
     'StaticPresData.h',
 ]
+
+# JihadDark.cpp stands alone so that the other files keep their unified neighbours.
+SOURCES += ['JihadDark.cpp']
 
 UNIFIED_SOURCES += [
     'AccessibleCaret.cpp',

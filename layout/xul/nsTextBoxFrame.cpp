@@ -5,6 +5,8 @@
 
 #include "nsTextBoxFrame.h"
 
+#include "JihadDark.h"
+
 #include "gfx2DGlue.h"
 #include "gfxUtils.h"
 #include "mozilla/gfx/2D.h"
@@ -431,6 +433,9 @@ nsTextBoxFrame::DrawText(nsRenderingContext& aRenderingContext,
         } else {
           color = context->StyleColor()->
             CalcComplexColor(styleText->mTextDecorationColor);
+          if (presContext->DrawsDark()) {
+            color = JihadDark::Words(color);
+          }
         }
         uint8_t style = styleText->mTextDecorationStyle;
 
@@ -526,7 +531,7 @@ nsTextBoxFrame::DrawText(nsRenderingContext& aRenderingContext,
 
     CalculateUnderline(refDrawTarget, *fontMet);
 
-    nscolor c = aOverrideColor ? *aOverrideColor : StyleColor()->mColor;
+    nscolor c = aOverrideColor ? *aOverrideColor : StyleContext()->GetVisitedDependentColor(eCSSProperty_color);
     ColorPattern color(ToDeviceColor(c));
     aRenderingContext.ThebesContext()->SetColor(Color::FromABGR(c));
 

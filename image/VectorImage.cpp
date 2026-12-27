@@ -5,6 +5,8 @@
 
 #include "VectorImage.h"
 
+#include "JihadDark.h"
+
 #include "gfx2DGlue.h"
 #include "gfxContext.h"
 #include "gfxDrawable.h"
@@ -698,6 +700,27 @@ VectorImage::WillDrawOpaqueNow()
   return false; // In general, SVG content is not opaque.
 }
 
+bool
+VectorImage::JihadCovers()
+{
+  if (mCovers == 0) {
+    if (mError || !mIsFullyLoaded || mIsDrawing) {
+      return false;
+    }
+    SVGSVGElement* svg = mSVGDocumentWrapper->GetRootSVGElem();
+    IntSize size(svg ? svg->GetIntrinsicWidth() : 0, svg ? svg->GetIntrinsicHeight() : 0);
+    if (size.IsEmpty()) {
+      size.SizeTo(32, 32);
+    }
+    const float to = std::min(1.0f, 32.0f / std::max(size.width, size.height));
+    RefPtr<SourceSurface> picture = GetFrameAtSize(
+      IntSize(std::max(1, int32_t(size.width * to)), std::max(1, int32_t(size.height * to))),
+      FRAME_CURRENT, FLAG_BYPASS_SURFACE_CACHE);
+    mCovers = JihadDark::Covers(picture) ? 2 : 1;
+  }
+  return mCovers == 2;
+}
+
 //******************************************************************************
 NS_IMETHODIMP_(already_AddRefed<SourceSurface>)
 VectorImage::GetFrame(uint32_t aWhichFrame, uint32_t aFlags)
@@ -841,6 +864,24 @@ VectorImage::Draw(gfxContext* aContext,
   }
   
   RefPtr<VectorImage> kungFuDeathGrip(this);
+
+  if (aFlags & FLAG_DARK_PLATE) {
+    if (mDarkPlate == 0 && !aSize.IsEmpty()) {
+      const float to = std::min(1.0f, 64.0f / std::max(aSize.width, aSize.height));
+      const IntSize small(std::max(1, int32_t(aSize.width * to)),
+                          std::max(1, int32_t(aSize.height * to)));
+      RefPtr<SourceSurface> picture =
+        GetFrameAtSize(small, aWhichFrame, FLAG_BYPASS_SURFACE_CACHE);
+      mDarkPlate = JihadDark::Vanishes(picture) ? 2 : 1;
+    }
+    if (mDarkPlate == 2) {
+      gfxContextAutoSaveRestore save(aContext);
+      aContext->SetColor(Color::FromABGR(JihadDark::Plate()));
+      aContext->NewPath();
+      aContext->Rectangle(aRegion.Rect());
+      aContext->Fill();
+    }
+  }
 
   if (mAnimationConsumers == 0 && mProgressTracker) {
     mProgressTracker->OnUnlockedDraw();

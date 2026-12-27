@@ -5,6 +5,7 @@
 
 /* the features that media queries can test */
 
+#include "JihadDark.h"
 #include "nsMediaFeatures.h"
 #include "nsGkAtoms.h"
 #include "nsCSSKeywords.h"
@@ -596,7 +597,9 @@ GetPrefersColorScheme(nsPresContext* aPresContext, const nsMediaFeature* aFeatur
                           eCSSUnit_Enumerated);
       break;
     case 2:
-      aResult.SetIntValue(NS_STYLE_PREFERS_COLOR_SCHEME_DARK, 
+      aResult.SetIntValue(JihadDark::LeftLight(aPresContext->Document())
+                            ? NS_STYLE_PREFERS_COLOR_SCHEME_LIGHT
+                            : NS_STYLE_PREFERS_COLOR_SCHEME_DARK,
                           eCSSUnit_Enumerated);
       break;
     case 3:

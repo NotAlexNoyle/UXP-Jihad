@@ -17,6 +17,9 @@
 
 /* a presentation of a document, part 2 */
 
+#include "JihadDark.h"
+#include "mozilla/dom/HTMLBodyElement.h"
+#include "nsIDocumentInlines.h"
 #include "mozilla/Logging.h"
 
 #include "mozilla/ArrayUtils.h"
@@ -4541,6 +4544,11 @@ PresShell::RenderDocument(const nsRect& aRect, uint32_t aFlags,
       return NS_OK;
   }
 
+  // (WillPaint asks too, but not everybody who draws a page comes by it)
+  if (JihadDark::On() && mPresContext->NoteCovering(JihadDark::Covering(this))) {
+    UpdateCanvasBackground();
+  }
+
   nsAutoScriptBlocker blockScripts;
 
   // Set up the rectangle as the path in aThebesContext
@@ -5208,7 +5216,22 @@ nscolor PresShell::GetDefaultBackgroundColorToDraw()
   if (!mPresContext || !mPresContext->GetBackgroundColorDraw()) {
     return NS_RGB(255,255,255);
   }
-  return mPresContext->DefaultBackgroundColor();
+  return mPresContext->DrawsDark()
+         ? JihadDark::Ground(mPresContext->DefaultBackgroundColor())
+         : mPresContext->DefaultBackgroundColor();
+}
+
+// What is painted already was painted the other way.
+static void
+DrawnTheOtherWay(nsPresContext* aPresContext)
+{
+  RefPtr<nsPresContext> pc = aPresContext;
+  nsContentUtils::AddScriptRunner(NS_NewRunnableFunction([pc]() {
+    nsIFrame* root = pc->GetPresShell() ? pc->GetPresShell()->GetRootFrame() : nullptr;
+    if (root) {
+      root->InvalidateFrameSubtree();
+    }
+  }));
 }
 
 void PresShell::UpdateCanvasBackground()
@@ -5220,6 +5243,18 @@ void PresShell::UpdateCanvasBackground()
   if (rootStyleFrame) {
     nsStyleContext* bgStyle =
       nsCSSRendering::FindRootFrameBackground(rootStyleFrame);
+    // Is the page dark by its own design? Its ground and its words say so.
+    nscolor ownGround =
+      bgStyle->GetVisitedDependentColorAsWritten(eCSSProperty_background_color);
+    if (mPresContext->IsRootContentDocument()) {
+      ownGround = NS_ComposeColors(mPresContext->DefaultBackgroundColor(), ownGround);
+    }
+    Element* body = mDocument->GetBodyElement();
+    nsIFrame* bodyFrame = body ? body->GetPrimaryFrame() : nullptr;
+    if (mPresContext->NoteOwnColors(ownGround, (bodyFrame ? bodyFrame : rootStyleFrame)->
+                                                 StyleColor()->mColor)) {
+      DrawnTheOtherWay(mPresContext);
+    }
     // XXX We should really be passing the canvasframe, not the root element
     // style frame but we don't have access to the canvasframe here. It isn't
     // a problem because only a few frames can return something other than true
@@ -8668,6 +8703,11 @@ PresShell::WillPaint()
   // interruptible; if we can't do all the reflows it's better to flicker a bit
   // than to freeze up.
   FlushPendingNotifications(ChangesToFlush(Flush_InterruptibleLayout, false));
+  if (!mIsDestroying && JihadDark::On() && mPresContext &&
+      mPresContext->NoteCovering(JihadDark::Covering(this))) {
+    DrawnTheOtherWay(mPresContext);
+    UpdateCanvasBackground();
+  }
 }
 
 void

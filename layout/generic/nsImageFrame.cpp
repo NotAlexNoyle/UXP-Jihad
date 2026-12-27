@@ -1209,7 +1209,7 @@ nsImageFrame::DisplayAltText(nsPresContext*      aPresContext,
 {
   // Set font and color
   aRenderingContext.ThebesContext()->
-    SetColor(Color::FromABGR(StyleColor()->mColor));
+    SetColor(Color::FromABGR(StyleContext()->GetVisitedDependentColor(eCSSProperty_color)));
   RefPtr<nsFontMetrics> fm =
     nsLayoutUtils::GetInflatedFontMetricsForFrame(this);
 
@@ -1750,6 +1750,9 @@ nsImageFrame::PaintImage(nsRenderingContext& aRenderingContext, nsPoint aPt,
   uint32_t flags = aFlags;
   if (mForceSyncDecoding) {
     flags |= imgIContainer::FLAG_SYNC_DECODE;
+  }
+  if (PresContext()->DrawsDark()) {
+    flags |= imgIContainer::FLAG_DARK_PLATE;
   }
 
   DrawResult result =
