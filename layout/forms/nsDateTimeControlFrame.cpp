@@ -263,7 +263,7 @@ nsDateTimeControlFrame::Reflow(nsPresContext* aPresContext,
 
     // Center child in block axis
     nscoord extraSpace = contentBoxBSize - childMarginBoxBSize;
-    childOffset.B(myWM) += std::max(0, extraSpace / 2);
+    childOffset.B(myWM) += extraSpace / 2;
 
     // Needed in FinishReflowChild, for logical-to-physical conversion:
     nsSize borderBoxSize = LogicalSize(myWM, borderBoxISize, borderBoxBSize).
