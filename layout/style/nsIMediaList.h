@@ -199,28 +199,17 @@ private:
 #endif
 };
 
+class nsContainerCondition;
+
 class nsMediaQuery {
 public:
-  nsMediaQuery()
-    : mNegated(false)
-    , mHasOnly(false)
-    , mTypeOmitted(false)
-    , mHadUnknownExpression(false)
-  {
-  }
+  // Out of line: nsContainerCondition is only declared here.
+  nsMediaQuery();
+  ~nsMediaQuery();
 
 private:
   // for Clone only
-  nsMediaQuery(const nsMediaQuery& aOther)
-    : mNegated(aOther.mNegated)
-    , mHasOnly(aOther.mHasOnly)
-    , mTypeOmitted(aOther.mTypeOmitted)
-    , mHadUnknownExpression(aOther.mHadUnknownExpression)
-    , mMediaType(aOther.mMediaType)
-    , mExpressions(aOther.mExpressions)
-  {
-    MOZ_ASSERT(mExpressions.Length() == aOther.mExpressions.Length());
-  }
+  nsMediaQuery(const nsMediaQuery& aOther);
 
 public:
 
@@ -239,6 +228,10 @@ public:
   // SetHadUnknownExpression on this nsMediaQuery.
   // Returns null on out-of-memory.
   nsMediaExpression* NewExpression()    { return mExpressions.AppendElement(); }
+
+  // The condition of this query, when a row of features joined by "and" cannot
+  // hold it: "not", "or" and conditions in brackets (Media Queries 4).
+  void SetCondition(nsContainerCondition* aCondition);
 
   void AppendToString(nsAString& aString) const;
 
@@ -262,6 +255,7 @@ private:
   bool mHadUnknownExpression;
   nsCOMPtr<nsIAtom> mMediaType;
   nsTArray<nsMediaExpression> mExpressions;
+  RefPtr<nsContainerCondition> mCondition;
 };
 
 class nsMediaList final : public nsIDOMMediaList

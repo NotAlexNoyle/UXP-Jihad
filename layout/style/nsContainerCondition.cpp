@@ -24,6 +24,7 @@ ConditionPrecedence(nsContainerCondition::Kind aKind)
       return 3;
     case nsContainerCondition::eFeature:
     case nsContainerCondition::eStyle:
+    case nsContainerCondition::eUnknown:
       return 4;
   }
   MOZ_ASSERT_UNREACHABLE("unexpected kind");
@@ -69,6 +70,14 @@ nsContainerCondition::CreateNot(already_AddRefed<nsContainerCondition> aOperand)
 }
 
 /* static */ already_AddRefed<nsContainerCondition>
+nsContainerCondition::CreateUnknown(const nsAString& aText)
+{
+  RefPtr<nsContainerCondition> node = new nsContainerCondition(eUnknown);
+  node->mStyle = aText;
+  return node.forget();
+}
+
+/* static */ already_AddRefed<nsContainerCondition>
 nsContainerCondition::CreateJunction(
     Kind aKind, nsTArray<RefPtr<nsContainerCondition>>& aOperands)
 {
@@ -100,6 +109,9 @@ nsContainerCondition::Matches(nsContainerConditionEvaluator& aEvaluator) const
 
     case eStyle:
       return aEvaluator.EvaluateStyle(*this);
+
+    case eUnknown:
+      return ContainerEval::Unknown;
 
     case eNot:
       MOZ_ASSERT(mOperands.Length() == 1);
@@ -140,7 +152,7 @@ nsContainerCondition::Matches(nsContainerConditionEvaluator& aEvaluator) const
 uint32_t
 nsContainerCondition::CountLeaves() const
 {
-  if (mKind == eFeature || mKind == eStyle) {
+  if (mKind == eFeature || mKind == eStyle || mKind == eUnknown) {
     return 1;
   }
   uint32_t count = 0;
@@ -160,8 +172,11 @@ AppendConditionToString(nsAString& aString,
   bool parenthesize;
   if (kind == nsContainerCondition::eStyle) {
     parenthesize = false;          // style() carries its own parentheses
-  } else if (kind == nsContainerCondition::eFeature) {
+  } else if (kind == nsContainerCondition::eFeature ||
+             kind == nsContainerCondition::eUnknown) {
     parenthesize = true;           // <query-in-parens>
+  } else if (kind == nsContainerCondition::eNot && aParentPrecedence) {
+    parenthesize = true;           // "a and not b" does not parse
   } else {
     parenthesize = precedence < aParentPrecedence ||
                    (precedence == aParentPrecedence && aRightChild);
@@ -177,6 +192,7 @@ AppendConditionToString(nsAString& aString,
       break;
 
     case nsContainerCondition::eStyle:
+    case nsContainerCondition::eUnknown:
       aString.Append(aCondition.GetStyleText());
       break;
 

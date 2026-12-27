@@ -135,7 +135,9 @@ using nsContainerConditionSet = nsTArray<nsContainerConditionGroup>;
 class nsContainerCondition final
 {
 public:
-  enum Kind : uint8_t { eFeature, eStyle, eNot, eAnd, eOr };
+  // eUnknown is a condition in brackets that nobody here knows; media queries
+  // keep it, because "or" may still make the whole true.
+  enum Kind : uint8_t { eFeature, eStyle, eNot, eAnd, eOr, eUnknown };
 
   NS_INLINE_DECL_REFCOUNTING(nsContainerCondition)
 
@@ -146,6 +148,9 @@ public:
   CreateStyle(const nsAString& aText, const ContainerStyleQuery& aQuery);
   static already_AddRefed<nsContainerCondition>
   CreateNot(already_AddRefed<nsContainerCondition> aOperand);
+  // aText is what stood between the brackets.
+  static already_AddRefed<nsContainerCondition>
+  CreateUnknown(const nsAString& aText);
   // Consumes aOperands.  Returns the single operand unwrapped when only one is
   // given, so a lone condition never grows a junction node.
   static already_AddRefed<nsContainerCondition>
@@ -166,7 +171,7 @@ public:
 
   const nsString& GetStyleText() const
   {
-    MOZ_ASSERT(mKind == eStyle);
+    MOZ_ASSERT(mKind == eStyle || mKind == eUnknown);
     return mStyle;
   }
 

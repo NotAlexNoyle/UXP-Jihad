@@ -59,6 +59,14 @@ static const nsCSSProps::KTableEntry kPrefersMotionKeywords[] = {
   { eCSSKeyword_UNKNOWN,                 -1 },
 };
 
+static const nsCSSProps::KTableEntry kPrefersContrastKeywords[] = {
+  { eCSSKeyword_no_preference,           NS_STYLE_PREFERS_CONTRAST_NOTHING },
+  { eCSSKeyword_more,                    NS_STYLE_PREFERS_CONTRAST_MORE },
+  { eCSSKeyword_less,                    NS_STYLE_PREFERS_CONTRAST_LESS },
+  { eCSSKeyword_custom,                  NS_STYLE_PREFERS_CONTRAST_CUSTOM },
+  { eCSSKeyword_UNKNOWN,                 -1 },
+};
+
 static const nsCSSProps::KTableEntry kHoverKeywords[] = {
   { eCSSKeyword_none,                    NS_STYLE_HOVER_NONE },
   { eCSSKeyword_hover,                   NS_STYLE_HOVER_HOVER },
@@ -622,6 +630,15 @@ GetPrefersColorScheme(nsPresContext* aPresContext, const nsMediaFeature* aFeatur
   return NS_OK;
 }
 
+// Nobody here has a way to ask for more or for less of it.
+static nsresult
+GetPrefersContrast(nsPresContext* aPresContext, const nsMediaFeature* aFeature,
+                   nsCSSValue& aResult)
+{
+  aResult.SetIntValue(NS_STYLE_PREFERS_CONTRAST_NOTHING, eCSSUnit_Enumerated);
+  return NS_OK;
+}
+
 static nsresult
 GetPrefersMotion(nsPresContext* aPresContext, const nsMediaFeature* aFeature,
           nsCSSValue& aResult)
@@ -788,6 +805,14 @@ nsMediaFeatures::features[] = {
     nsMediaFeature::eNoRequirements,
     { kPrefersColorSchemeKeywords },
     GetPrefersColorScheme
+  },
+  {
+    &nsGkAtoms::prefers_contrast,
+    nsMediaFeature::eMinMaxNotAllowed,
+    nsMediaFeature::eEnumerated,
+    nsMediaFeature::eNoRequirements,
+    { kPrefersContrastKeywords },
+    GetPrefersContrast
   },
   {
     &nsGkAtoms::prefers_reduced_motion,

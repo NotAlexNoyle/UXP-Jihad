@@ -1283,6 +1283,10 @@ enum class StyleDisplay : uint8_t {
 
 // prefers-reduced-motion
 #define NS_STYLE_PREFERS_FULL_MOTION            0
+#define NS_STYLE_PREFERS_CONTRAST_NOTHING       0
+#define NS_STYLE_PREFERS_CONTRAST_MORE          1
+#define NS_STYLE_PREFERS_CONTRAST_LESS          2
+#define NS_STYLE_PREFERS_CONTRAST_CUSTOM        3
 #define NS_STYLE_PREFERS_REDUCED_MOTION         1
 
 // hover

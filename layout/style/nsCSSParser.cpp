@@ -1058,6 +1058,11 @@ protected:
                       void* aProcessData);
   bool ParseMediaRule(RuleAppendFunc aAppendFunc, void* aProcessData);
   bool ParseContainerRule(RuleAppendFunc aAppendFunc, void* aProcessData);
+  bool AtMediaCondition(bool aSingleCondition);
+  bool ParseMediaCondition(nsMediaQuery* aQuery, bool aAllowOr);
+  already_AddRefed<nsContainerCondition>
+  ParseMediaConditionTree(bool aAllowOr, uint32_t aDepth);
+  already_AddRefed<nsContainerCondition> ParseMediaInParens(uint32_t aDepth);
   already_AddRefed<nsContainerCondition> ParseContainerCondition();
   already_AddRefed<nsContainerCondition> ParseContainerConditionAnd();
   already_AddRefed<nsContainerCondition> ParseContainerConditionTerm();
@@ -4022,15 +4027,12 @@ CSSParserImpl::ParseMediaQuery(eMediaQueryType aQueryType,
   nsMediaQuery* query = new nsMediaQuery;
   *aQuery = query;
 
-  if (ExpectSymbol('(', true)) {
-    // we got an expression without a media type
-    UngetToken(); // so ParseMediaQueryExpression can handle it
+  if (AtMediaCondition(singleCondition)) {
+    // A condition without a media type.
     query->SetType(nsGkAtoms::all);
     query->SetTypeOmitted();
-    // Just parse the first expression here.
-    if (!ParseMediaQueryExpression(query)) {
-      OUTPUT_ERROR();
-      query->SetHadUnknownExpression();
+    if (!ParseMediaCondition(query, true)) {
+      return false;
     }
   } else if (singleCondition) {
     // Since we are only trying to consume a single condition, which precludes
@@ -4041,7 +4043,6 @@ CSSParserImpl::ParseMediaQuery(eMediaQueryType aQueryType,
   } else {
     nsCOMPtr<nsIAtom> mediaType;
     bool gotNotOrOnly = false;
-    bool typeOmitted = false;
     for (;;) {
       if (!GetToken(true)) {
         REPORT_UNEXPECTED_EOF(PEGatherMediaEOF);
@@ -4072,35 +4073,19 @@ CSSParserImpl::ParseMediaQuery(eMediaQueryType aQueryType,
         // valid media type
         break;
       }
-      // The media type may be omitted after "not"/"only", as in
-      // "@container not (width > 400px)".  Peek at the next token: a "("
-      // means the condition starts right here and there is no type to read.
-      if (gotNotOrOnly) {
-        if (!GetToken(true)) {
-          REPORT_UNEXPECTED_EOF(PEGatherMediaEOF);
+    }
+    query->SetType(mediaType);
+
+    if (GetToken(true)) {
+      if (eCSSToken_Ident == mToken.mType &&
+          mToken.mIdent.LowerCaseEqualsLiteral("and")) {
+        // "or" may not follow a media type.
+        if (!ParseMediaCondition(query, false)) {
           return false;
         }
-        if (eCSSToken_Symbol == mToken.mType && mToken.mSymbol == '(') {
-          typeOmitted = true;
-          break;
-        }
+      } else {
         UngetToken();
       }
-    }
-
-    if (typeOmitted) {
-      // We got an expression without a media type.  Leave the "(" in place
-      // for ParseMediaQueryExpression and parse the first expression here,
-      // exactly as the type-less branch above does.
-      UngetToken();
-      query->SetType(nsGkAtoms::all);
-      query->SetTypeOmitted();
-      if (!ParseMediaQueryExpression(query)) {
-        OUTPUT_ERROR();
-        query->SetHadUnknownExpression();
-      }
-    } else {
-      query->SetType(mediaType);
     }
   }
 
@@ -4127,25 +4112,177 @@ CSSParserImpl::ParseMediaQuery(eMediaQueryType aQueryType,
       // Done with the expressions for this query
       break;
     }
-    if (eCSSToken_Ident != mToken.mType ||
-        !mToken.mIdent.LowerCaseEqualsLiteral("and")) {
-      if (singleCondition) {
-        // We have a condition at this point -- if we're not chained to other
-        // conditions with and/or, we're done.
-        UngetToken();
-        break;
-      } else {
-        REPORT_UNEXPECTED_TOKEN(PEGatherMediaNotComma);
-        UngetToken();
-        return false;
-      }
+    UngetToken();
+    if (singleCondition) {
+      // We have a condition at this point -- if we're not chained to other
+      // conditions with and/or, we're done.
+      break;
     }
-    if (!ParseMediaQueryExpression(query)) {
-      OUTPUT_ERROR();
-      query->SetHadUnknownExpression();
-    }
+    REPORT_UNEXPECTED_TOKEN(PEGatherMediaNotComma);
+    return false;
   }
   return true;
+}
+
+// Does a condition start here, and not a media type?  "not" is the first word of
+// either: "not (hover)", "not screen".  Reads nothing.
+bool
+CSSParserImpl::AtMediaCondition(bool aSingleCondition)
+{
+  nsAutoCSSParserInputStateRestorer restorer(this);
+  if (!GetToken(true)) {
+    return false;
+  }
+  if (eCSSToken_Ident == mToken.mType &&
+      mToken.mIdent.LowerCaseEqualsLiteral("not") && !GetToken(true)) {
+    return false;
+  }
+  // In a sizes attribute a function is the width: "calc(50vw - 10px)".
+  return mToken.IsSymbol('(') ||
+         (eCSSToken_Function == mToken.mType && !aSingleCondition);
+}
+
+// Media Queries 4:
+// <media-condition> = <media-not> | <media-in-parens> [ <media-and>* | <media-or>* ]
+// The result goes into aQuery: as its row of expressions where that can hold it
+// (nearly always), as a tree where it cannot.  False for a mistake, which costs
+// the query, not the list.
+bool
+CSSParserImpl::ParseMediaCondition(nsMediaQuery* aQuery, bool aAllowOr)
+{
+  RefPtr<nsContainerCondition> condition = ParseMediaConditionTree(aAllowOr, 0);
+  if (!condition) {
+    return false;
+  }
+
+  bool unknown = false;
+  nsTArray<const nsContainerCondition*> row;
+  if (condition->GetKind() == nsContainerCondition::eAnd) {
+    for (const RefPtr<nsContainerCondition>& operand : condition->GetOperands()) {
+      row.AppendElement(operand.get());
+    }
+  } else {
+    row.AppendElement(condition.get());
+  }
+  for (const nsContainerCondition* one : row) {
+    if (one->GetKind() == nsContainerCondition::eUnknown) {
+      unknown = true;
+    } else if (one->GetKind() != nsContainerCondition::eFeature) {
+      aQuery->SetCondition(condition);
+      return true;
+    }
+  }
+  if (unknown) {
+    aQuery->SetHadUnknownExpression();
+    return true;
+  }
+  for (const nsContainerCondition* one : row) {
+    *aQuery->NewExpression() = one->GetExpression();
+  }
+  return true;
+}
+
+already_AddRefed<nsContainerCondition>
+CSSParserImpl::ParseMediaConditionTree(bool aAllowOr, uint32_t aDepth)
+{
+  if (!GetToken(true)) {
+    REPORT_UNEXPECTED_EOF(PEMQExpressionEOF);
+    return nullptr;
+  }
+  if (eCSSToken_Ident == mToken.mType &&
+      mToken.mIdent.LowerCaseEqualsLiteral("not")) {
+    RefPtr<nsContainerCondition> operand = ParseMediaInParens(aDepth);
+    return nsContainerCondition::CreateNot(operand.forget());
+  }
+  UngetToken();
+
+  nsTArray<RefPtr<nsContainerCondition>> operands;
+  nsContainerCondition::Kind kind = nsContainerCondition::eAnd;
+  for (;;) {
+    RefPtr<nsContainerCondition> operand = ParseMediaInParens(aDepth);
+    if (!operand) {
+      return nullptr;
+    }
+    operands.AppendElement(operand);
+    if (!GetToken(true)) {
+      break;
+    }
+    const bool isAnd = eCSSToken_Ident == mToken.mType &&
+                       mToken.mIdent.LowerCaseEqualsLiteral("and");
+    const bool isOr = eCSSToken_Ident == mToken.mType && aAllowOr &&
+                      mToken.mIdent.LowerCaseEqualsLiteral("or");
+    if (!isAnd && !isOr) {
+      UngetToken();
+      break;
+    }
+    const nsContainerCondition::Kind word =
+      isAnd ? nsContainerCondition::eAnd : nsContainerCondition::eOr;
+    if (operands.Length() > 1 && word != kind) {
+      // "and" and "or" beside each other need brackets.
+      REPORT_UNEXPECTED_TOKEN(PEGatherMediaNotComma);
+      UngetToken();
+      return nullptr;
+    }
+    kind = word;
+  }
+  return nsContainerCondition::CreateJunction(kind, operands);
+}
+
+// <media-in-parens> = ( <media-condition> ) | <media-feature> | <general-enclosed>
+already_AddRefed<nsContainerCondition>
+CSSParserImpl::ParseMediaInParens(uint32_t aDepth)
+{
+  // A page chooses how deep its brackets go; the stack is ours.
+  const uint32_t kDeepest = 64;
+  if (aDepth >= kDeepest || !GetToken(true)) {
+    return nullptr;
+  }
+  if (eCSSToken_Function == mToken.mType) {
+    // Conditions of a later day.
+    nsAutoString text(mToken.mIdent);
+    text.Append('(');
+    nsAutoString inside;
+    if (!CaptureStyleQueryText(inside)) {
+      return nullptr;
+    }
+    text.Append(inside);
+    text.Append(')');
+    return nsContainerCondition::CreateUnknown(text);
+  }
+  if (!mToken.IsSymbol('(')) {
+    REPORT_UNEXPECTED_TOKEN(PEMQExpectedExpressionStart);
+    UngetToken();
+    return nullptr;
+  }
+
+  CSSParserInputState inside;
+  SaveInputState(inside);
+  if (AtMediaCondition(false)) {
+    RefPtr<nsContainerCondition> condition =
+      ParseMediaConditionTree(true, aDepth + 1);
+    if (condition && ExpectSymbol(')', true)) {
+      return condition.forget();
+    }
+  } else if (GetToken(true)) {
+    // The name of the feature is left in mToken: that is what aParenConsumed
+    // means.
+    nsMediaQuery query;
+    query.SetType(nsGkAtoms::all);
+    query.SetTypeOmitted();
+    if (ParseMediaQueryExpression(&query, true) &&
+        !query.Expressions().IsEmpty()) {
+      return nsContainerCondition::CreateFeature(
+               query.Expressions().LastElement());
+    }
+    OUTPUT_ERROR();
+  }
+
+  RestoreSavedInputState(inside);
+  nsAutoString text;
+  if (!CaptureStyleQueryText(text)) {
+    return nullptr;
+  }
+  return nsContainerCondition::CreateUnknown(text);
 }
 
 // Returns false only when there is a low-level error in the scanner

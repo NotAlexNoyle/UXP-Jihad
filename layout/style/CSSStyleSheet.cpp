@@ -6,6 +6,7 @@
 /* representation of a CSS style sheet */
 
 #include "mozilla/CSSStyleSheet.h"
+#include "nsContainerCondition.h"
 
 #include <algorithm>
 
@@ -318,6 +319,14 @@ nsMediaExpression::Matches(nsPresContext *aPresContext,
   // If the expression had no value to match, the match succeeds,
   // unless the value is an integer 0 or a zero length.
   if (required.GetUnit() == eCSSUnit_Null) {
+    // Nor does it for a word that means nothing is there or nothing was asked
+    // for: "(prefers-reduced-motion)", "(hover)".
+    if (mFeature->mValueType == nsMediaFeature::eEnumerated &&
+        actual.GetUnit() == eCSSUnit_Enumerated) {
+      nsCSSKeyword word = nsCSSProps::ValueToKeywordEnum(
+        actual.GetIntValue(), mFeature->mData.mKeywordTable);
+      return word != eCSSKeyword_none && word != eCSSKeyword_no_preference;
+    }
     if (actual.GetUnit() == eCSSUnit_Integer)
       return actual.GetIntValue() != 0;
     if (actual.IsLengthUnit())
@@ -715,6 +724,36 @@ AppendMediaExpressionToString(nsAString& aString,
   }
 }
 
+nsMediaQuery::nsMediaQuery()
+  : mNegated(false)
+  , mHasOnly(false)
+  , mTypeOmitted(false)
+  , mHadUnknownExpression(false)
+{
+}
+
+nsMediaQuery::~nsMediaQuery()
+{
+}
+
+nsMediaQuery::nsMediaQuery(const nsMediaQuery& aOther)
+  : mNegated(aOther.mNegated)
+  , mHasOnly(aOther.mHasOnly)
+  , mTypeOmitted(aOther.mTypeOmitted)
+  , mHadUnknownExpression(aOther.mHadUnknownExpression)
+  , mMediaType(aOther.mMediaType)
+  , mExpressions(aOther.mExpressions)
+  , mCondition(aOther.mCondition) // never changed once made, so shared
+{
+  MOZ_ASSERT(mExpressions.Length() == aOther.mExpressions.Length());
+}
+
+void
+nsMediaQuery::SetCondition(nsContainerCondition* aCondition)
+{
+  mCondition = aCondition;
+}
+
 void
 nsMediaQuery::AppendToString(nsAString& aString) const
 {
@@ -743,7 +782,53 @@ nsMediaQuery::AppendToString(nsAString& aString) const
     AppendMediaExpressionToString(aString, mExpressions[i]);
     aString.Append(')');
   }
+
+  if (mCondition) {
+    if (!mTypeOmitted) {
+      aString.AppendLiteral(" and ");
+    }
+    mCondition->AppendToString(aString);
+  }
 }
+
+namespace {
+
+// Asks the document about each feature of a query's condition, and has the
+// cache told what was answered.
+class MediaConditionEvaluator final : public nsContainerConditionEvaluator
+{
+public:
+  MediaConditionEvaluator(nsPresContext* aPresContext,
+                          nsMediaQueryResultCacheKey* aKey)
+    : mPresContext(aPresContext)
+    , mKey(aKey)
+  {
+  }
+
+  ContainerEval EvaluateFeature(const nsMediaExpression& aExpression) override
+  {
+    nsCSSValue actual;
+    nsresult rv = (aExpression.mFeature->mGetter)(mPresContext,
+                                                  aExpression.mFeature, actual);
+    NS_ENSURE_SUCCESS(rv, ContainerEval::Unknown);
+    bool match = aExpression.Matches(mPresContext, actual);
+    if (mKey) {
+      mKey->AddExpression(&aExpression, match);
+    }
+    return match ? ContainerEval::True : ContainerEval::False;
+  }
+
+  ContainerEval EvaluateStyle(const nsContainerCondition& aCondition) override
+  {
+    return ContainerEval::Unknown;
+  }
+
+private:
+  nsPresContext* mPresContext;
+  nsMediaQueryResultCacheKey* mKey;
+};
+
+} // anonymous namespace
 
 nsMediaQuery*
 nsMediaQuery::Clone() const
@@ -771,6 +856,15 @@ nsMediaQuery::Matches(nsPresContext* aPresContext,
     if (aKey) {
       aKey->AddExpression(&expr, match);
     }
+  }
+
+  if (match && mCondition) {
+    MediaConditionEvaluator evaluator(aPresContext, aKey);
+    ContainerEval result = mCondition->Matches(evaluator);
+    if (result == ContainerEval::Unknown) {
+      return false; // and so is its "not"
+    }
+    match = result == ContainerEval::True;
   }
 
   return match == !mNegated;
