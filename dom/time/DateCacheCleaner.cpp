@@ -11,6 +11,8 @@
 #include "mozilla/Hal.h"
 #include "mozilla/StaticPtr.h"
 
+#include <time.h>
+
 using namespace mozilla::hal;
 
 namespace mozilla {
@@ -50,3 +52,13 @@ InitializeDateCacheCleaner()
 } // namespace time
 } // namespace dom
 } // namespace mozilla
+
+// For the program that embeds the engine: the file the system's time zone is
+// read from was changed. localtime_r does not look at it again by itself, and
+// nor do the scripts' dates.
+extern "C" MOZ_EXPORT void
+JihadTimeZoneChanged()
+{
+  tzset();
+  JS::ResetTimeZone();
+}
