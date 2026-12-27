@@ -130,6 +130,9 @@ private:
   std::string mMid;
   bool mHaveStartedReceiving;
   bool mHaveSetupTransport;
+  // Not in bug 1290948: true while JS has every encoding of the sender set
+  // to inactive (RTCRtpEncodingParameters.active), which sends nothing.
+  bool mSendPaused;
   nsCOMPtr<nsIEventTarget> mMainThread;
   nsCOMPtr<nsIEventTarget> mStsThread;
   RefPtr<DOMMediaStream> mReceiveStream;

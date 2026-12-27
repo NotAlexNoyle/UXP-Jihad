@@ -1129,8 +1129,9 @@ class RTCPeerConnection {
     stream.getTracks().forEach(track => this.addTrack(track, stream));
   }
 
-  addTrack(track, stream) {
-    if (stream.currentTime === undefined) {
+  // Firefox 59 wanted one stream; the specification takes any number, none too.
+  addTrack(track, ...streams) {
+    if (streams.some(stream => stream.currentTime === undefined)) {
       throw new this._win.DOMException("invalid stream.", "InvalidParameterError");
     }
     this._checkClosed();
@@ -1150,7 +1151,7 @@ class RTCPeerConnection {
 
     if (transceiver) {
       transceiver.sender.setTrack(track);
-      transceiver.sender.setStreams([stream]);
+      transceiver.sender.setStreams(streams);
       if (transceiver.direction == "recvonly") {
         transceiver.setDirectionInternal("sendrecv");
       } else if (transceiver.direction == "inactive") {
@@ -1158,7 +1159,7 @@ class RTCPeerConnection {
       }
     } else {
       transceiver = this._addTransceiverNoEvents(track, {
-        streams: [stream],
+        streams,
         direction: "sendrecv"
       });
     }
@@ -1863,6 +1864,9 @@ class RTCRtpSender {
       _transceiver: transceiver,
       track,
       _streams: streams,
+      // Firefox 59 had nothing here until setParameters; the specification
+      // has one encoding from the start, and callers read it unguarded.
+      parameters: { encodings: [{ active: true, scaleResolutionDownBy: 1.0 }] },
       dtmf });
   }
 
@@ -1964,6 +1968,10 @@ class RTCRtpSender {
   }
 
   setTrack(track) {
+    // As Firefox 59 had it, only JS learned of the track here, so one added
+    // to a transceiver that a remote offer had made was never sent (Mozilla
+    // mended that later). The transceiver's own send track follows.
+    this._pc._replaceTrack(this._transceiverImpl, track);
     this.track = track;
   }
 

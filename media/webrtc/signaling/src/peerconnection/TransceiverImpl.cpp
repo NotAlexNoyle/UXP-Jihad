@@ -45,6 +45,7 @@ TransceiverImpl::TransceiverImpl(
   mJsepTransceiver(aJsepTransceiver),
   mHaveStartedReceiving(false),
   mHaveSetupTransport(false),
+  mSendPaused(false),
   mMainThread(aMainThread),
   mStsThread(aStsThread),
   mReceiveStream(&aReceiveStream),
@@ -258,7 +259,7 @@ TransceiverImpl::UpdateConduit()
     mHaveStartedReceiving = true;
   }
 
-  if (mJsepTransceiver->mSendTrack.GetActive()) {
+  if (mJsepTransceiver->mSendTrack.GetActive() && !mSendPaused) {
     if (!mSendTrack) {
       MOZ_MTLOG(ML_WARNING, mPCHandle << "[" << mMid << "]: " << __FUNCTION__ <<
                             " Starting transmit conduit without send track!");
@@ -482,6 +483,30 @@ TransceiverImpl::SyncWithJS(dom::RTCRtpTransceiver& aJsTransceiver,
   // TODO: Update conduits?
 
   mJsepTransceiver->mSendTrack.SetJsConstraints(constraints);
+
+  // Not in bug 1290948 (Firefox took "active" much later): a sender whose
+  // encodings are all inactive sends nothing, and sends again when one is
+  // active. Jitsi Meet mutes a picture this way.
+  bool paused = parameters.mEncodings.WasPassed() &&
+                !parameters.mEncodings.Value().IsEmpty();
+  if (paused) {
+    for (auto& encoding : parameters.mEncodings.Value()) {
+      if (!encoding.mActive.WasPassed() || encoding.mActive.Value()) {
+        paused = false;
+      }
+    }
+  }
+  if (paused != mSendPaused) {
+    mSendPaused = paused;
+    if (mTransmitPipeline) {
+      if (mSendPaused) {
+        mTransmitPipeline->Stop();
+      } else if (mJsepTransceiver->mSendTrack.GetActive() &&
+                 !mJsepTransceiver->IsStopped()) {
+        mTransmitPipeline->Start();
+      }
+    }
+  }
 
   // Update webrtc track id in JS; the ids in SDP are not surfaced to content,
   // because they don't follow the rules that track/stream ids must. Our JS
