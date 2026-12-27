@@ -21,6 +21,7 @@ namespace console {
   void groupCollapsed(any... data);
   void groupEnd(any... data);
   void time(optional any time);
+  void timeLog(optional any time, any... data);
   void timeEnd(optional any time);
   void timeStamp(optional any data);
   void clear(any... data);
@@ -30,6 +31,7 @@ namespace console {
 
   void assert(boolean condition, any... data);
   void count(any... data);
+  void countReset(any... data);
 
   // No-op methods for compatibility with other browsers.
   [BinaryName="noopMethod"]

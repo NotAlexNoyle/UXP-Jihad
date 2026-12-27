@@ -1005,6 +1005,23 @@ Console::Time(const GlobalObject& aGlobal, const JS::Handle<JS::Value> aTime)
 }
 
 /* static */ void
+Console::TimeLog(const GlobalObject& aGlobal, const JS::Handle<JS::Value> aTime,
+                 const Sequence<JS::Value>& aData)
+{
+  JSContext* cx = aGlobal.Context();
+
+  Sequence<JS::Value> data;
+  SequenceRooter<JS::Value> rooter(cx, &data);
+
+  if (!aTime.isUndefined() && (!data.AppendElement(aTime, fallible) ||
+                               !data.AppendElements(aData, fallible))) {
+    return;
+  }
+
+  Method(aGlobal, MethodTimeLog, NS_LITERAL_STRING("timeLog"), data);
+}
+
+/* static */ void
 Console::TimeEnd(const GlobalObject& aGlobal, const JS::Handle<JS::Value> aTime)
 {
   JSContext* cx = aGlobal.Context();
@@ -1125,6 +1142,7 @@ Console::Assert(const GlobalObject& aGlobal, bool aCondition,
 }
 
 METHOD(Count, "count")
+METHOD(CountReset, "countReset")
 
 /* static */ void
 Console::NoopMethod(const GlobalObject& aGlobal)
@@ -1283,6 +1301,7 @@ Console::MethodInternal(JSContext* aCx, MethodName aMethodName,
 
   // Monotonic timer for 'time' and 'timeEnd'
   if (aMethodName == MethodTime ||
+      aMethodName == MethodTimeLog ||
       aMethodName == MethodTimeEnd ||
       aMethodName == MethodTimeStamp) {
     if (mWindow) {
@@ -1317,7 +1336,8 @@ Console::MethodInternal(JSContext* aCx, MethodName aMethodName,
           MakeUnique<TimestampTimelineMarker>(key)));
       }
       // For `console.time(foo)` and `console.timeEnd(foo)`.
-      else if (isTimelineRecording && aData.Length() == 1) {
+      else if (isTimelineRecording && aData.Length() == 1 &&
+               aMethodName != MethodTimeLog) {
         JS::Rooted<JS::Value> value(aCx, aData[0]);
         JS::Rooted<JSString*> jsString(aCx, JS::ToString(aCx, value));
 
@@ -1346,11 +1366,13 @@ Console::MethodInternal(JSContext* aCx, MethodName aMethodName,
                                              &callData->mStartTimerValue);
   }
 
-  else if (aMethodName == MethodTimeEnd && !aData.IsEmpty()) {
+  else if ((aMethodName == MethodTimeEnd || aMethodName == MethodTimeLog) &&
+           !aData.IsEmpty()) {
     callData->mStopTimerStatus = StopTimer(aCx, aData[0],
                                            monotonicTimer,
                                            callData->mStopTimerLabel,
-                                           &callData->mStopTimerDuration);
+                                           &callData->mStopTimerDuration,
+                                           aMethodName == MethodTimeLog);
   }
 
   else if (aMethodName == MethodCount) {
@@ -1361,6 +1383,10 @@ Console::MethodInternal(JSContext* aCx, MethodName aMethodName,
 
     callData->mCountValue = IncreaseCounter(aCx, frame, aData,
                                             callData->mCountLabel);
+  }
+
+  else if (aMethodName == MethodCountReset) {
+    ResetCounter(aCx, aData);
   }
 
   if (NS_IsMainThread()) {
@@ -1589,7 +1615,8 @@ Console::PopulateConsoleNotificationInTheTargetScope(JSContext* aCx,
                                          aData->mStartTimerStatus);
   }
 
-  else if (aData->mMethodName == MethodTimeEnd && !aArguments.IsEmpty()) {
+  else if ((aData->mMethodName == MethodTimeEnd ||
+            aData->mMethodName == MethodTimeLog) && !aArguments.IsEmpty()) {
     event.mTimer = CreateStopTimerValue(aCx, aData->mStopTimerLabel,
                                         aData->mStopTimerDuration,
                                         aData->mStopTimerStatus);
@@ -2043,7 +2070,8 @@ bool
 Console::StopTimer(JSContext* aCx, const JS::Value& aName,
                    DOMHighResTimeStamp aTimestamp,
                    nsAString& aTimerLabel,
-                   double* aTimerDuration)
+                   double* aTimerDuration,
+                   bool aKeep)
 {
   AssertIsOnOwningThread();
   MOZ_ASSERT(aTimerDuration);
@@ -2066,7 +2094,9 @@ Console::StopTimer(JSContext* aCx, const JS::Value& aName,
     return false;
   }
 
-  mTimerRegistry.Remove(key);
+  if (!aKeep) {
+    mTimerRegistry.Remove(key);
+  }
 
   aTimerLabel = key;
   *aTimerDuration = aTimestamp - entry;
@@ -2104,6 +2134,24 @@ Console::ArgumentsToValueList(const Sequence<JS::Value>& aData,
   }
 
   return true;
+}
+
+void
+Console::ResetCounter(JSContext* aCx, const Sequence<JS::Value>& aArguments)
+{
+  AssertIsOnOwningThread();
+
+  ClearException ce(aCx);
+
+  if (aArguments.IsEmpty()) {
+    return;   // a count with no label is kept by its place in the script
+  }
+  JS::Rooted<JS::Value> labelValue(aCx, aArguments[0]);
+  JS::Rooted<JSString*> jsString(aCx, JS::ToString(aCx, labelValue));
+  nsAutoJSString label;
+  if (jsString && label.init(aCx, jsString)) {
+    mCounterRegistry.Remove(label);
+  }
 }
 
 uint32_t

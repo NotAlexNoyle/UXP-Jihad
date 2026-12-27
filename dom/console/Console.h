@@ -90,6 +90,10 @@ public:
   Time(const GlobalObject& aGlobal, const JS::Handle<JS::Value> aTime);
 
   static void
+  TimeLog(const GlobalObject& aGlobal, const JS::Handle<JS::Value> aTime,
+          const Sequence<JS::Value>& aData);
+
+  static void
   TimeEnd(const GlobalObject& aGlobal, const JS::Handle<JS::Value> aTime);
 
   static void
@@ -107,6 +111,9 @@ public:
 
   static void
   Count(const GlobalObject& aGlobal, const Sequence<JS::Value>& aData);
+
+  static void
+  CountReset(const GlobalObject& aGlobal, const Sequence<JS::Value>& aData);
 
   static void
   Clear(const GlobalObject& aGlobal, const Sequence<JS::Value>& aData);
@@ -150,10 +157,12 @@ private:
     MethodGroupCollapsed,
     MethodGroupEnd,
     MethodTime,
+    MethodTimeLog,
     MethodTimeEnd,
     MethodTimeStamp,
     MethodAssert,
     MethodCount,
+    MethodCountReset,
     MethodClear
   };
 
@@ -282,6 +291,7 @@ private:
                         DOMHighResTimeStamp aTimerValue,
                         bool aTimerStatus) const;
 
+  // (aKeep: console.timeLog(), which leaves the timer running.)
   // StopTimer follows the same pattern as StartTimer: it runs on the
   // owning thread and populates aTimerLabel and aTimerDuration, used by
   // CreateStopTimerValue. It returns false if a JS exception is thrown or if
@@ -298,7 +308,8 @@ private:
   StopTimer(JSContext* aCx, const JS::Value& aName,
             DOMHighResTimeStamp aTimestamp,
             nsAString& aTimerLabel,
-            double* aTimerDuration);
+            double* aTimerDuration,
+            bool aKeep);
 
   // This method generates a ConsoleTimerEnd dictionary exposed as JS::Value, or
   // a ConsoleTimerError dictionary if aTimerStatus is false. See StopTimer.
@@ -315,6 +326,10 @@ private:
   bool
   ArgumentsToValueList(const Sequence<JS::Value>& aData,
                        Sequence<JS::Value>& aSequence) const;
+
+  // console.countReset(): the counter with this label begins again.
+  void
+  ResetCounter(JSContext* aCx, const Sequence<JS::Value>& aArguments);
 
   // This method follows the same pattern as StartTimer: its runs on the owning
   // thread and populate aCountLabel, used by CreateCounterValue. Returns
