@@ -608,6 +608,15 @@ public:
   // called when DTLS connects; we only need this once
   nsresult SetDtlsConnected(bool aPrivacyRequested);
 
+  // Called when the DTLS transports, taken together, change state; this is
+  // for RTCPeerConnection.connectionState, which Firefox 59 did not have.
+  void DtlsStateChange(mozilla::dom::PCImplDtlsState aState);
+
+  mozilla::dom::PCImplDtlsState DtlsState() const
+  {
+    return mDtlsState;
+  }
+
   bool HasMedia() const;
 
 #if !defined(MOZILLA_EXTERNAL_LINKAGE)
@@ -710,6 +719,9 @@ private:
   // DTLS
   // this is true if we have been connected ever, see SetDtlsConnected
   bool mDtlsConnected;
+
+  // What the DTLS transports are in, taken together
+  mozilla::dom::PCImplDtlsState mDtlsState;
 
   nsCOMPtr<nsIThread> mThread;
   // TODO: Remove if we ever properly wire PeerConnection for cycle-collection.

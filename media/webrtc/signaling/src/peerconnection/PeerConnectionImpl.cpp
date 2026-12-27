@@ -325,6 +325,7 @@ PeerConnectionImpl::PeerConnectionImpl(const GlobalObject* aGlobal)
   , mIceConnectionState(PCImplIceConnectionState::New)
   , mIceGatheringState(PCImplIceGatheringState::New)
   , mDtlsConnected(false)
+  , mDtlsState(PCImplDtlsState::New)
   , mWindow(nullptr)
 #if !defined(MOZILLA_EXTERNAL_LINKAGE)
   , mCertificate(nullptr)
@@ -2165,6 +2166,24 @@ PeerConnectionImpl::SetDtlsConnected(bool aPrivacyRequested)
   mDtlsConnected = true;
   mPrivacyRequested = mPrivacyRequested || aPrivacyRequested;
   return NS_OK;
+}
+
+void
+PeerConnectionImpl::DtlsStateChange(PCImplDtlsState aState)
+{
+  PC_AUTO_ENTER_API_CALL_VOID_RETURN(false);
+
+  if (mDtlsState == aState) {
+    return;
+  }
+  mDtlsState = aState;
+
+  RefPtr<PeerConnectionObserver> pco = do_QueryObjectReferent(mPCObserver);
+  if (!pco) {
+    return;
+  }
+  JSErrorResult rv;
+  pco->OnStateChange(PCObserverStateType::DtlsState, rv);
 }
 
 #if !defined(MOZILLA_EXTERNAL_LINKAGE)

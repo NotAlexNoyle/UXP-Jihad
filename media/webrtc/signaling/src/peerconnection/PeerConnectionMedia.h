@@ -27,6 +27,7 @@
 #include "ImageLayers.h"
 #include "VideoSegment.h"
 #include "MediaStreamTrack.h"
+#include "mozilla/dom/PeerConnectionImplEnumsBinding.h"
 #endif
 
 #include "TransceiverImpl.h"
@@ -184,10 +185,18 @@ class PeerConnectionMedia : public sigslot::has_slots<> {
                         const RefPtr<TransportFlow> &aFlow);
   void RemoveTransportFlow(int aIndex, bool aRtcp);
   void ConnectDtlsListener_s(const RefPtr<TransportFlow>& aFlow);
+  void DisconnectDtlsListener_s(const RefPtr<TransportFlow>& aFlow);
   void DtlsConnected_s(TransportLayer* aFlow,
                        TransportLayer::State state);
   static void DtlsConnected_m(const std::string& aParentHandle,
                               bool aPrivacyRequested);
+#if !defined(MOZILLA_EXTERNAL_LINKAGE)
+  // What the DTLS transports are in, taken together, for
+  // RTCPeerConnection.connectionState (not in Firefox 59).
+  void UpdateDtlsState_s();
+  static void DtlsStateChange_m(const std::string& aParentHandle,
+                                dom::PCImplDtlsState aState);
+#endif
 
   // Used by PCImpl in a couple of places. Might be good to move that code in
   // here.
@@ -355,6 +364,15 @@ class PeerConnectionMedia : public sigslot::has_slots<> {
 
   // Used to track the state of ice restart
   IceRestartState mIceRestartState;
+
+#if !defined(MOZILLA_EXTERNAL_LINKAGE)
+  // The DTLS layers of our transport flows with their states. STS thread only.
+  std::map<TransportLayer*, TransportLayer::State> mDtlsStates;
+  // The layers that have changed state at least once. STS thread only.
+  std::set<TransportLayer*> mDtlsLayersChanged;
+  // What was last told to the PeerConnectionImpl. STS thread only.
+  dom::PCImplDtlsState mDtlsState;
+#endif
 
   NS_INLINE_DECL_THREADSAFE_REFCOUNTING(PeerConnectionMedia)
 };

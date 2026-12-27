@@ -36,6 +36,17 @@ enum RTCIceConnectionState {
     "closed"
 };
 
+// Not in Firefox 59: derived from the ICE and DTLS transport states, as
+// https://w3c.github.io/webrtc-pc/#rtcpeerconnectionstate-enum says.
+enum RTCPeerConnectionState {
+    "closed",
+    "failed",
+    "disconnected",
+    "new",
+    "connecting",
+    "connected"
+};
+
 dictionary RTCDataChannelInit {
   boolean        ordered = true;
   unsigned short maxPacketLifeTime;
@@ -92,6 +103,7 @@ interface RTCPeerConnection : EventTarget  {
   readonly attribute boolean? canTrickleIceCandidates;
   readonly attribute RTCIceGatheringState iceGatheringState;
   readonly attribute RTCIceConnectionState iceConnectionState;
+  readonly attribute RTCPeerConnectionState connectionState;
   [Pref="media.peerconnection.identity.enabled"]
   readonly attribute Promise<RTCIdentityAssertion> peerIdentity;
   [Pref="media.peerconnection.identity.enabled"]
@@ -136,6 +148,7 @@ interface RTCPeerConnection : EventTarget  {
   attribute EventHandler onremovestream;
   attribute EventHandler oniceconnectionstatechange;
   attribute EventHandler onicegatheringstatechange;
+  attribute EventHandler onconnectionstatechange;
 
   Promise<RTCStatsReport> getStats (optional MediaStreamTrack? selector);
 

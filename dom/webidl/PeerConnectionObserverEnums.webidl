@@ -12,5 +12,6 @@ enum PCObserverStateType {
     "IceGatheringState",
     "SdpState",
     "SipccState",
-    "SignalingState"
+    "SignalingState",
+    "DtlsState"
 };

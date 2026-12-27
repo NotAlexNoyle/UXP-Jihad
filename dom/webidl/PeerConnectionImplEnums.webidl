@@ -39,3 +39,12 @@ enum PCImplIceGatheringState {
   "gathering",
   "complete"
 };
+
+/* What the DTLS transports of a connection are in, taken together */
+enum PCImplDtlsState {
+    "New",
+    "Connecting",
+    "Connected",
+    "Closed",
+    "Failed"
+};

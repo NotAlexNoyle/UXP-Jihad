@@ -93,6 +93,8 @@ interface PeerConnectionImpl  {
   readonly attribute PCImplIceConnectionState iceConnectionState;
   readonly attribute PCImplIceGatheringState iceGatheringState;
   readonly attribute PCImplSignalingState signalingState;
+  /* All DTLS transports taken together, for RTCPeerConnection.connectionState */
+  readonly attribute PCImplDtlsState dtlsState;
   attribute DOMString id;
 
   attribute DOMString peerIdentity;

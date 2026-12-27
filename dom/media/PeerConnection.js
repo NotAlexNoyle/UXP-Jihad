@@ -367,6 +367,7 @@ class RTCPeerConnection {
 
     // States
     this._iceGatheringState = this._iceConnectionState = "new";
+    this._connectionState = "new";
 
     this._hasStunServer = this._hasTurnServer = false;
     this._iceGatheredRelayCandidates = false;
@@ -433,6 +434,7 @@ class RTCPeerConnection {
     this.makeGetterSetterEH("ondatachannel");
     this.makeGetterSetterEH("oniceconnectionstatechange");
     this.makeGetterSetterEH("onicegatheringstatechange");
+    this.makeGetterSetterEH("onconnectionstatechange");
     this.makeGetterSetterEH("onidentityresult");
     this.makeGetterSetterEH("onpeeridentity");
     this.makeGetterSetterEH("onidpassertionerror");
@@ -1294,6 +1296,8 @@ class RTCPeerConnection {
       return;
     }
     this._closed = true;
+    // The specification has this one change with no event.
+    this._connectionState = "closed";
     this.changeIceConnectionState("closed");
     this._localIdp.close();
     this._remoteIdp.close();
@@ -1395,6 +1399,7 @@ class RTCPeerConnection {
   set id(s) { this._impl.id = s; }
   get iceGatheringState() { return this._iceGatheringState; }
   get iceConnectionState() { return this._iceConnectionState; }
+  get connectionState() { return this._connectionState; }
 
   get signalingState() {
     // checking for our local pc closed indication
@@ -1424,6 +1429,38 @@ class RTCPeerConnection {
       this._iceConnectionState = state;
       _globalPCList.notifyLifecycleObservers(this, "iceconnectionstatechange");
       this.dispatchEvent(new this._win.Event("iceconnectionstatechange"));
+      this.updateConnectionState();
+    }
+  }
+
+  // connectionState is not in Firefox 59. It follows from the ICE state and
+  // from the states of the DTLS transports taken together, as
+  // https://w3c.github.io/webrtc-pc/#rtcpeerconnectionstate-enum says:
+  // failed if either failed; disconnected if ICE is; new while both are new
+  // (or closed); connecting while either is still on its way; else connected.
+  updateConnectionState() {
+    if (this._closed || !this._pc) {
+      return;
+    }
+    let ice = this._iceConnectionState;
+    let dtls = this._pc.dtlsState;
+    let state;
+    if (ice == "failed" || dtls == "Failed") {
+      state = "failed";
+    } else if (ice == "disconnected") {
+      state = "disconnected";
+    } else if ((ice == "new" || ice == "closed") &&
+               (dtls == "New" || dtls == "Closed")) {
+      state = "new";
+    } else if (ice == "new" || ice == "checking" ||
+               dtls == "New" || dtls == "Connecting") {
+      state = "connecting";
+    } else {
+      state = "connected";
+    }
+    if (state != this._connectionState) {
+      this._connectionState = state;
+      this.dispatchEvent(new this._win.Event("connectionstatechange"));
     }
   }
 
@@ -1674,6 +1711,10 @@ class PeerConnectionObserver {
 
       case "IceGatheringState":
         this.handleIceGatheringStateChange(this._dompc._pc.iceGatheringState);
+        break;
+
+      case "DtlsState":
+        this._dompc.updateConnectionState();
         break;
 
       default:

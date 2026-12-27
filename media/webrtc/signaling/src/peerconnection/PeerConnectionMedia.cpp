@@ -170,7 +170,11 @@ PeerConnectionMedia::PeerConnectionMedia(PeerConnectionImpl *parent)
       mMainThread(mParent->GetMainThread()),
       mSTSThread(mParent->GetSTSThread()),
       mProxyResolveCompleted(false),
-      mIceRestartState(ICE_RESTART_NONE) {
+      mIceRestartState(ICE_RESTART_NONE)
+#if !defined(MOZILLA_EXTERNAL_LINKAGE)
+      , mDtlsState(dom::PCImplDtlsState::New)
+#endif
+{
 }
 
 PeerConnectionMedia::~PeerConnectionMedia()
@@ -1097,6 +1101,10 @@ PeerConnectionMedia::ShutdownMediaTransport_s()
 
   disconnect_all();
   mTransportFlows.clear();
+#if !defined(MOZILLA_EXTERNAL_LINKAGE)
+  mDtlsStates.clear();
+  mDtlsLayersChanged.clear();
+#endif
   mIceCtxHdlr = nullptr;
 
   mMainThread->Dispatch(WrapRunnable(this, &PeerConnectionMedia::SelfDestruct_m),
@@ -1366,14 +1374,97 @@ PeerConnectionMedia::DtlsConnected_s(TransportLayer *layer,
 {
   MOZ_ASSERT(layer->id() == "dtls");
   TransportLayerDtls* dtlsLayer = static_cast<TransportLayerDtls*>(layer);
-  dtlsLayer->SignalStateChange.disconnect(this);
 
-  bool privacyRequested = (dtlsLayer->GetNegotiatedAlpn() == "c-webrtc");
+#if !defined(MOZILLA_EXTERNAL_LINKAGE)
+  // As before, the first change of a layer is what tells the connection that
+  // DTLS is on its way; the later ones are followed for connectionState.
+  bool first = mDtlsLayersChanged.insert(layer).second;
+  mDtlsStates[layer] = state;
+#else
+  bool first = true;
+  dtlsLayer->SignalStateChange.disconnect(this);
+#endif
+
+  if (first) {
+    bool privacyRequested = (dtlsLayer->GetNegotiatedAlpn() == "c-webrtc");
+    GetMainThread()->Dispatch(
+      WrapRunnableNM(&PeerConnectionMedia::DtlsConnected_m,
+                     mParentHandle, privacyRequested),
+      NS_DISPATCH_NORMAL);
+  }
+
+#if !defined(MOZILLA_EXTERNAL_LINKAGE)
+  UpdateDtlsState_s();
+#endif
+}
+
+#if !defined(MOZILLA_EXTERNAL_LINKAGE)
+void
+PeerConnectionMedia::UpdateDtlsState_s()
+{
+  // https://w3c.github.io/webrtc-pc/#rtcpeerconnectionstate-enum, the DTLS
+  // half of it: failed if any failed; new if all are new or closed (or there
+  // are none); connecting if any is new or connecting; else connected.
+  bool anyFailed = false;
+  bool anyNew = false;
+  bool anyConnecting = false;
+  bool anyOpen = false;
+  bool anyClosed = false;
+  for (const auto& layerAndState : mDtlsStates) {
+    switch (layerAndState.second) {
+      case TransportLayer::TS_NONE:
+      case TransportLayer::TS_INIT:
+        anyNew = true;
+        break;
+      case TransportLayer::TS_CONNECTING:
+        anyConnecting = true;
+        break;
+      case TransportLayer::TS_OPEN:
+        anyOpen = true;
+        break;
+      case TransportLayer::TS_CLOSED:
+        anyClosed = true;
+        break;
+      case TransportLayer::TS_ERROR:
+        anyFailed = true;
+        break;
+    }
+  }
+
+  dom::PCImplDtlsState state;
+  if (anyFailed) {
+    state = dom::PCImplDtlsState::Failed;
+  } else if (!anyConnecting && !anyOpen) {
+    state = (anyClosed && !anyNew) ? dom::PCImplDtlsState::Closed
+                                   : dom::PCImplDtlsState::New;
+  } else if (anyNew || anyConnecting) {
+    state = dom::PCImplDtlsState::Connecting;
+  } else {
+    state = dom::PCImplDtlsState::Connected;
+  }
+
+  if (state == mDtlsState) {
+    return;
+  }
+  mDtlsState = state;
+
   GetMainThread()->Dispatch(
-    WrapRunnableNM(&PeerConnectionMedia::DtlsConnected_m,
-                   mParentHandle, privacyRequested),
+    WrapRunnableNM(&PeerConnectionMedia::DtlsStateChange_m,
+                   mParentHandle, state),
     NS_DISPATCH_NORMAL);
 }
+
+void
+PeerConnectionMedia::DtlsStateChange_m(const std::string& aParentHandle,
+                                       dom::PCImplDtlsState aState)
+{
+  PeerConnectionWrapper pcWrapper(aParentHandle);
+  PeerConnectionImpl* pc = pcWrapper.impl();
+  if (pc) {
+    pc->DtlsStateChange(aState);
+  }
+}
+#endif
 
 void
 PeerConnectionMedia::DtlsConnected_m(const std::string& aParentHandle,
@@ -1404,7 +1495,16 @@ void
 PeerConnectionMedia::RemoveTransportFlow(int aIndex, bool aRtcp)
 {
   int index_inner = GetTransportFlowIndex(aIndex, aRtcp);
-  NS_ProxyRelease(GetSTSThread(), mTransportFlows[index_inner].forget());
+  RefPtr<TransportFlow> flow = mTransportFlows[index_inner].forget();
+  if (!flow) {
+    return;
+  }
+
+  // Stops listening to it, and lets go of it, on STS.
+  GetSTSThread()->Dispatch(
+    WrapRunnable(RefPtr<PeerConnectionMedia>(this),
+                 &PeerConnectionMedia::DisconnectDtlsListener_s, flow),
+    NS_DISPATCH_NORMAL);
 }
 
 void
@@ -1413,6 +1513,27 @@ PeerConnectionMedia::ConnectDtlsListener_s(const RefPtr<TransportFlow>& aFlow)
   TransportLayer* dtls = aFlow->GetLayer(TransportLayerDtls::ID());
   if (dtls) {
     dtls->SignalStateChange.connect(this, &PeerConnectionMedia::DtlsConnected_s);
+#if !defined(MOZILLA_EXTERNAL_LINKAGE)
+    mDtlsStates[dtls] = dtls->state();
+    UpdateDtlsState_s();
+#endif
+  }
+}
+
+void
+PeerConnectionMedia::DisconnectDtlsListener_s(const RefPtr<TransportFlow>& aFlow)
+{
+  TransportLayer* dtls = aFlow->GetLayer(TransportLayerDtls::ID());
+  if (dtls) {
+#if !defined(MOZILLA_EXTERNAL_LINKAGE)
+    if (mDtlsStates.erase(dtls)) {
+      dtls->SignalStateChange.disconnect(this);
+    }
+    mDtlsLayersChanged.erase(dtls);
+    if (mIceCtxHdlr) {
+      UpdateDtlsState_s();
+    }
+#endif
   }
 }
 
