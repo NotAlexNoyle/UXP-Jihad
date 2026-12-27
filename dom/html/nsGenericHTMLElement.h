@@ -177,6 +177,14 @@ public:
                             : NS_LITERAL_STRING("false"),
                 aError);
   }
+  bool Translate() const;
+  void SetTranslate(bool aTranslate, mozilla::ErrorResult& aError)
+  {
+    SetHTMLAttr(nsGkAtoms::translate,
+                aTranslate ? NS_LITERAL_STRING("yes")
+                           : NS_LITERAL_STRING("no"),
+                aError);
+  }
   bool Scrollgrab() const
   {
     return HasFlag(ELEMENT_HAS_SCROLLGRAB);

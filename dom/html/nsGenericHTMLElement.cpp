@@ -3106,3 +3106,25 @@ nsGenericHTMLElement::SetInnerText(const nsAString& aValue)
 
   mb.NodesAdded();
 }
+
+bool
+nsGenericHTMLElement::Translate() const
+{
+  // An element with neither word, or with another one, goes by the elements
+  // around it; the outermost ones are to be translated.
+  static nsIContent::AttrValuesArray strings[] =
+    {&nsGkAtoms::_empty, &nsGkAtoms::yes, &nsGkAtoms::no, nullptr};
+  for (const nsIContent* node = this; node; node = node->GetParent()) {
+    if (node->IsHTMLElement()) {
+      switch (node->FindAttrValueIn(kNameSpaceID_None, nsGkAtoms::translate,
+                                    strings, eIgnoreCase)) {
+        case 0:
+        case 1:
+          return true;
+        case 2:
+          return false;
+      }
+    }
+  }
+  return true;
+}
