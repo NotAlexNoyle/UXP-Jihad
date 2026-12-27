@@ -104,6 +104,8 @@ static_assert(MOZ_ARRAY_LENGTH(nsCSSPseudoClasses::sPseudoClassStates) ==
               "CSSPseudoClassType::MAX is no longer equal to the length of "
               "nsCSSPseudoClasses::sPseudoClassStates");
 
+bool nsCSSPseudoClasses::sDefinedInUse = false;
+
 void nsCSSPseudoClasses::AddRefAtoms()
 {
   NS_RegisterStaticAtoms(CSSPseudoClasses_info);

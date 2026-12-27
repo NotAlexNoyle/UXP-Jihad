@@ -11,7 +11,9 @@
 #include "mozilla/dom/DocGroup.h"
 #include "mozilla/dom/Promise.h"
 #include "nsContentUtils.h"
+#include "nsCSSPseudoClasses.h"
 #include "nsHTMLTags.h"
+#include "nsLayoutUtils.h"
 #include "jsapi.h"
 #include "ShadowRoot.h"
 
@@ -1050,6 +1052,10 @@ CustomElementRegistry::Upgrade(Element* aElement,
 
   // Step 9.
   aElement->SetCustomElementDefinition(aDefinition);
+
+  if (nsCSSPseudoClasses::sDefinedInUse) {
+    nsLayoutUtils::PostRestyleEvent(aElement, eRestyle_Subtree, nsChangeHint(0));
+  }
 }
 
 //-----------------------------------------------------

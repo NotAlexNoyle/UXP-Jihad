@@ -1169,6 +1169,7 @@ protected:
                                               nsIAtom**             aPseudoElement,
                                               nsAtomList**          aPseudoElementArgs,
                                               CSSPseudoElementType* aPseudoElementType);
+  bool NameOfOthers(int32_t& aDataMask, nsCSSSelector& aSelector, bool aPseudoElement, SelectorParsingFlags aFlags);
 
   nsSelectorParsingStatus ParseAttributeSelector(int32_t&       aDataMask,
                                                  nsCSSSelector& aSelector);
@@ -6284,6 +6285,7 @@ CSSParserImpl::ParseSupportsSelector(bool& aConditionMet)
   CSSParserImpl tempParser;
   tempParser.SetStyleSheet(mSheet);
   tempParser.SetChildLoader(mChildLoader);
+  tempParser.mInSupportsCondition = true;
   
   // check support
   SelectorParsingFlags flags = SelectorParsingFlags::eNone;
@@ -7742,6 +7744,64 @@ CSSParserImpl::ParseAttributeSelector(int32_t&       aDataMask,
 //
 // Parse pseudo-classes and pseudo-elements
 //
+// A name other engines know and pages write, which this one has nothing for. One name refused drops its whole list, with the
+// declarations ("*, ::after, ::before, ::backdrop, ::file-selector-button { ... }" is the reset of Tailwind 4), and
+// matches() throws for it. The token is the name; true when it is dealt with.
+bool
+CSSParserImpl::NameOfOthers(int32_t& aDataMask, nsCSSSelector& aSelector,
+                            bool aPseudoElement, SelectorParsingFlags aFlags)
+{
+  const nsString& name = mToken.mIdent;
+  const bool function = eCSSToken_Function == mToken.mType;
+  if (!aPseudoElement) {
+    if (function || aSelector.IsPseudoElement()) {
+      return false;
+    }
+    if (name.LowerCaseEqualsLiteral("popover-open")) {
+      // The popover attribute is Jihad's web-compat script's; this class says that one is shown.
+      aDataMask |= SEL_MASK_CLASS;
+      aSelector.AddClass(NS_LITERAL_STRING("jihad-popover-open"));
+      return true;
+    }
+    if (name.LowerCaseEqualsLiteral("open")) {
+      aDataMask |= SEL_MASK_ATTRIB;
+      aSelector.AddAttribute(kNameSpaceID_None, NS_LITERAL_STRING("open"));
+      return true;
+    }
+    if (!name.LowerCaseEqualsLiteral("picture-in-picture") &&
+        !name.LowerCaseEqualsLiteral("active-view-transition")) {
+      return false;
+    }
+  } else {
+    static const char* const kNames[] = {
+      "marker", "file-selector-button", "target-text", "highlight", "details-content", "cue", "cue-region",
+      "spelling-error", "grammar-error", "search-text", "view-transition", "view-transition-group",
+      "view-transition-image-pair", "view-transition-new", "view-transition-old", "picker", "picker-icon",
+      "checkmark", "scroll-marker", "scroll-marker-group", "scroll-button", "column" };
+    // As other engines do it, a name that begins with -webkit- is taken whatever follows.
+    bool known = !function && StringBeginsWith(name, NS_LITERAL_STRING("-webkit-"),
+                                               nsCaseInsensitiveStringComparator());
+    for (size_t i = 0; !known && i < ArrayLength(kNames); ++i) {
+      known = name.LowerCaseEqualsASCII(kNames[i]);
+    }
+    // "@supports selector(::marker)" asks whether it is drawn, and it is not. Where no pseudo-element may stand, none may.
+    if (!known || mInSupportsCondition ||
+        (aFlags & (SelectorParsingFlags::eDisallowPseudoElements | SelectorParsingFlags::eIsNegated))) {
+      return false;
+    }
+  }
+  if (function) {
+    SkipUntil(')');
+  }
+  if (aFlags & SelectorParsingFlags::eForceEmptyList) {
+    return true;
+  }
+  // The selector is right and matches nothing: an empty :is().
+  aDataMask |= SEL_MASK_PCLASS;
+  aSelector.AddPseudoClass(CSSPseudoClassType::is, new nsCSSSelectorList());
+  return true;
+}
+
 CSSParserImpl::nsSelectorParsingStatus
 CSSParserImpl::ParsePseudoSelector(int32_t&              aDataMask,
                                    nsCSSSelector&        aSelector,
@@ -7785,6 +7845,18 @@ CSSParserImpl::ParsePseudoSelector(int32_t&              aDataMask,
   buffer.Append(char16_t(':'));
   buffer.Append(mToken.mIdent);
   nsContentUtils::ASCIIToLower(buffer);
+  if (!parsingPseudoElement) {
+    // Names of other engines for what this one has under a name of its own.
+    static const char* const kSame[][2] = {
+      { ":-webkit-any-link", ":any-link" }, { ":-webkit-full-screen", ":fullscreen" }, { ":-webkit-autofill", ":autofill" },
+      { ":-webkit-any", ":-moz-any" }, { ":user-invalid", ":-moz-ui-invalid" }, { ":user-valid", ":-moz-ui-valid" } };
+    for (size_t i = 0; i < ArrayLength(kSame); ++i) {
+      if (buffer.EqualsASCII(kSame[i][0])) {
+        buffer.AssignASCII(kSame[i][1]);
+        break;
+      }
+    }
+  }
   nsCOMPtr<nsIAtom> pseudo = NS_Atomize(buffer);
 
   // stash away some info about this pseudo so we only have to get it once.
@@ -7864,7 +7936,14 @@ CSSParserImpl::ParsePseudoSelector(int32_t&              aDataMask,
   NS_ASSERTION(isPseudoClass + isPseudoElement + isAnonBox <= 1,
                "Shouldn't be more than one of these");
 
+  if (pseudoClassType == CSSPseudoClassType::defined) {
+    nsCSSPseudoClasses::sDefinedInUse = true;
+  }
+
   if (!isPseudoClass && !isPseudoElement && !isAnonBox) {
+    if (NameOfOthers(aDataMask, aSelector, parsingPseudoElement, aFlags)) {
+      return eSelectorParsingStatus_Continue;
+    }
     // Not a pseudo-class, not a pseudo-element.... forget it
     REPORT_UNEXPECTED_TOKEN(PEPseudoSelUnknown);
     UngetToken();

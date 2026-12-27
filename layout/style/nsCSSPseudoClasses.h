@@ -53,6 +53,9 @@ class nsCSSPseudoClasses
   typedef mozilla::CSSEnabledState EnabledState;
 
 public:
+  // Whether a selector with :defined was ever read: an element that gets its class then has its style asked again.
+  static bool sDefinedInUse;
+
   static void AddRefAtoms();
 
   static Type GetPseudoType(nsIAtom* aAtom, EnabledState aEnabledState);

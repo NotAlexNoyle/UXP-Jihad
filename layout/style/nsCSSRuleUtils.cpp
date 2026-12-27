@@ -5,6 +5,7 @@
 
 #include "nsCSSRuleUtils.h"
 
+#include "mozilla/dom/CustomElementRegistry.h"
 #include "mozilla/dom/Element.h"
 #include "mozilla/dom/HTMLSlotElement.h"
 #include "mozilla/dom/ShadowRoot.h"
@@ -1229,6 +1230,15 @@ nsCSSRuleUtils::SelectorMatches(Element* aElement,
           const nsAttrValue* val = aElement->GetParsedAttr(nsGkAtoms::border);
           if (!val || (val->Type() == nsAttrValue::eInteger &&
                        val->GetIntegerValue() == 0)) {
+            return false;
+          }
+        } break;
+
+        case CSSPseudoClassType::defined: {
+          CustomElementData* data = aElement->GetCustomElementData();
+          if (data ? data->mState != CustomElementData::State::eCustom
+                   : (aElement->IsHTMLElement() &&
+                      nsContentUtils::IsCustomElementName(aElement->NodeInfo()->NameAtom()))) {
             return false;
           }
         } break;
