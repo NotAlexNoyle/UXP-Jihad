@@ -734,6 +734,14 @@ static void printSize(char * aDesc, nscoord aSize)
 //-- Main Reflow for the Combobox
 //-------------------------------------------------------------------
 
+// The arrow's button is as wide as a scrollbar, and where scrollbars are a thin line it was that thin line: a list looked like a plain
+// field. Never less than a scrollbar's usual width.
+static nscoord
+ArrowISize(nscoord aScrollbarISize)
+{
+  return std::max(aScrollbarISize, nsPresContext::CSSPixelsToAppUnits(17));
+}
+
 nscoord
 nsComboboxControlFrame::GetIntrinsicISize(nsRenderingContext* aRenderingContext,
                                           nsLayoutUtils::IntrinsicISizeType aType)
@@ -782,7 +790,7 @@ nsComboboxControlFrame::GetIntrinsicISize(nsRenderingContext* aRenderingContext,
   if ((!IsThemed() ||
        presContext->GetTheme()->ThemeNeedsComboboxDropmarker()) &&
       StyleDisplay()->mAppearance != NS_THEME_NONE) {
-    displayISize += scrollbarWidth;
+    displayISize += ArrowISize(scrollbarWidth);
   }
 
   return displayISize;
@@ -870,8 +878,8 @@ nsComboboxControlFrame::Reflow(nsPresContext*          aPresContext,
   else {
     nsIScrollableFrame* scrollable = do_QueryFrame(mListControlFrame);
     NS_ASSERTION(scrollable, "List must be a scrollable frame");
-    buttonISize = scrollable->GetNondisappearingScrollbarWidth(
-      PresContext(), aReflowInput.mRenderingContext, wm);
+    buttonISize = ArrowISize(scrollable->GetNondisappearingScrollbarWidth(
+      PresContext(), aReflowInput.mRenderingContext, wm));
     if (buttonISize > aReflowInput.ComputedISize()) {
       buttonISize = 0;
     }
