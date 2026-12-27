@@ -17,6 +17,13 @@
 
 // Duplicated in fsm.def
 #define WEBRTC_DATACHANNEL_STREAMS_DEFAULT 256
+// Do not change this value!
+#define WEBRTC_DATACHANNEL_PORT_DEFAULT 5000
+// What goes into a=max-message-size. This data channel has no way of taking
+// a message in pieces of its own (Mozilla's bug 979417 is not here), so it
+// names the size every peer may assume when the attribute is missing.
+#define WEBRTC_DATACHANNEL_MAX_MESSAGE_SIZE_LOCAL 65536
+#define WEBRTC_DATACHANNEL_MAX_MESSAGE_SIZE_REMOTE_DEFAULT 65536
 
 #define DATA_CHANNEL_PPID_CONTROL        50
 #define DATA_CHANNEL_PPID_BINARY         52

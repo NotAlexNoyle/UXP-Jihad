@@ -87,38 +87,22 @@ class MediaPipeline : public sigslot::has_slots<> {
                 Direction direction,
                 nsCOMPtr<nsIEventTarget> main_thread,
                 nsCOMPtr<nsIEventTarget> sts_thread,
-                const std::string& track_id,
-                int level,
-                RefPtr<MediaSessionConduit> conduit,
-                RefPtr<TransportFlow> rtp_transport,
-                RefPtr<TransportFlow> rtcp_transport,
-                nsAutoPtr<MediaPipelineFilter> filter);
+                RefPtr<MediaSessionConduit> conduit);
 
-  // Must be called on the STS thread.  Must be called after ShutdownMedia_m().
-  void DetachTransport_s();
+  virtual void Start() = 0;
+  virtual void Stop() = 0;
+  virtual void DetachMedia() {}
+
+  void SetLevel(size_t level) { level_ = static_cast<int>(level); }
 
   // Must be called on the main thread.
-  void ShutdownMedia_m()
-  {
-    ASSERT_ON_THREAD(main_thread_);
+  void Shutdown_m();
 
-    if (direction_ == RECEIVE) {
-      conduit_->StopReceiving();
-    } else {
-      conduit_->StopTransmitting();
-    }
-    DetachMedia();
-  }
-
-  virtual nsresult Init();
-
-  void UpdateTransport_m(int level,
-                         RefPtr<TransportFlow> rtp_transport,
+  void UpdateTransport_m(RefPtr<TransportFlow> rtp_transport,
                          RefPtr<TransportFlow> rtcp_transport,
                          nsAutoPtr<MediaPipelineFilter> filter);
 
-  void UpdateTransport_s(int level,
-                         RefPtr<TransportFlow> rtp_transport,
+  void UpdateTransport_s(RefPtr<TransportFlow> rtp_transport,
                          RefPtr<TransportFlow> rtcp_transport,
                          nsAutoPtr<MediaPipelineFilter> filter);
 
@@ -128,8 +112,7 @@ class MediaPipeline : public sigslot::has_slots<> {
   void SelectSsrc_s(size_t ssrc_index);
 
   virtual Direction direction() const { return direction_; }
-  virtual const std::string& trackid() const { return track_id_; }
-  virtual int level() const { return level_; }
+  int level() const { return level_; }
   virtual bool IsVideo() const = 0;
 
   bool IsDoingRtcpMux() const {
@@ -157,7 +140,6 @@ class MediaPipeline : public sigslot::has_slots<> {
 
  protected:
   virtual ~MediaPipeline();
-  virtual void DetachMedia() {}
   nsresult AttachTransport_s();
 
   // Separate class to allow ref counting
@@ -179,7 +161,8 @@ class MediaPipeline : public sigslot::has_slots<> {
     nsresult SendRtpRtcpPacket_s(nsAutoPtr<DataBuffer> data,
                                  bool is_rtp);
 
-    MediaPipeline *pipeline_;  // Raw pointer to avoid cycles
+    // Creates a cycle, which we break with Detach
+    RefPtr<MediaPipeline> pipeline_;
     nsCOMPtr<nsIEventTarget> sts_thread_;
   };
   friend class PipelineTransport;
@@ -190,7 +173,6 @@ class MediaPipeline : public sigslot::has_slots<> {
         transport_(flow),
         state_(MP_CONNECTING),
         type_(type) {
-        MOZ_ASSERT(flow);
       }
 
       void Detach()
@@ -236,10 +218,6 @@ class MediaPipeline : public sigslot::has_slots<> {
                       size_t len);
 
   Direction direction_;
-  std::string track_id_;        // The track on the stream.
-                                // Written on the main thread.
-                                // Used on STS and MediaStreamGraph threads.
-                                // Not used outside initialization in MediaPipelineTransmit
   // The m-line index (starting at 0, to match convention) Atomic because
   // this value is updated from STS, but read on main, and we don't want to
   // bother with dispatches just to get an int occasionally.
@@ -256,8 +234,7 @@ class MediaPipeline : public sigslot::has_slots<> {
   nsCOMPtr<nsIEventTarget> main_thread_;
   nsCOMPtr<nsIEventTarget> sts_thread_;
 
-  // Created on Init. Referenced by the conduit and eventually
-  // destroyed on the STS thread.
+  // Created in c'tor. Referenced by the conduit.
   RefPtr<PipelineTransport> transport_;
 
   // Only safe to access from STS thread.
@@ -271,18 +248,18 @@ class MediaPipeline : public sigslot::has_slots<> {
 
   std::vector<uint32_t> ssrcs_received_;
 
-  // Written on Init. Read on STS thread.
+  // Written in c'tor. Read on STS thread.
   std::string pc_;
   std::string description_;
 
-  // Written on Init, all following accesses are on the STS thread.
+  // Written in c'tor, all following accesses are on the STS thread.
   nsAutoPtr<MediaPipelineFilter> filter_;
   nsAutoPtr<webrtc::RtpHeaderParser> rtp_parser_;
 
  private:
-  nsresult Init_s();
-
   bool IsRtp(const unsigned char *data, size_t len);
+  // Must be called on the STS thread.  Must be called after DetachMedia().
+  void DetachTransport_s();
 };
 
 class ConduitDeleteEvent: public Runnable
@@ -305,18 +282,12 @@ public:
   MediaPipelineTransmit(const std::string& pc,
                         nsCOMPtr<nsIEventTarget> main_thread,
                         nsCOMPtr<nsIEventTarget> sts_thread,
+                        bool is_video,
                         dom::MediaStreamTrack* domtrack,
-                        const std::string& track_id,
-                        int level,
-                        RefPtr<MediaSessionConduit> conduit,
-                        RefPtr<TransportFlow> rtp_transport,
-                        RefPtr<TransportFlow> rtcp_transport,
-                        nsAutoPtr<MediaPipelineFilter> filter);
+                        RefPtr<MediaSessionConduit> conduit);
 
-  // Initialize (stuff here may fail)
-  nsresult Init() override;
-
-  virtual void AttachToTrack(const std::string& track_id);
+  void Start() override;
+  void Stop() override;
 
   // written and used from MainThread
   bool IsVideo() const override;
@@ -340,7 +311,7 @@ public:
   // In non-compliance with the likely final spec, allow the new
   // track to be part of a different stream (since we don't support
   // multiple tracks of a type in a stream yet).  bug 1056650
-  virtual nsresult ReplaceTrack(dom::MediaStreamTrack& domtrack);
+  virtual nsresult ReplaceTrack(RefPtr<dom::MediaStreamTrack>& domtrack);
 
   // Separate classes to allow ref counting
   class PipelineListener;
@@ -349,6 +320,8 @@ public:
  protected:
   ~MediaPipelineTransmit();
 
+  void SetDescription();
+
  private:
   RefPtr<PipelineListener> listener_;
   RefPtr<AudioProxyThread> audio_processing_;
@@ -356,25 +329,21 @@ public:
   RefPtr<VideoFrameFeeder> feeder_;
   RefPtr<VideoFrameConverter> converter_;
 #endif
-  dom::MediaStreamTrack* domtrack_;
+  bool is_video_;
+  RefPtr<dom::MediaStreamTrack> domtrack_;
+  bool transmitting_;
 };
 
 
 // A specialization of pipeline for reading from the network and
-// rendering video.
+// rendering media.
 class MediaPipelineReceive : public MediaPipeline {
  public:
   // Set rtcp_transport to nullptr to use rtcp-mux
   MediaPipelineReceive(const std::string& pc,
                        nsCOMPtr<nsIEventTarget> main_thread,
                        nsCOMPtr<nsIEventTarget> sts_thread,
-                       SourceMediaStream *stream,
-                       const std::string& track_id,
-                       int level,
-                       RefPtr<MediaSessionConduit> conduit,
-                       RefPtr<TransportFlow> rtp_transport,
-                       RefPtr<TransportFlow> rtcp_transport,
-                       nsAutoPtr<MediaPipelineFilter> filter);
+                       RefPtr<MediaSessionConduit> conduit);
 
   int segments_added() const { return segments_added_; }
 
@@ -386,7 +355,6 @@ class MediaPipelineReceive : public MediaPipeline {
  protected:
   ~MediaPipelineReceive();
 
-  RefPtr<SourceMediaStream> stream_;
   int segments_added_;
 
  private:
@@ -400,28 +368,19 @@ class MediaPipelineReceiveAudio : public MediaPipelineReceive {
   MediaPipelineReceiveAudio(const std::string& pc,
                             nsCOMPtr<nsIEventTarget> main_thread,
                             nsCOMPtr<nsIEventTarget> sts_thread,
-                            SourceMediaStream* stream,
-                            // This comes from an msid attribute. Everywhere
-                            // but MediaStreamGraph uses this.
-                            const std::string& media_stream_track_id,
-                            // This is an integer identifier that is only
-                            // unique within a single DOMMediaStream, which is
-                            // used by MediaStreamGraph
-                            TrackID numeric_track_id,
-                            int level,
                             RefPtr<AudioSessionConduit> conduit,
-                            RefPtr<TransportFlow> rtp_transport,
-                            RefPtr<TransportFlow> rtcp_transport,
-                            nsAutoPtr<MediaPipelineFilter> filter);
+                            SourceMediaStream* aStream);
 
   void DetachMedia() override;
 
-  nsresult Init() override;
   bool IsVideo() const override { return false; }
 
 #ifndef USE_FAKE_MEDIA_STREAMS
   void SetPrincipalHandle_m(const PrincipalHandle& principal_handle) override;
 #endif // USE_FAKE_MEDIA_STREAMS
+
+  void Start() override;
+  void Stop() override;
 
  private:
   // Separate class to allow ref counting
@@ -438,29 +397,20 @@ class MediaPipelineReceiveVideo : public MediaPipelineReceive {
   MediaPipelineReceiveVideo(const std::string& pc,
                             nsCOMPtr<nsIEventTarget> main_thread,
                             nsCOMPtr<nsIEventTarget> sts_thread,
-                            SourceMediaStream *stream,
-                            // This comes from an msid attribute. Everywhere
-                            // but MediaStreamGraph uses this.
-                            const std::string& media_stream_track_id,
-                            // This is an integer identifier that is only
-                            // unique within a single DOMMediaStream, which is
-                            // used by MediaStreamGraph
-                            TrackID numeric_track_id,
-                            int level,
                             RefPtr<VideoSessionConduit> conduit,
-                            RefPtr<TransportFlow> rtp_transport,
-                            RefPtr<TransportFlow> rtcp_transport,
-                            nsAutoPtr<MediaPipelineFilter> filter);
+                            SourceMediaStream* aStream);
 
   // Called on the main thread.
   void DetachMedia() override;
 
-  nsresult Init() override;
   bool IsVideo() const override { return true; }
 
 #ifndef USE_FAKE_MEDIA_STREAMS
   void SetPrincipalHandle_m(const PrincipalHandle& principal_handle) override;
 #endif // USE_FAKE_MEDIA_STREAMS
+
+  void Start() override;
+  void Stop() override;
 
  private:
   class PipelineRenderer;

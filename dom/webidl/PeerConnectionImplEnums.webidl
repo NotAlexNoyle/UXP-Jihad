@@ -39,4 +39,3 @@ enum PCImplIceGatheringState {
   "gathering",
   "complete"
 };
-

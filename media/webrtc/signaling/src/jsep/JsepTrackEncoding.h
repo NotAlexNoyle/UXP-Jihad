@@ -1,4 +1,5 @@
 /* -*- Mode: C++; tab-width: 8; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
+/* vim: set ts=2 et sw=2 tw=80: */
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -18,6 +19,16 @@ namespace mozilla {
 class JsepTrackEncoding
 {
 public:
+  JsepTrackEncoding() = default;
+  JsepTrackEncoding(const JsepTrackEncoding& orig) :
+    mConstraints(orig.mConstraints),
+    mRid(orig.mRid)
+  {
+    for (const JsepCodecDescription* codec : orig.mCodecs.values) {
+      mCodecs.values.push_back(codec->Clone());
+    }
+  }
+
   const std::vector<JsepCodecDescription*>& GetCodecs() const
   {
     return mCodecs.values;
@@ -36,16 +47,6 @@ public:
       }
     }
     return false;
-  }
-
-  void UpdateMaxBitrate(const SdpMediaSection& remote)
-  {
-    uint32_t tias = remote.GetBandwidth("TIAS");
-    // select minimum of the two which is not zero
-    mConstraints.maxBr = std::min(tias ? tias : mConstraints.maxBr,
-                                  mConstraints.maxBr ? mConstraints.maxBr :
-                                                       tias);
-    // TODO add support for b=AS if TIAS is not set (bug 976521)
   }
 
   EncodingConstraints mConstraints;

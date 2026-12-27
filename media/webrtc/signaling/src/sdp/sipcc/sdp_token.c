@@ -1162,11 +1162,15 @@ sdp_result_e sdp_parse_media (sdp_t *sdp_p, uint16_t level, const char *ptr)
     }
     port_ptr = port;
     for (i=0; i < SDP_MAX_PORT_PARAMS; i++) {
-          num[i] = sdp_getnextnumtok(port_ptr, (const char **)&port_ptr,
-                                     "/ \t", &result);
-          if (result != SDP_SUCCESS) {
-              break;
-          }
+        if (sdp_getchoosetok(port_ptr, &port_ptr, "/ \t", &result) == TRUE) {
+            num[i] = SDP_CHOOSE_PARAM;
+        } else {
+            num[i] = sdp_getnextnumtok(port_ptr, (const char **)&port_ptr,
+                                       "/ \t", &result);
+            if (result != SDP_SUCCESS) {
+                break;
+            }
+        }
         num_port_params++;
     }
 
@@ -1186,17 +1190,6 @@ sdp_result_e sdp_parse_media (sdp_t *sdp_p, uint16_t level, const char *ptr)
                         sdp_transport[i].strlen) == 0) {
             mca_p->transport = (sdp_transport_e)i;
             break;
-        }
-    }
-
-    /* TODO(ehugg): Remove this next block when backward
-       compatibility with versions earlier than FF24
-       is no longer required.  See Bug 886134 */
-#define DATACHANNEL_OLD_TRANSPORT "SCTP/DTLS"
-    if (mca_p->transport == SDP_TRANSPORT_UNSUPPORTED) {
-        if (cpr_strncasecmp(tmp, DATACHANNEL_OLD_TRANSPORT,
-            strlen(DATACHANNEL_OLD_TRANSPORT)) == 0) {
-            mca_p->transport = SDP_TRANSPORT_DTLSSCTP;
         }
     }
 
@@ -1228,7 +1221,9 @@ sdp_result_e sdp_parse_media (sdp_t *sdp_p, uint16_t level, const char *ptr)
             (mca_p->transport == SDP_TRANSPORT_UDPTL) ||
             (mca_p->transport == SDP_TRANSPORT_UDPSPRT) ||
             (mca_p->transport == SDP_TRANSPORT_LOCAL) ||
-            (mca_p->transport == SDP_TRANSPORT_DTLSSCTP)) {
+            (mca_p->transport == SDP_TRANSPORT_DTLSSCTP) ||
+            (mca_p->transport == SDP_TRANSPORT_UDPDTLSSCTP) ||
+            (mca_p->transport == SDP_TRANSPORT_TCPDTLSSCTP)) {
             /* Port format is simply <port>.  Make sure that either
              * the choose param is allowed or that the choose value
              * wasn't specified.
@@ -1380,7 +1375,9 @@ sdp_result_e sdp_parse_media (sdp_t *sdp_p, uint16_t level, const char *ptr)
             return (SDP_INVALID_PARAMETER);
         }
     /* Parse DTLS/SCTP port */
-    } else if (mca_p->transport == SDP_TRANSPORT_DTLSSCTP) {
+    } else if ((mca_p->transport == SDP_TRANSPORT_DTLSSCTP) ||
+               (mca_p->transport == SDP_TRANSPORT_UDPDTLSSCTP) ||
+               (mca_p->transport == SDP_TRANSPORT_TCPDTLSSCTP)) {
         ptr = sdp_getnextstrtok(ptr, port, sizeof(port), " \t", &result);
         if (result != SDP_SUCCESS) {
             sdp_parse_error(sdp_p,
@@ -1392,7 +1389,21 @@ sdp_result_e sdp_parse_media (sdp_t *sdp_p, uint16_t level, const char *ptr)
         }
         port_ptr = port;
 
-        {
+        if ((mca_p->transport == SDP_TRANSPORT_UDPDTLSSCTP) ||
+            (mca_p->transport == SDP_TRANSPORT_TCPDTLSSCTP)) {
+            if (cpr_strncasecmp(port_ptr, "webrtc-datachannel",
+                                sizeof("webrtc-datachannel")) != 0) {
+                sdp_parse_error(sdp_p,
+                    "%s No webrtc-datachannel token in m= media line, "
+                    "parse failed.", sdp_p->debug_str);
+                SDP_FREE(mca_p);
+                sdp_p->conf_p->num_invalid_param++;
+                return (SDP_INVALID_PARAMETER);
+            }
+            mca_p->sctp_fmt = SDP_SCTP_MEDIA_FMT_WEBRTC_DATACHANNEL;
+        } else if (sdp_getchoosetok(port_ptr, &port_ptr, "/ \t", &result)) {
+            sctp_port = SDP_CHOOSE_PARAM;
+        } else {
             sctp_port = sdp_getnextnumtok(port_ptr, (const char **)&port_ptr,
                                            "/ \t", &result);
             if (result != SDP_SUCCESS) {

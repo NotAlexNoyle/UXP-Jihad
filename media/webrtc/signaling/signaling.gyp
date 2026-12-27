@@ -114,14 +114,15 @@
         './src/common/time_profiling/timecard.c',
         './src/common/time_profiling/timecard.h',
         # PeerConnection
-        './src/peerconnection/MediaPipelineFactory.cpp',
-        './src/peerconnection/MediaPipelineFactory.h',
         './src/peerconnection/PeerConnectionCtx.cpp',
         './src/peerconnection/PeerConnectionCtx.h',
         './src/peerconnection/PeerConnectionImpl.cpp',
         './src/peerconnection/PeerConnectionImpl.h',
         './src/peerconnection/PeerConnectionMedia.cpp',
         './src/peerconnection/PeerConnectionMedia.h',
+        './src/peerconnection/RemoteTrackSource.h',
+        './src/peerconnection/TransceiverImpl.cpp',
+        './src/peerconnection/TransceiverImpl.h',
         # Media pipeline
         './src/mediapipeline/MediaPipeline.h',
         './src/mediapipeline/MediaPipeline.cpp',
@@ -171,7 +172,10 @@
          './src/jsep/JsepTrack.cpp',
          './src/jsep/JsepTrack.h',
          './src/jsep/JsepTrackEncoding.h',
-         './src/jsep/JsepTransport.h'
+         './src/jsep/JsepTransceiver.h',
+         './src/jsep/JsepTransport.h',
+         './src/jsep/SsrcGenerator.cpp',
+         './src/jsep/SsrcGenerator.h'
       ],
 
       #
@@ -224,8 +228,6 @@
             'MOZILLA_INTERNAL_API',
           ],
           'sources': [
-            './src/peerconnection/MediaStreamList.cpp',
-            './src/peerconnection/MediaStreamList.h',
             './src/peerconnection/WebrtcGlobalInformation.cpp',
             './src/peerconnection/WebrtcGlobalInformation.h',
           ],
