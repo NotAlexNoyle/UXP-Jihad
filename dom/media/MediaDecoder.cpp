@@ -1192,7 +1192,13 @@ MediaDecoder::ChangeState(PlayState aState)
   if (mPlayState == PLAY_STATE_PLAYING) {
     ConstructMediaTracks();
   } else if (IsEnded()) {
-    RemoveMediaTracks();
+    // Only what a stream captured from this film needs: its tracks end with the
+    // film and are made again. Otherwise the lists live as long as the film
+    // does, with what the page chose (HTML, "media resource-specific text").
+    HTMLMediaElement* element = mOwner->GetMediaElement();
+    if (element && element->HasCapturedStreams()) {
+      RemoveMediaTracks();
+    }
   }
 }
 

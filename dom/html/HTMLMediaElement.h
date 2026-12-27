@@ -666,6 +666,11 @@ public:
    * Ensures any MediaStreamTracks captured from a MediaDecoder are ended.
    */
   void EndPreCreatedCapturedDecoderTracks();
+  bool HasCapturedStreams() const { return !mOutputStreams.IsEmpty(); }
+
+  // The page chose none of the picture tracks: nothing of the film is drawn.
+  void SetPictureOff(bool aOff);
+  bool PictureOff() const { return mPictureOff; }
 
   void MozGetMetadata(JSContext* aCx, JS::MutableHandle<JSObject*> aResult,
                       ErrorResult& aRv);
@@ -1660,6 +1665,9 @@ protected:
   // enough if we ever expand the ability of supporting multi-tracks video
   // playback.
   bool mDisableVideo;
+
+  // See SetPictureOff.
+  bool mPictureOff = false;
 
   // An agent used to join audio channel service and its life cycle would equal
   // to media element.

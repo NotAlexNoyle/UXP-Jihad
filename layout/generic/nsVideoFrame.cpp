@@ -197,7 +197,7 @@ nsVideoFrame::BuildLayer(nsDisplayListBuilder* aBuilder,
 
   nsIntSize videoSizeInPx;
   if (NS_FAILED(element->GetVideoSize(&videoSizeInPx)) ||
-      area.IsEmpty()) {
+      area.IsEmpty() || element->PictureOff()) {
     return nullptr;
   }
 

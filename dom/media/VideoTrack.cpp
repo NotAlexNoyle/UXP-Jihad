@@ -81,6 +81,7 @@ VideoTrack::SetEnabledInternal(bool aEnabled, int aFlags)
     HTMLMediaElement* element = mList->GetMediaElement();
     if (element) {
       element->NotifyMediaTrackEnabled(this);
+      element->SetPictureOff(false);
     }
   } else {
     list.mSelectedIndex = -1;
@@ -88,6 +89,9 @@ VideoTrack::SetEnabledInternal(bool aEnabled, int aFlags)
     HTMLMediaElement* element = mList->GetMediaElement();
     if (element) {
       element->NotifyMediaTrackDisabled(this);
+      if (!(aFlags & MediaTrack::FIRE_NO_EVENTS)) {   // by the page, not with the end of the list
+        element->SetPictureOff(true);
+      }
     }
   }
 

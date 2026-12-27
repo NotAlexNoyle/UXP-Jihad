@@ -1119,6 +1119,7 @@ void HTMLMediaElement::AbortExistingLoads()
 
   bool fireTimeUpdate = false;
 
+  SetPictureOff(false);
   // We need to remove StreamSizeListener before VideoTracks get emptied.
   if (mMediaStreamSizeListener) {
     mSelectedVideoStreamTrack->RemoveDirectListener(mMediaStreamSizeListener);
@@ -1436,6 +1437,17 @@ void HTMLMediaElement::NotifyLoadError()
     QueueLoadFromSourceTask();
   } else {
     NS_WARNING("Should know the source we were loading from!");
+  }
+}
+
+void HTMLMediaElement::SetPictureOff(bool aOff)
+{
+  if (mPictureOff == aOff) {
+    return;
+  }
+  mPictureOff = aOff;
+  if (nsIFrame* frame = GetPrimaryFrame()) {
+    frame->InvalidateFrameSubtree();
   }
 }
 
