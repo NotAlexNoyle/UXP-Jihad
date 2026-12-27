@@ -1091,6 +1091,14 @@ static void StoreLongTermICEStatisticsImpl_m(
 
   PeerConnectionCtx *ctx = GetPeerConnectionCtx();
   if (ctx) {
+    // Jihad: about:webrtc shows the closed connections of this run. Upstream
+    // keeps every one of them, with both descriptions, for as long as the
+    // engine runs; the last few are enough, and the rest is memory.
+    static const size_t kClosedPeerConnectionsKept = 16;
+    while (ctx->mStatsForClosedPeerConnections.Length() >=
+           kClosedPeerConnectionsKept) {
+      ctx->mStatsForClosedPeerConnections.RemoveElementAt(0);
+    }
     ctx->mStatsForClosedPeerConnections.AppendElement(*query->report, fallible);
   }
 }
