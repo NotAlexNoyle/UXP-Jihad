@@ -284,6 +284,14 @@ public:
   /* Stop the device and release the corresponding MediaStream */
   virtual nsresult Stop(SourceMediaStream *aSource, TrackID aID) = 0;
 
+  /* The page that has this stream went out of view (true) or came back
+   * (false). Meanwhile the stream gets silence or black from NotifyPull, its
+   * track lives on, and the device rests while no stream in view has it. */
+  virtual nsresult SetAway(SourceMediaStream* aSource, TrackID aID, bool aAway)
+  {
+    return NS_OK;
+  }
+
   /* Restart with new capability */
   virtual nsresult Restart(AllocationHandle* aHandle,
                            const dom::MediaTrackConstraints& aConstraints,

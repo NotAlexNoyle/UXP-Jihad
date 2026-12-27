@@ -220,6 +220,11 @@ public:
 
   void StopSharing();
 
+  // The page went out of view, or came back: its devices rest meanwhile.
+  void SetAway(bool aAway);
+  void SendAway();
+  bool IsAway() const { return mAway; }
+
   void StopTrack(TrackID aID);
 
   void NotifyChromeOfTrackStops();
@@ -428,6 +433,9 @@ private:
   // MainThread only.
   bool mVideoStopPending;
 
+  // The page is out of view (MainThread only).
+  bool mAway = false;
+
   // true if we have scheduled a task to notify chrome in the next stable state.
   // The task will reset this to false. MainThread only.
   bool mChromeNotificationTaskPosted;
@@ -559,6 +567,18 @@ public:
           // event must always be released on mainthread due to the JS callbacks
           // in the TracksAvailableCallback
           NS_DispatchToMainThread(event);
+        }
+        break;
+
+      case MEDIA_AWAY:
+        {
+          NS_ASSERTION(!NS_IsMainThread(), "Never call on main thread");
+          if (mAudioDevice) {
+            mAudioDevice->GetSource()->SetAway(source, kAudioTrack, mBool);
+          }
+          if (mVideoDevice) {
+            mVideoDevice->GetSource()->SetAway(source, kVideoTrack, mBool);
+          }
         }
         break;
 
@@ -1220,6 +1240,9 @@ public:
     MediaManager::PostTask(mediaOperation.forget());
     // We won't need mOnFailure now.
     mOnFailure = nullptr;
+    if (mListener->IsAway()) {
+      mListener->SendAway();
+    }
 
     if (!MediaManager::IsPrivateBrowsing(window)) {
       // Call GetOriginKey again, this time w/persist = true, to promote
@@ -1733,6 +1756,7 @@ MediaManager::Get() {
       obs->AddObserver(sSingleton, "getUserMedia:response:allow", false);
       obs->AddObserver(sSingleton, "getUserMedia:response:deny", false);
       obs->AddObserver(sSingleton, "getUserMedia:revoke", false);
+      obs->AddObserver(sSingleton, "jihad-capture-view", false);
       obs->AddObserver(sSingleton, "phone-state-changed", false);
     }
     // else MediaManager won't work properly and will leak (see bug 837874)
@@ -2548,6 +2572,19 @@ MediaManager::GetBackend(uint64_t aWindowId)
 }
 
 static void
+SetAwayCallback(MediaManager *aThis,
+                uint64_t aWindowID,
+                StreamListeners *aListeners,
+                void *aData)
+{
+  if (aListeners) {
+    for (auto& listener : *aListeners) {
+      listener->SetAway(*static_cast<bool*>(aData));
+    }
+  }
+}
+
+static void
 StopSharingCallback(MediaManager *aThis,
                     uint64_t aWindowID,
                     StreamListeners *aListeners,
@@ -2749,6 +2786,7 @@ MediaManager::Shutdown()
   obs->RemoveObserver(this, "getUserMedia:response:allow");
   obs->RemoveObserver(this, "getUserMedia:response:deny");
   obs->RemoveObserver(this, "getUserMedia:revoke");
+  obs->RemoveObserver(this, "jihad-capture-view");
 
   nsCOMPtr<nsIPrefBranch> prefs = do_GetService(NS_PREFSERVICE_CONTRACTID);
   if (prefs) {
@@ -2938,6 +2976,19 @@ MediaManager::Observe(nsISupports* aSubject, const char* aTopic,
     mActiveCallbacks.Remove(key, getter_AddRefs(task));
     if (task) {
       task->Denied(errorMessage);
+    }
+    return NS_OK;
+
+  } else if (!strcmp(aTopic, "jihad-capture-view")) {
+    // "<inner window id> away" or "... front": components/jihadCapture.js
+    nsDependentString data(aData);
+    int32_t space = data.FindChar(' ');
+    nsresult rv = NS_ERROR_FAILURE;
+    uint64_t windowID = space > 0 ? PromiseFlatString(Substring(data, 0, space)).ToInteger64(&rv) : 0;
+    auto* window = NS_SUCCEEDED(rv) ? nsGlobalWindow::GetInnerWindowWithId(windowID) : nullptr;
+    if (window) {
+      bool away = Substring(data, space + 1).EqualsLiteral("away");
+      IterateWindowListeners(window->AsInner(), SetAwayCallback, &away);
     }
     return NS_OK;
 
@@ -3248,6 +3299,32 @@ GetUserMediaCallbackMediaStreamListener::Stop()
                            false, mWindowID, nullptr);
   MediaManager::PostTask(mediaOperation.forget());
   mStopped = mAudioStopped = mVideoStopped = true;
+}
+
+void
+GetUserMediaCallbackMediaStreamListener::SetAway(bool aAway)
+{
+  MOZ_ASSERT(NS_IsMainThread());
+  if (mAway == aAway) {
+    return;
+  }
+  mAway = aAway;
+  if (!mStopped && mStream) {   // not yet given to the page: said right after its start
+    SendAway();
+  }
+}
+
+void
+GetUserMediaCallbackMediaStreamListener::SendAway()
+{
+  MOZ_ASSERT(NS_IsMainThread());
+  RefPtr<MediaOperationTask> mediaOperation =
+    new MediaOperationTask(MEDIA_AWAY,
+                           this, nullptr, nullptr,
+                           !mAudioStopped ? mAudioDevice.get() : nullptr,
+                           !mVideoStopped ? mVideoDevice.get() : nullptr,
+                           mAway, mWindowID, nullptr);
+  MediaManager::PostTask(mediaOperation.forget());
 }
 
 // Doesn't kill audio

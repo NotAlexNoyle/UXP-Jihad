@@ -20,14 +20,15 @@ bool MediaEngineCameraVideoSource::AppendToTrack(SourceMediaStream* aSource,
                                                  layers::Image* aImage,
                                                  TrackID aID,
                                                  StreamTime delta,
-                                                 const PrincipalHandle& aPrincipalHandle)
+                                                 const PrincipalHandle& aPrincipalHandle,
+                                                 bool aBlack)
 {
   MOZ_ASSERT(aSource);
 
   VideoSegment segment;
   RefPtr<layers::Image> image = aImage;
   IntSize size(image ? mWidth : 0, image ? mHeight : 0);
-  segment.AppendFrame(image.forget(), delta, size, aPrincipalHandle);
+  segment.AppendFrame(image.forget(), delta, size, aPrincipalHandle, aBlack);
 
   // This is safe from any thread, and is safe if the track is Finished
   // or Destroyed.

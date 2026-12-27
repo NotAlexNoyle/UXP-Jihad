@@ -76,7 +76,8 @@ protected:
                              layers::Image* aImage,
                              TrackID aID,
                              StreamTime delta,
-                             const PrincipalHandle& aPrincipalHandle);
+                             const PrincipalHandle& aPrincipalHandle,
+                             bool aBlack = false);
   uint32_t GetFitnessDistance(const webrtc::CaptureCapability& aCandidate,
                               const NormalizedConstraintSet &aConstraints,
                               const nsString& aDeviceId) const;
@@ -106,6 +107,12 @@ protected:
   Monitor mMonitor; // Monitor for processing Camera frames.
   nsTArray<RefPtr<SourceMediaStream>> mSources; // When this goes empty, we shut down HW
   nsTArray<PrincipalHandle> mPrincipalHandles; // Directly mapped to mSources.
+  // Those of mSources whose pages are out of view: to be compared, never used.
+  // With all of them here the camera rests (mResting) though mState stays
+  // kStarted.
+  nsTArray<SourceMediaStream*> mAwaySources;
+  bool mResting = false;
+  bool mStale = false; // mImage is from before the rest: black until the next. Under mMonitor
   RefPtr<layers::Image> mImage;
   RefPtr<layers::ImageContainer> mImageContainer;
   int mWidth, mHeight; // protected with mMonitor

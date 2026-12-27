@@ -184,13 +184,14 @@ MediaEngineRemoteVideoSource::Start(SourceMediaStream* aStream, TrackID aID,
   aStream->AddTrack(aID, 0, new VideoSegment(), SourceMediaStream::ADDTRACK_QUEUED);
 
   if (mState == kStarted) {
-    return NS_OK;
+    return RestOrStart();
   }
   mImageContainer =
     layers::LayerManager::CreateImageContainer(layers::ImageContainer::ASYNCHRONOUS);
 
   mState = kStarted;
   mTrackID = aID;
+  mResting = mStale = false;
 
   if (mozilla::camera::GetChildAndCall(
     &mozilla::camera::CamerasChild::StartCapture,
@@ -224,24 +225,81 @@ MediaEngineRemoteVideoSource::Stop(mozilla::SourceMediaStream* aSource,
     MOZ_ASSERT(mSources.Length() == mPrincipalHandles.Length());
     mSources.RemoveElementAt(i);
     mPrincipalHandles.RemoveElementAt(i);
+    mAwaySources.RemoveElement(aSource);
 
     aSource->EndTrack(aID);
 
-    if (!mSources.IsEmpty()) {
-      return NS_OK;
-    }
-    if (mState != kStarted) {
-      return NS_ERROR_FAILURE;
-    }
+    if (mSources.IsEmpty()) {
+      if (mState != kStarted) {
+        return NS_ERROR_FAILURE;
+      }
 
-    mState = kStopped;
+      mState = kStopped;
+    }
+  }
+  if (mState == kStarted) {
+    return RestOrStart();   // those left may all be out of view
   }
 
-  mozilla::camera::GetChildAndCall(
-    &mozilla::camera::CamerasChild::StopCapture,
-    mCapEngine, mCaptureIndex);
+  if (!mResting) {
+    mozilla::camera::GetChildAndCall(
+      &mozilla::camera::CamerasChild::StopCapture,
+      mCapEngine, mCaptureIndex);
+  }
+  mResting = false;
 
   return NS_OK;
+}
+
+nsresult
+MediaEngineRemoteVideoSource::RestOrStart()
+{
+  AssertIsOnOwningThread();
+  bool rest;
+  {
+    MonitorAutoLock lock(mMonitor);
+    rest = mState == kStarted && mAwaySources.Length() == mSources.Length();
+    if (mState != kStarted || rest == mResting) {
+      return NS_OK;
+    }
+    mResting = rest;
+    mStale = true;   // mImage is kept for its size: black has one
+  }
+  if (rest) {
+    mozilla::camera::GetChildAndCall(
+      &mozilla::camera::CamerasChild::StopCapture,
+      mCapEngine, mCaptureIndex);
+    return NS_OK;
+  }
+  if (mozilla::camera::GetChildAndCall(
+        &mozilla::camera::CamerasChild::StartCapture,
+        mCapEngine, mCaptureIndex, mCapability, this)) {
+    LOG(("StartCapture failed"));   // another program has it: tried again at the next change
+    MonitorAutoLock lock(mMonitor);
+    mResting = true;
+    return NS_ERROR_FAILURE;
+  }
+  return NS_OK;
+}
+
+nsresult
+MediaEngineRemoteVideoSource::SetAway(SourceMediaStream* aSource, TrackID aID,
+                                      bool aAway)
+{
+  LOG((__PRETTY_FUNCTION__));
+  AssertIsOnOwningThread();
+  {
+    MonitorAutoLock lock(mMonitor);
+    if (mSources.IndexOf(aSource) == mSources.NoIndex) {
+      return NS_OK;
+    }
+    if (!aAway) {
+      mAwaySources.RemoveElement(aSource);
+    } else if (!mAwaySources.Contains(aSource)) {
+      mAwaySources.AppendElement(aSource);
+    }
+  }
+  return RestOrStart();
 }
 
 nsresult
@@ -291,7 +349,9 @@ MediaEngineRemoteVideoSource::UpdateSingleSource(
       break;
 
     case kStarted:
-      if (mCapability != mLastCapability) {
+      if (mResting) {
+        SetLastCapability(mCapability);   // it starts with it when it is in view again
+      } else if (mCapability != mLastCapability) {
         camera::GetChildAndCall(&camera::CamerasChild::StopCapture,
                                 mCapEngine, mCaptureIndex);
         if (camera::GetChildAndCall(&camera::CamerasChild::StartCapture,
@@ -346,7 +406,10 @@ MediaEngineRemoteVideoSource::NotifyPull(MediaStreamGraph* aGraph,
 
   if (delta > 0) {
     // nullptr images are allowed
-    AppendToTrack(aSource, mImage, aID, delta, aPrincipalHandle);
+    // Black, and not nothing: nothing leaves the last picture standing, here
+    // and at the far side.
+    AppendToTrack(aSource, mImage, aID, delta, aPrincipalHandle,
+                  mStale || mAwaySources.Contains(aSource));
   }
 }
 
@@ -417,6 +480,7 @@ MediaEngineRemoteVideoSource::DeliverFrame(unsigned char* buffer,
 
   // implicitly releases last image
   mImage = image.forget();
+  mStale = false;
 
   // We'll push the frame into the MSG on the next NotifyPull. This will avoid
   // swamping the MSG with frames should it be taking longer than normal to run

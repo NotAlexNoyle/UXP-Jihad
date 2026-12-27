@@ -81,6 +81,7 @@ public:
   nsresult Deallocate(AllocationHandle* aHandle) override;
   nsresult Start(SourceMediaStream*, TrackID, const PrincipalHandle&) override;
   nsresult Stop(SourceMediaStream*, TrackID) override;
+  nsresult SetAway(SourceMediaStream*, TrackID, bool) override;
   nsresult Restart(AllocationHandle* aHandle,
                    const dom::MediaTrackConstraints& aConstraints,
                    const MediaEnginePrefs &aPrefs,
@@ -109,6 +110,8 @@ protected:
   ~MediaEngineRemoteVideoSource() { }
 
 private:
+  // The camera on or resting, as the streams in view want it. Owning thread.
+  nsresult RestOrStart();
   // Initialize the needed Video engine interfaces.
   void Init();
   size_t NumCapabilities() const override;

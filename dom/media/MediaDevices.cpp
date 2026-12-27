@@ -106,6 +106,7 @@ public:
       }
     }
     nsTArray<RefPtr<MediaDeviceInfo>> infos;
+    bool sawVideo = false, sawAudio = false;
     for (auto& device : devices) {
       nsString type;
       device->GetType(type);
@@ -116,13 +117,17 @@ public:
             MediaDeviceKind::Videoinput : MediaDeviceKind::Audioinput;
         nsString id;
         nsString name;
-        device->GetId(id);
-        // Include name only if page currently has a gUM stream active or
-        // persistent permissions (audio or video) have been granted
+        // Include name and id only if page currently has a gUM stream active or
+        // persistent permissions (audio or video) have been granted; without,
+        // one nameless entry says that there is a device of the kind
         if (MediaManager::Get()->IsActivelyCapturingOrHasAPermission(mWindowId) ||
             Preferences::GetBool("media.navigator.permission.disabled", false)) {
+          device->GetId(id);
           device->GetName(name);
+        } else if (isVideo ? sawVideo : sawAudio) {
+          continue;
         }
+        (isVideo ? sawVideo : sawAudio) = true;
         RefPtr<MediaDeviceInfo> info = new MediaDeviceInfo(id, kind, name);
         infos.AppendElement(info);
       }

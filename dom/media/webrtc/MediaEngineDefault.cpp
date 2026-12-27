@@ -215,6 +215,15 @@ MediaEngineDefaultVideoSource::Stop(SourceMediaStream *aSource, TrackID aID)
 }
 
 nsresult
+MediaEngineDefaultVideoSource::SetAway(SourceMediaStream* aSource, TrackID aID,
+                                       bool aAway)
+{
+  MonitorAutoLock lock(mMonitor);
+  mAway = aAway;
+  return NS_OK;
+}
+
+nsresult
 MediaEngineDefaultVideoSource::Restart(
     AllocationHandle* aHandle,
     const dom::MediaTrackConstraints& aConstraints,
@@ -303,7 +312,7 @@ MediaEngineDefaultVideoSource::NotifyPull(MediaStreamGraph* aGraph,
   if (delta > 0) {
     // nullptr images are allowed
     IntSize size(image ? mOpts.mWidth : 0, image ? mOpts.mHeight : 0);
-    segment.AppendFrame(image.forget(), delta, size, aPrincipalHandle);
+    segment.AppendFrame(image.forget(), delta, size, aPrincipalHandle, mAway);
     // This can fail if either a) we haven't added the track yet, or b)
     // we've removed or finished the track.
     aSource->AppendToTrack(aID, &segment);
@@ -471,6 +480,14 @@ MediaEngineDefaultAudioSource::Stop(SourceMediaStream *aSource, TrackID aID)
 }
 
 nsresult
+MediaEngineDefaultAudioSource::SetAway(SourceMediaStream* aSource, TrackID aID,
+                                       bool aAway)
+{
+  mAway = aAway;
+  return NS_OK;
+}
+
+nsresult
 MediaEngineDefaultAudioSource::Restart(AllocationHandle* aHandle,
                                        const dom::MediaTrackConstraints& aConstraints,
                                        const MediaEnginePrefs &aPrefs,
@@ -507,7 +524,11 @@ MediaEngineDefaultAudioSource::NotifyPull(MediaStreamGraph* aGraph,
   TrackTicks desired = aSource->TimeToTicksRoundUp(AUDIO_RATE, aDesiredTime);
   TrackTicks delta = desired - mLastNotify;
   mLastNotify += delta;
-  AppendToSegment(segment, delta, aPrincipalHandle);
+  if (mAway) {
+    segment.AppendNullData(delta);
+  } else {
+    AppendToSegment(segment, delta, aPrincipalHandle);
+  }
   aSource->AppendToTrack(mTrackID, &segment);
 }
 

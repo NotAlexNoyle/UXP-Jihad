@@ -162,6 +162,7 @@ typedef enum {
   MEDIA_STOP,
   MEDIA_STOP_TRACK,
   MEDIA_DIRECT_LISTENERS,
+  MEDIA_AWAY,
 } MediaOperation;
 
 class ReleaseMediaOperationResource : public Runnable
