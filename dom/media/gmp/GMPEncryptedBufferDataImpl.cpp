@@ -13,10 +13,16 @@ namespace gmp {
 GMPEncryptedBufferDataImpl::GMPEncryptedBufferDataImpl(const CryptoSample& aCrypto)
   : mKeyId(aCrypto.mKeyId)
   , mIV(aCrypto.mIV)
-  , mClearBytes(aCrypto.mPlainSizes)
   , mCipherBytes(aCrypto.mEncryptedSizes)
   , mSessionIdList(aCrypto.mSessionIds)
 {
+  // CryptoSample holds the clear sizes in 32 bits (encrypted media needs
+  // that); a media plugin's interface takes them in 16.
+  mClearBytes.SetCapacity(aCrypto.mPlainSizes.Length());
+  for (uint32_t size : aCrypto.mPlainSizes) {
+    MOZ_ASSERT(size <= UINT16_MAX);
+    mClearBytes.AppendElement(static_cast<uint16_t>(size));
+  }
 }
 
 GMPEncryptedBufferDataImpl::GMPEncryptedBufferDataImpl(const GMPDecryptionData& aData)
