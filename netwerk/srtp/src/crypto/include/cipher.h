@@ -160,9 +160,8 @@ typedef struct cipher_t {
   cipher_type_t *type;
   void          *state;
   int            key_len;
-#ifdef FORCE_64BIT_ALIGN
-  int            pad;
-#endif
+  int            pad;       /* the state that follows is aligned to 8 bytes
+                               where a pointer has 4 (it holds 64-bit words) */
 } cipher_t;
 
 /* some syntactic sugar on these function types */
