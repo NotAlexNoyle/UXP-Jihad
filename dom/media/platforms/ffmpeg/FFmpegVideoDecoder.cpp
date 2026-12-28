@@ -102,10 +102,12 @@ FFmpegVideoDecoder<LIBAV_VER>::PtsCorrectionContext::Reset()
 FFmpegVideoDecoder<LIBAV_VER>::FFmpegVideoDecoder(FFmpegLibWrapper* aLib,
   TaskQueue* aTaskQueue, MediaDataDecoderCallback* aCallback,
   const VideoInfo& aConfig,
-  KnowsCompositor* aAllocator, ImageContainer* aImageContainer)
+  KnowsCompositor* aAllocator, ImageContainer* aImageContainer,
+  bool aLowLatency)
   : FFmpegDataDecoder(aLib, aTaskQueue, aCallback, GetCodecId(aConfig.mMimeType))
   , mImageAllocator(aAllocator)
   , mImageContainer(aImageContainer)
+  , mLowLatency(aLowLatency)
   , mInfo(aConfig)
   , mCodecParser(nullptr)
   , mLastInputDts(INT64_MIN)
@@ -147,7 +149,13 @@ FFmpegVideoDecoder<LIBAV_VER>::InitCodecContext()
   decode_threads = std::min(decode_threads, PR_GetNumberOfProcessors() - 1);
   decode_threads = std::max(decode_threads, 1);
   mCodecContext->thread_count = decode_threads;
-  if (decode_threads > 1) {
+  if (mLowLatency) {
+    // (A thread for each picture gives the first one out when the second one
+    // is in.)
+    mCodecContext->flags |= 1 << 19; // AV_CODEC_FLAG_LOW_DELAY, by its older
+                                     // names in some of the headers here
+    mCodecContext->thread_type = FF_THREAD_SLICE;
+  } else if (decode_threads > 1) {
     mCodecContext->thread_type = FF_THREAD_SLICE | FF_THREAD_FRAME;
   }
 

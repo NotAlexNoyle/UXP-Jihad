@@ -55,6 +55,9 @@ struct MOZ_STACK_CLASS CreateDecoderParams final {
   {
     Default,
     HardwareDecoderNotAllowed,
+    // Jihad (T-788): a call's pictures: each out as soon as it can be, none
+    // kept back for the sake of speed.
+    LowLatency,
   };
   using OptionSet = EnumSet<Option>;
 

@@ -63,6 +63,30 @@ public:
   // refusal or time limit. Whatever was made is then closed already.
   bool Open(uint32_t aWidth, uint32_t aHeight, int aBudgetMs);
 
+  // Jihad (T-788): the same session around the device's H.264 encoder: NV12
+  // pictures of one size go in, each with a time of its own, and come out as
+  // Annex B, that time on them. A stream for a call: Baseline, a key picture
+  // only at the start and when one is asked for. Measured on the device
+  // (docs/rounds/t785-2026-12-27/w3, w5).
+  struct EncoderSettings
+  {
+    uint32_t mWidth;
+    uint32_t mHeight;
+    uint32_t mFramerate;
+    uint32_t mBitrate; // bits a second
+  };
+  bool OpenEncoder(const EncoderSettings& aSettings, int aBudgetMs);
+  // Where the colours of a picture begin in an input buffer: after the
+  // brightness, at the next 2048 bytes.
+  static uint32_t EncoderColoursAt(uint32_t aWidth, uint32_t aHeight)
+  {
+    return (aWidth * aHeight + 2047) & ~2047u;
+  }
+  // While it runs, from the next picture on.
+  OMX_ERRORTYPE SetBitrate(uint32_t aBitsPerSecond);
+  OMX_ERRORTYPE SetFramerate(uint32_t aPerSecond);
+  OMX_ERRORTYPE AskKeyPicture();
+
   // Everything given back and the handle freed. Does nothing when not open.
   void Close();
 
@@ -106,6 +130,13 @@ public:
   OMX_ERRORTYPE SendInput(const uint8_t* aData, uint32_t aLength,
                           int64_t aTimeUs, uint32_t aFlags);
   uint32_t InputBufferSize() const { return mInBufferSize; }
+  // The same without the copy: a free input buffer (or null) for the caller
+  // to write into, and then to send or to put back.
+  OMX_BUFFERHEADERTYPE* TakeFreeInput();
+  OMX_ERRORTYPE SendInputBuffer(OMX_BUFFERHEADERTYPE* aBuffer,
+                                uint32_t aLength, int64_t aTimeUs,
+                                uint32_t aFlags);
+  void PutBackInput(OMX_BUFFERHEADERTYPE* aBuffer);
 
   // The next output buffer the component filled, oldest first, or null.
   OMX_BUFFERHEADERTYPE* TakeDoneOutput();
@@ -171,6 +202,16 @@ private:
   OMX_ERRORTYPE Fill(OMX_BUFFERHEADERTYPE* aHeader);
   OMX_ERRORTYPE Empty(OMX_BUFFERHEADERTYPE* aHeader);
 
+  OMX_ERRORTYPE SetConfig(OMX_INDEXTYPE aIndex, OMX_PTR aConfig);
+
+  // The parts of an open that the decoder and the encoder share: the
+  // component taken from the core, and, once its ports are set, the way to
+  // Executing with every buffer made and the output buffers handed over.
+  bool OpenComponent(const char* aName, int64_t aT0);
+  bool Start(const OMX_PARAM_PORTDEFINITIONTYPE& aIn,
+             const OMX_PARAM_PORTDEFINITIONTYPE& aOut, int64_t aT0,
+             int aBudgetMs);
+
   void ReadGeometry(const OMX_PARAM_PORTDEFINITIONTYPE& aOut);
   void ResetState();
 
@@ -187,6 +228,9 @@ private:
   // 0: Loaded. 1: Idle asked for. 2: Executing.
   int mPhase = 0;
   bool mBroken = false;
+  // An encoder is open: the node kept ready for the next video
+  // (JihadOmxCore's KeepReady) is the decoder's and is left as it is.
+  bool mEncoder = false;
   uint32_t mKeepReadyMs = 0;
   uint32_t mReadyGeneration = 0;
   bool mTestOpenFail = false;

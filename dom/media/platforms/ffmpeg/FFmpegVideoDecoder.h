@@ -31,7 +31,8 @@ public:
                      MediaDataDecoderCallback* aCallback,
                      const VideoInfo& aConfig,
                      KnowsCompositor* aAllocator,
-                     ImageContainer* aImageContainer);
+                     ImageContainer* aImageContainer,
+                     bool aLowLatency = false);
   virtual ~FFmpegVideoDecoder();
 
   RefPtr<InitPromise> Init() override;
@@ -66,6 +67,7 @@ private:
 
   RefPtr<KnowsCompositor> mImageAllocator;
   RefPtr<ImageContainer> mImageContainer;
+  const bool mLowLatency;
   VideoInfo mInfo;
 
   // Parser used for VP8 and VP9 decoding.

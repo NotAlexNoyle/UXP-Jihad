@@ -13,6 +13,10 @@ namespace mozilla {
 namespace jihadomx {
 
 static const char kComponent[] = "OMX.qcom.video.decoder.avc";
+// Its other half, for calls (T-788).
+static const char kEncoder[] = "OMX.qcom.video.encoder.avc";
+// Pictures between two key pictures when nobody asks: more than an hour's.
+static const OMX_U32 kEncoderDeltas = 200000;
 
 // The longest any one wait on the component lasts, in milliseconds. (The
 // open has one limit for all its waits, given by the caller.)
@@ -198,6 +202,7 @@ Session::ResetState()
   mHandle = nullptr;
   mPhase = 0;
   mBroken = false;
+  mEncoder = false;
   mInBufferSize = 0;
   mNumIn = 0;
   mNumOut = 0;
@@ -398,14 +403,12 @@ Session::ReadGeometry(const OMX_PARAM_PORTDEFINITIONTYPE& aOut)
 }
 
 bool
-Session::Open(uint32_t aWidth, uint32_t aHeight, int aBudgetMs)
+Session::OpenComponent(const char* aName, int64_t aT0)
 {
   if (mHandle) {
     Log("open: already open");
     return false;
   }
-  const int64_t t0 = NowMs();
-  const int64_t deadline = t0 + aBudgetMs;
   mReadyGeneration = ReadyGeneration();
   mCore = LoadCore();
   if (!mCore) {
@@ -443,20 +446,19 @@ Session::Open(uint32_t aWidth, uint32_t aHeight, int aBudgetMs)
           "(media.jihad-omx.test.open-fail)");
       r = OMX_ErrorInsufficientResources;
     } else {
-      r = mCore->mGetHandle(&handle, const_cast<char*>(kComponent),
+      r = mCore->mGetHandle(&handle, const_cast<char*>(aName),
                             reinterpret_cast<OMX_PTR>(mCallbackId),
                             &sCallbacks);
     }
   }
   if (r != OMX_ErrorNone || !handle) {
-    Log("open: OMX_GetHandle %s failed: 0x%x, %lld ms", kComponent, unsigned(r),
-        (long long)(NowMs() - t0));
+    Log("open: OMX_GetHandle %s failed: 0x%x, %lld ms", aName, unsigned(r),
+        (long long)(NowMs() - aT0));
     UnregisterLive(mCallbackId);
     mCallbackId = 0;
     return false;
   }
   mHandle = handle;
-  const int64_t handleMs = NowMs() - t0;
 
   OMX_PORT_PARAM_TYPE ports;
   InitParam(ports);
@@ -465,6 +467,18 @@ Session::Open(uint32_t aWidth, uint32_t aHeight, int aBudgetMs)
     mInPort = ports.nStartPortNumber;
     mOutPort = mInPort + 1;
   }
+  return true;
+}
+
+bool
+Session::Open(uint32_t aWidth, uint32_t aHeight, int aBudgetMs)
+{
+  const int64_t t0 = NowMs();
+  if (!OpenComponent(kComponent, t0)) {
+    return false;
+  }
+  const int64_t handleMs = NowMs() - t0;
+  OMX_ERRORTYPE r;
 
   // The input port: the stream's size, the height in whole macroblocks as the
   // probe gives it.
@@ -524,15 +538,25 @@ Session::Open(uint32_t aWidth, uint32_t aHeight, int aBudgetMs)
       (unsigned long)out.nBufferSize, mGeometry.mFrameWidth,
       mGeometry.mFrameHeight, mGeometry.mStride, mGeometry.mSliceHeight,
       mGeometry.mColorFormat, unsigned(outSet));
-  const uint32_t numIn = in.nBufferCountActual;
-  const uint32_t numOut = out.nBufferCountActual;
+  return Start(in, out, t0, aBudgetMs);
+}
+
+bool
+Session::Start(const OMX_PARAM_PORTDEFINITIONTYPE& aIn,
+               const OMX_PARAM_PORTDEFINITIONTYPE& aOut, int64_t aT0,
+               int aBudgetMs)
+{
+  const int64_t deadline = aT0 + aBudgetMs;
+  OMX_ERRORTYPE r;
+  const uint32_t numIn = aIn.nBufferCountActual;
+  const uint32_t numOut = aOut.nBufferCountActual;
   if (!numIn || !numOut || numIn > kMaxBuffers || numOut > kMaxBuffers) {
     Log("open: buffer counts out of range (%u in, %u out)", numIn, numOut);
     MarkBroken();
     Close();
     return false;
   }
-  mInBufferSize = in.nBufferSize;
+  mInBufferSize = aIn.nBufferSize;
 
   // To Idle: the command, then the buffers, then the wait (the component
   // reaches Idle once every buffer is allocated).
@@ -546,7 +570,7 @@ Session::Open(uint32_t aWidth, uint32_t aHeight, int aBudgetMs)
   mPhase = 1;
   for (uint32_t i = 0; i < numIn; i++) {
     OMX_BUFFERHEADERTYPE* header = nullptr;
-    r = Allocate(&header, mInPort, in.nBufferSize);
+    r = Allocate(&header, mInPort, aIn.nBufferSize);
     if (r != OMX_ErrorNone) {
       Log("open: AllocateBuffer input %u failed: 0x%x", i, unsigned(r));
       MarkBroken();
@@ -560,7 +584,7 @@ Session::Open(uint32_t aWidth, uint32_t aHeight, int aBudgetMs)
   }
   for (uint32_t i = 0; i < numOut; i++) {
     OMX_BUFFERHEADERTYPE* header = nullptr;
-    r = Allocate(&header, mOutPort, out.nBufferSize);
+    r = Allocate(&header, mOutPort, aOut.nBufferSize);
     if (r != OMX_ErrorNone) {
       Log("open: AllocateBuffer output %u failed: 0x%x", i, unsigned(r));
       MarkBroken();
@@ -573,22 +597,22 @@ Session::Open(uint32_t aWidth, uint32_t aHeight, int aBudgetMs)
     mNumOut = i + 1;
     Unlock();
   }
-  const int64_t buffersMs = NowMs() - t0;
+  const int64_t buffersMs = NowMs() - aT0;
   // The two waits share what is left of the open's one time limit.
   if (!WaitCounterUntil(&mStateDone[OMX_StateIdle], 1, deadline, true)) {
     Log("open: no Idle within the open's %d ms (%lld ms gone, last error "
-        "0x%x)", aBudgetMs, (long long)(NowMs() - t0), mLastError);
+        "0x%x)", aBudgetMs, (long long)(NowMs() - aT0), mLastError);
     MarkBroken();
     Close();
     return false;
   }
-  const int64_t idleMs = NowMs() - t0;
+  const int64_t idleMs = NowMs() - aT0;
   r = Command(OMX_CommandStateSet, OMX_StateExecuting,
               "OMX_SendCommand(Executing)");
   if (r != OMX_ErrorNone ||
       !WaitCounterUntil(&mStateDone[OMX_StateExecuting], 1, deadline, true)) {
     Log("open: no Executing within the open's %d ms (%lld ms gone, command "
-        "0x%x, last error 0x%x)", aBudgetMs, (long long)(NowMs() - t0),
+        "0x%x, last error 0x%x)", aBudgetMs, (long long)(NowMs() - aT0),
         unsigned(r), mLastError);
     MarkBroken();
     Close();
@@ -616,8 +640,126 @@ Session::Open(uint32_t aWidth, uint32_t aHeight, int aBudgetMs)
     }
   }
   Log("open: executing, %lld ms in all (the buffers at %lld, idle at %lld)",
-      (long long)(NowMs() - t0), (long long)buffersMs, (long long)idleMs);
+      (long long)(NowMs() - aT0), (long long)buffersMs, (long long)idleMs);
   return true;
+}
+
+bool
+Session::OpenEncoder(const EncoderSettings& aSettings, int aBudgetMs)
+{
+  const int64_t t0 = NowMs();
+  if (!OpenComponent(kEncoder, t0)) {
+    return false;
+  }
+  mEncoder = true;
+  const int64_t handleMs = NowMs() - t0;
+
+  OMX_PARAM_PORTDEFINITIONTYPE in;
+  OMX_PARAM_PORTDEFINITIONTYPE out;
+  InitParam(in);
+  InitParam(out);
+  in.nPortIndex = mInPort;
+  out.nPortIndex = mOutPort;
+  OMX_ERRORTYPE r = GetParam(OMX_IndexParamPortDefinition, &in);
+  if (r == OMX_ErrorNone) {
+    in.format.video.nFrameWidth = aSettings.mWidth;
+    in.format.video.nFrameHeight = aSettings.mHeight;
+    in.format.video.nStride = OMX_S32(aSettings.mWidth);
+    in.format.video.nSliceHeight = aSettings.mHeight;
+    in.format.video.xFramerate = aSettings.mFramerate << 16;
+    r = SetParam(OMX_IndexParamPortDefinition, &in);
+  }
+  if (r == OMX_ErrorNone) {
+    r = GetParam(OMX_IndexParamPortDefinition, &out);
+  }
+  if (r == OMX_ErrorNone) {
+    out.format.video.nFrameWidth = aSettings.mWidth;
+    out.format.video.nFrameHeight = aSettings.mHeight;
+    out.format.video.nBitrate = aSettings.mBitrate;
+    out.format.video.xFramerate = aSettings.mFramerate << 16;
+    out.format.video.eCompressionFormat = OMX_VIDEO_CodingAVC;
+    r = SetParam(OMX_IndexParamPortDefinition, &out);
+  }
+  if (r != OMX_ErrorNone) {
+    Log("encoder: %ux%u refused: 0x%x", aSettings.mWidth, aSettings.mHeight,
+        unsigned(r));
+    MarkBroken();
+    Close();
+    return false;
+  }
+
+  // What follows is asked for. A refusal is logged, and the stream is then
+  // what the component makes of it.
+  OMX_VIDEO_PARAM_BITRATETYPE rate;
+  InitParam(rate);
+  rate.nPortIndex = mOutPort;
+  rate.eControlRate = OMX_Video_ControlRateVariable;
+  rate.nTargetBitrate = aSettings.mBitrate;
+  const OMX_ERRORTYPE rateSet = SetParam(OMX_IndexParamVideoBitrate, &rate);
+  // Key pictures by the clock cost a call its evenness: one is ten times the
+  // others' size. Who needs one asks for it.
+  OMX_VIDEO_PARAM_AVCTYPE avc;
+  InitParam(avc);
+  avc.nPortIndex = mOutPort;
+  OMX_ERRORTYPE avcSet = GetParam(OMX_IndexParamVideoAvc, &avc);
+  if (avcSet == OMX_ErrorNone) {
+    avc.nPFrames = kEncoderDeltas;
+    avc.nBFrames = 0;
+    avcSet = SetParam(OMX_IndexParamVideoAvc, &avc);
+  }
+
+  GetParam(OMX_IndexParamPortDefinition, &in);
+  r = GetParam(OMX_IndexParamPortDefinition, &out);
+  Log("encoder: handle in %lld ms; %ux%u, %u a second, %u kbit/s (0x%x), key "
+      "pictures when asked (0x%x); input %lu buffers of %lu B; output %lu of "
+      "%lu B", (long long)handleMs, aSettings.mWidth, aSettings.mHeight,
+      aSettings.mFramerate, aSettings.mBitrate / 1000, unsigned(rateSet),
+      unsigned(avcSet), (unsigned long)in.nBufferCountActual,
+      (unsigned long)in.nBufferSize, (unsigned long)out.nBufferCountActual,
+      (unsigned long)out.nBufferSize);
+  if (r != OMX_ErrorNone) {
+    MarkBroken();
+    Close();
+    return false;
+  }
+  return Start(in, out, t0, aBudgetMs);
+}
+
+OMX_ERRORTYPE
+Session::SetConfig(OMX_INDEXTYPE aIndex, OMX_PTR aConfig)
+{
+  Busy busy(this, "OMX_SetConfig");
+  return OMX_SetConfig(mHandle, aIndex, aConfig);
+}
+
+OMX_ERRORTYPE
+Session::SetBitrate(uint32_t aBitsPerSecond)
+{
+  OMX_VIDEO_CONFIG_BITRATETYPE config;
+  InitParam(config);
+  config.nPortIndex = mOutPort;
+  config.nEncodeBitrate = aBitsPerSecond;
+  return SetConfig(OMX_IndexConfigVideoBitrate, &config);
+}
+
+OMX_ERRORTYPE
+Session::SetFramerate(uint32_t aPerSecond)
+{
+  OMX_CONFIG_FRAMERATETYPE config;
+  InitParam(config);
+  config.nPortIndex = mOutPort;
+  config.xEncodeFramerate = aPerSecond << 16;
+  return SetConfig(OMX_IndexConfigVideoFramerate, &config);
+}
+
+OMX_ERRORTYPE
+Session::AskKeyPicture()
+{
+  OMX_CONFIG_INTRAREFRESHVOPTYPE config;
+  InitParam(config);
+  config.nPortIndex = mOutPort;
+  config.IntraRefreshVOP = OMX_TRUE;
+  return SetConfig(OMX_IndexConfigVideoIntraVOPRefresh, &config);
 }
 
 void
@@ -687,7 +829,9 @@ Session::Close()
     }
   }
   const int64_t walkMs = NowMs() - t0;
-  if (!walked) {
+  if (mEncoder) {
+    // (The kept node is the decoder's.)
+  } else if (!walked) {
     DropReady();
   } else if (ran) {
     KeepReady(mKeepReadyMs, mReadyGeneration);
@@ -866,32 +1010,52 @@ OMX_ERRORTYPE
 Session::SendInput(const uint8_t* aData, uint32_t aLength, int64_t aTimeUs,
                    uint32_t aFlags)
 {
-  Lock();
-  if (!mNumInFree) {
-    Unlock();
+  OMX_BUFFERHEADERTYPE* buffer = TakeFreeInput();
+  if (!buffer) {
     return OMX_ErrorNotReady;
   }
-  OMX_BUFFERHEADERTYPE* buffer = mInFree[--mNumInFree];
-  Unlock();
   if (aLength > buffer->nAllocLen) {
-    Lock();
-    mInFree[mNumInFree++] = buffer;
-    Unlock();
+    PutBackInput(buffer);
     return OMX_ErrorOverflow;
   }
   if (aLength) {
     memcpy(buffer->pBuffer, aData, aLength);
   }
-  buffer->nOffset = 0;
-  buffer->nFilledLen = aLength;
-  buffer->nFlags = aFlags;
+  return SendInputBuffer(buffer, aLength, aTimeUs, aFlags);
+}
+
+OMX_BUFFERHEADERTYPE*
+Session::TakeFreeInput()
+{
+  OMX_BUFFERHEADERTYPE* buffer = nullptr;
+  Lock();
+  if (mNumInFree) {
+    buffer = mInFree[--mNumInFree];
+  }
+  Unlock();
+  return buffer;
+}
+
+void
+Session::PutBackInput(OMX_BUFFERHEADERTYPE* aBuffer)
+{
+  Lock();
+  mInFree[mNumInFree++] = aBuffer;
+  Unlock();
+}
+
+OMX_ERRORTYPE
+Session::SendInputBuffer(OMX_BUFFERHEADERTYPE* aBuffer, uint32_t aLength,
+                         int64_t aTimeUs, uint32_t aFlags)
+{
+  aBuffer->nOffset = 0;
+  aBuffer->nFilledLen = aLength;
+  aBuffer->nFlags = aFlags;
   // Microseconds, the standard's unit, which is also the engine's.
-  buffer->nTimeStamp = OMX_TICKS(aTimeUs);
-  const OMX_ERRORTYPE r = Empty(buffer);
+  aBuffer->nTimeStamp = OMX_TICKS(aTimeUs);
+  const OMX_ERRORTYPE r = Empty(aBuffer);
   if (r != OMX_ErrorNone) {
-    Lock();
-    mInFree[mNumInFree++] = buffer;
-    Unlock();
+    PutBackInput(aBuffer);
   }
   return r;
 }

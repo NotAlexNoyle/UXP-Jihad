@@ -48,7 +48,9 @@ public:
                                 aParams.mCallback,
                                 aParams.VideoConfig(),
                                 aParams.mKnowsCompositor,
-                                aParams.mImageContainer);
+                                aParams.mImageContainer,
+                                aParams.mOptions.contains(
+                                  CreateDecoderParams::Option::LowLatency));
     return decoder.forget();
   }
 
