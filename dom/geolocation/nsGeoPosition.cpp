@@ -5,6 +5,7 @@
 
 #include "nsGeoPosition.h"
 
+#include "mozilla/FloatingPoint.h"
 #include "mozilla/dom/PositionBinding.h"
 #include "mozilla/dom/CoordinatesBinding.h"
 
@@ -242,8 +243,12 @@ Coordinates::name() const                    \
 Nullable<double>                                      \
 Coordinates::Get##name() const                        \
 {                                                     \
-  double rv;                                          \
-  mCoords->Get##name(&rv);                            \
+  double rv = 0.0;                                    \
+  /* what the device does not know is null */         \
+  if (NS_FAILED(mCoords->Get##name(&rv)) ||           \
+      mozilla::IsNaN(rv)) {                           \
+    return Nullable<double>();                        \
+  }                                                   \
   return Nullable<double>(rv);                        \
 }
 
