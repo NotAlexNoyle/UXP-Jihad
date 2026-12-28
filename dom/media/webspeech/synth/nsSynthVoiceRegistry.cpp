@@ -16,6 +16,8 @@
 #include "AudioChannelService.h"
 
 #include "nsString.h"
+#include "nsUnicharUtils.h"
+#include "nsThreadUtils.h"
 #include "mozilla/StaticPtr.h"
 #include "mozilla/dom/ContentChild.h"
 #include "mozilla/dom/ContentParent.h"
@@ -536,10 +538,19 @@ nsSynthVoiceRegistry::AddVoiceImpl(nsISpeechService* aService,
   return NS_OK;
 }
 
+// Language names are the same in small and in capital letters, and some pages write "de_AT".
+static bool
+LangBeginsWith(const nsAString& aLang, const nsAString& aPrefix)
+{
+  return StringBeginsWith(aLang, aPrefix, nsCaseInsensitiveStringComparator());
+}
+
 bool
-nsSynthVoiceRegistry::FindVoiceByLang(const nsAString& aLang,
+nsSynthVoiceRegistry::FindVoiceByLang(const nsAString& aLangOrTag,
                                       VoiceData** aRetval)
 {
+  nsAutoString aLang(aLangOrTag);
+  aLang.ReplaceChar(char16_t('_'), char16_t('-'));
   nsAString::const_iterator dashPos, start, end;
   aLang.BeginReading(start);
   aLang.EndReading(end);
@@ -550,7 +561,7 @@ nsSynthVoiceRegistry::FindVoiceByLang(const nsAString& aLang,
     for (int32_t i = mDefaultVoices.Length(); i > 0; ) {
       VoiceData* voice = mDefaultVoices[--i];
 
-      if (StringBeginsWith(voice->mLang, langPrefix)) {
+      if (LangBeginsWith(voice->mLang, langPrefix)) {
         *aRetval = voice;
         return true;
       }
@@ -559,7 +570,7 @@ nsSynthVoiceRegistry::FindVoiceByLang(const nsAString& aLang,
     for (int32_t i = mVoices.Length(); i > 0; ) {
       VoiceData* voice = mVoices[--i];
 
-      if (StringBeginsWith(voice->mLang, langPrefix)) {
+      if (LangBeginsWith(voice->mLang, langPrefix)) {
         *aRetval = voice;
         return true;
       }
@@ -688,6 +699,20 @@ nsSynthVoiceRegistry::SpeakUtterance(SpeechSynthesisUtterance& aUtterance,
   return task.forget();
 }
 
+// A text that cannot be read is told to its page a moment later: while it is being handed over, the page's queue does not know
+// its task yet and would wait for it for ever.
+static void
+TellErrorSoon(nsSpeechTask* aTask, SpeechSynthesisErrorCode aCode)
+{
+  RefPtr<nsSpeechTask> task = aTask;
+  NS_DispatchToMainThread(NS_NewRunnableFunction([task, aCode] {
+    if (!task->IsPreCanceled()) {
+      task->SetErrorCode(aCode);
+      task->DispatchError(0, 0);
+    }
+  }));
+}
+
 void
 nsSynthVoiceRegistry::Speak(const nsAString& aText,
                             const nsAString& aLang,
@@ -703,7 +728,7 @@ nsSynthVoiceRegistry::Speak(const nsAString& aText,
 
   if (!voice) {
     NS_WARNING("No voices found.");
-    aTask->DispatchError(0, 0);
+    TellErrorSoon(aTask, SpeechSynthesisErrorCode::Voice_unavailable);
     return;
   }
 
@@ -764,7 +789,13 @@ nsSynthVoiceRegistry::ResumeQueue()
   LOG(LogLevel::Debug,
       ("nsSynthVoiceRegistry::ResumeQueue %d", mGlobalQueue.IsEmpty()));
 
-  if (mGlobalQueue.IsEmpty()) {
+  // Those taken back while they waited are gone
+  while (!mGlobalQueue.IsEmpty() && mGlobalQueue.ElementAt(0)->mTask->IsPreCanceled()) {
+    mGlobalQueue.RemoveElementAt(0);
+  }
+
+  // The first one may be another page's that is being read
+  if (mGlobalQueue.IsEmpty() || mGlobalQueue.ElementAt(0)->mTask->IsInited()) {
     return;
   }
 
@@ -823,10 +854,7 @@ nsSynthVoiceRegistry::SpeakImpl(VoiceData* aVoice,
 
   if (NS_FAILED(aVoice->mService->Speak(aText, aVoice->mUri, aVolume, aRate,
                                         aPitch, aTask))) {
-    if (serviceType == nsISpeechService::SERVICETYPE_INDIRECT_AUDIO) {
-      aTask->DispatchError(0, 0);
-    }
-    // XXX When using direct audio, no way to dispatch error
+    TellErrorSoon(aTask, SpeechSynthesisErrorCode::Synthesis_failed);
   }
 }
 

@@ -6,6 +6,7 @@
 #ifndef mozilla_dom_SpeechSynthesis_h
 #define mozilla_dom_SpeechSynthesis_h
 
+#include "mozilla/dom/SpeechSynthesisErrorEventBinding.h"
 #include "nsCOMPtr.h"
 #include "nsIObserver.h"
 #include "nsRefPtrHashtable.h"
@@ -65,6 +66,10 @@ public:
 
 private:
   virtual ~SpeechSynthesis();
+
+  bool MaySpeak() const;
+
+  static void Refuse(SpeechSynthesisUtterance& aUtterance, SpeechSynthesisErrorCode aCode);
 
   void AdvanceQueue();
 

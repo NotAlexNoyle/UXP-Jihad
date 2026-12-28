@@ -145,6 +145,7 @@ nsSpeechTask::nsSpeechTask(SpeechSynthesisUtterance* aUtterance)
   , mPreCanceled(false)
   , mCallback(nullptr)
   , mIndirectAudio(false)
+  , mErrorCode(SpeechSynthesisErrorCode::Synthesis_failed)
 {
   mText = aUtterance->mText;
   mVolume = aUtterance->Volume();
@@ -159,6 +160,7 @@ nsSpeechTask::nsSpeechTask(float aVolume, const nsAString& aText)
   , mPreCanceled(false)
   , mCallback(nullptr)
   , mIndirectAudio(false)
+  , mErrorCode(SpeechSynthesisErrorCode::Synthesis_failed)
 {
 }
 
@@ -532,12 +534,9 @@ nsSpeechTask::DispatchError(float aElapsedTime, uint32_t aCharIndex)
 {
   LOG(LogLevel::Debug, ("nsSpeechTask::DispatchError"));
 
-  if (!mIndirectAudio) {
-    NS_WARNING("Can't call DispatchError() from a direct audio speech service");
-    return NS_ERROR_FAILURE;
-  }
-
-  if (!mPreCanceled) {
+  // A direct audio service may say so too: nobody else can tell the page that its text will not be heard, and the next text
+  // would wait for this one for ever. (One no voice was found for never stood in the registry's queue.)
+  if (!mPreCanceled && mInited) {
     nsSynthVoiceRegistry::GetInstance()->SpeakNext();
   }
 
@@ -552,14 +551,21 @@ nsSpeechTask::DispatchErrorImpl(float aElapsedTime, uint32_t aCharIndex)
     return NS_ERROR_NOT_AVAILABLE;
   }
 
+  DestroyAudioChannelAgent();
+  if (mStream) {
+    mStream->Destroy();
+  }
+
+  // OnEnd() may let go of the last reference to this task
+  RefPtr<SpeechSynthesisUtterance> utterance = mUtterance;
+  SpeechSynthesisErrorCode code = mErrorCode;
+  utterance->mState = SpeechSynthesisUtterance::STATE_ENDED;
+
   if (mSpeechSynthesis) {
     mSpeechSynthesis->OnEnd(this);
   }
 
-  mUtterance->mState = SpeechSynthesisUtterance::STATE_ENDED;
-  mUtterance->DispatchSpeechSynthesisEvent(NS_LITERAL_STRING("error"),
-                                           aCharIndex, aElapsedTime,
-                                           EmptyString());
+  utterance->DispatchSpeechSynthesisErrorEvent(aCharIndex, aElapsedTime, code);
   return NS_OK;
 }
 
@@ -686,8 +692,15 @@ nsSpeechTask::Cancel()
     mPreCanceled = true;
   }
 
+  // One that never came to a voice may stand first in the registry's queue (paused there): the others go on.
+  bool waiting = !mInited;
+
   if (!mIndirectAudio) {
     DispatchEndInner(GetCurrentTime(), GetCurrentCharOffset());
+  }
+
+  if (waiting) {
+    nsSynthVoiceRegistry::GetInstance()->ResumeQueue();
   }
 }
 
@@ -708,7 +721,8 @@ nsSpeechTask::ForceEnd()
 float
 nsSpeechTask::GetCurrentTime()
 {
-  return mStream ? (float)(mStream->GetCurrentTime() / 1000000.0) : 0;
+  // The stream counts ticks of its graph's rate; an event's elapsedTime is in seconds.
+  return mStream ? (float)mStream->StreamTimeToSeconds(mStream->GetCurrentTime()) : 0;
 }
 
 uint32_t

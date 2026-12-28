@@ -5,8 +5,6 @@
 #include "mozilla/ModuleUtils.h"
 #include "nsIClassInfoImpl.h"
 
-#ifdef MOZ_WEBRTC
-
 #include "nsPicoService.h"
 
 using namespace mozilla::dom;
@@ -34,7 +32,7 @@ static const mozilla::Module::ContractIDEntry kContracts[] = {
 };
 
 static const mozilla::Module::CategoryEntry kCategories[] = {
-  { "profile-after-change", "Pico Speech Synth", PICOSERVICE_CONTRACTID },
+  { "speech-synth-started", "Pico Speech Synth", PICOSERVICE_CONTRACTID },
   { nullptr }
 };
 
@@ -55,4 +53,3 @@ static const mozilla::Module kModule = {
 };
 
 NSMODULE_DEFN(synthpico) = &kModule;
-#endif

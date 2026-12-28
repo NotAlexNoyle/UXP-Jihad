@@ -3,494 +3,533 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-#include "nsISupports.h"
 #include "nsPicoService.h"
-#include "nsPrintfCString.h"
-#include "nsIWeakReferenceUtils.h"
+
 #include "SharedBuffer.h"
-#include "nsISimpleEnumerator.h"
-
-#include "mozilla/dom/nsSynthVoiceRegistry.h"
 #include "mozilla/dom/nsSpeechTask.h"
-
+#include "mozilla/dom/nsSynthVoiceRegistry.h"
+#include "nsComponentManagerUtils.h"
+#include "nsDirectoryServiceDefs.h"
+#include "nsDirectoryServiceUtils.h"
 #include "nsIFile.h"
-#include "nsThreadUtils.h"
-#include "prenv.h"
-#include "mozilla/Preferences.h"
-#include "mozilla/DebugOnly.h"
+#include "nsIObserverService.h"
+#include "mozilla/Services.h"
+#include "nsPrintfCString.h"
+#include "nsServiceManagerUtils.h"
+
+#include <algorithm>
 #include <dlfcn.h>
 
-// Pico API constants
-
-// Size of memory allocated for pico engine and voice resources.
-// We only have one voice and its resources loaded at once, so this
-// should always be enough.
-#define PICO_MEM_SIZE 2500000
-
-// Max length of returned strings. Pico will never return longer strings,
-// so this amount should be good enough for preallocating.
+// What pico_getData says while it has more for the text it was given, and its lengths
+#define PICO_STEP_BUSY 201
 #define PICO_RETSTRINGSIZE 200
-
-// Max amount we want from a single call of pico_getData
 #define PICO_MAX_CHUNK_SIZE 128
 
-// Arbitrary name for loaded voice, it doesn't mean anything outside of Pico
+// One voice at a time: its two files (1.4 MB at most) and what the synthesiser works in
+#define PICO_MEM_SIZE 2500000
 #define PICO_VOICE_NAME "pico"
-
-// Return status from pico_getData meaning there is more data in the pipeline
-// to get from more calls to pico_getData
-#define PICO_STEP_BUSY 201
-
-// For performing a "soft" reset between utterances. This is used when one
-// utterance is interrupted by a new one.
-#define PICO_RESET_SOFT 0x10
-
-// Currently, Pico only provides mono output.
-#define PICO_CHANNELS_NUM 1
-
-// Pico's sample rate is always 16000
 #define PICO_SAMPLE_RATE 16000
 
-// The path to the language files in Gonk
-#define GONK_PICO_LANG_PATH "/system/tts/lang_pico"
+// Samples in the first piece of sound (soon to be heard) and in the others; seconds of sound made ahead of what was played
+#define FIRST_PIECE 1600
+#define PIECE 8000
+#define AHEAD_MOST 10.0
+#define AHEAD_LEAST 5.0
+
+// Steps without a sample after which a text is given up, and milliseconds of quiet after which all is let go
+#define STEPS_AT_MOST 200000
+#define QUIET_MS 30000
 
 namespace mozilla {
 namespace dom {
 
 StaticRefPtr<nsPicoService> nsPicoService::sSingleton;
 
-class PicoApi
+// The library. Used by the speech thread alone.
+struct PicoApi
 {
-public:
+  typedef signed int Status;
+  typedef char String[PICO_RETSTRINGSIZE];
 
-  PicoApi() : mInitialized(false) {}
+  Status (*initialize)(void*, uint32_t, pico_System*);
+  Status (*terminate)(pico_System*);
+  Status (*loadResource)(pico_System, const char*, pico_Resource*);
+  Status (*unloadResource)(pico_System, pico_Resource*);
+  Status (*getResourceName)(pico_System, pico_Resource, String);
+  Status (*createVoiceDefinition)(pico_System, const char*);
+  Status (*addResourceToVoiceDefinition)(pico_System, const char*, const char*);
+  Status (*releaseVoiceDefinition)(pico_System, const char*);
+  Status (*newEngine)(pico_System, const char*, pico_Engine*);
+  Status (*disposeEngine)(pico_System, pico_Engine*);
+  Status (*putTextUtf8)(pico_Engine, const char*, int16_t, int16_t*);
+  Status (*getData)(pico_Engine, void*, int16_t, int16_t*, int16_t*);
 
-  bool Init()
+  void* mLibrary;
+
+  bool Open(const char* aPath)
   {
-    if (mInitialized) {
+    if (mLibrary) {
       return true;
     }
-
-    void* handle = dlopen("libttspico.so", RTLD_LAZY);
-
-    if (!handle) {
-      NS_WARNING("Failed to open libttspico.so, pico cannot run");
+    mLibrary = dlopen(aPath, RTLD_NOW | RTLD_LOCAL);
+    if (!mLibrary) {
+      fprintf(stderr, "[jihad] no speech: %s\n", dlerror());
       return false;
     }
-
-    pico_initialize =
-      (pico_Status (*)(void*, uint32_t, pico_System*))dlsym(
-        handle, "pico_initialize");
-
-    pico_terminate =
-      (pico_Status (*)(pico_System*))dlsym(handle, "pico_terminate");
-
-    pico_getSystemStatusMessage =
-      (pico_Status (*)(pico_System, pico_Status, pico_Retstring))dlsym(
-        handle, "pico_getSystemStatusMessage");;
-
-    pico_loadResource =
-      (pico_Status (*)(pico_System, const char*, pico_Resource*))dlsym(
-        handle, "pico_loadResource");
-
-    pico_unloadResource =
-      (pico_Status (*)(pico_System, pico_Resource*))dlsym(
-        handle, "pico_unloadResource");
-
-    pico_getResourceName =
-      (pico_Status (*)(pico_System, pico_Resource, pico_Retstring))dlsym(
-        handle, "pico_getResourceName");
-
-    pico_createVoiceDefinition =
-      (pico_Status (*)(pico_System, const char*))dlsym(
-        handle, "pico_createVoiceDefinition");
-
-    pico_addResourceToVoiceDefinition =
-      (pico_Status (*)(pico_System, const char*, const char*))dlsym(
-        handle, "pico_addResourceToVoiceDefinition");
-
-    pico_releaseVoiceDefinition =
-      (pico_Status (*)(pico_System, const char*))dlsym(
-        handle, "pico_releaseVoiceDefinition");
-
-    pico_newEngine =
-      (pico_Status (*)(pico_System, const char*, pico_Engine*))dlsym(
-        handle, "pico_newEngine");
-
-    pico_disposeEngine =
-      (pico_Status (*)(pico_System, pico_Engine*))dlsym(
-        handle, "pico_disposeEngine");
-
-    pico_resetEngine =
-      (pico_Status (*)(pico_Engine, int32_t))dlsym(handle, "pico_resetEngine");
-
-    pico_putTextUtf8 =
-      (pico_Status (*)(pico_Engine, const char*, const int16_t, int16_t*))dlsym(
-        handle, "pico_putTextUtf8");
-
-    pico_getData =
-      (pico_Status (*)(pico_Engine, void*, int16_t, int16_t*, int16_t*))dlsym(
-        handle, "pico_getData");
-
-    mInitialized = true;
-    return true;
+    bool all = true;
+#define GET(name) all = (*(void**)(&name) = dlsym(mLibrary, "pico_" #name)) && all
+    GET(initialize); GET(terminate); GET(loadResource); GET(unloadResource);
+    GET(getResourceName); GET(createVoiceDefinition);
+    GET(addResourceToVoiceDefinition); GET(releaseVoiceDefinition);
+    GET(newEngine); GET(disposeEngine); GET(putTextUtf8); GET(getData);
+#undef GET
+    if (!all) {
+      Close();
+    }
+    return all;
   }
 
-  typedef signed int pico_Status;
-  typedef char pico_Retstring[PICO_RETSTRINGSIZE];
-
-  pico_Status (* pico_initialize)(void*, uint32_t, pico_System*);
-  pico_Status (* pico_terminate)(pico_System*);
-  pico_Status (* pico_getSystemStatusMessage)(
-    pico_System, pico_Status, pico_Retstring);
-
-  pico_Status (* pico_loadResource)(pico_System, const char*, pico_Resource*);
-  pico_Status (* pico_unloadResource)(pico_System, pico_Resource*);
-  pico_Status (* pico_getResourceName)(
-    pico_System, pico_Resource, pico_Retstring);
-  pico_Status (* pico_createVoiceDefinition)(pico_System, const char*);
-  pico_Status (* pico_addResourceToVoiceDefinition)(
-    pico_System, const char*, const char*);
-  pico_Status (* pico_releaseVoiceDefinition)(pico_System, const char*);
-  pico_Status (* pico_newEngine)(pico_System, const char*, pico_Engine*);
-  pico_Status (* pico_disposeEngine)(pico_System, pico_Engine*);
-
-  pico_Status (* pico_resetEngine)(pico_Engine, int32_t);
-  pico_Status (* pico_putTextUtf8)(
-    pico_Engine, const char*, const int16_t, int16_t*);
-  pico_Status (* pico_getData)(
-    pico_Engine, void*, const int16_t, int16_t*, int16_t*);
-
-private:
-
-  bool mInitialized;
-
-} sPicoApi;
-
-#define PICO_ENSURE_SUCCESS_VOID(_funcName, _status)                      \
-  if (_status < 0) {                                                      \
-    PicoApi::pico_Retstring message;                                      \
-    sPicoApi.pico_getSystemStatusMessage(                                 \
-      nsPicoService::sSingleton->mPicoSystem, _status, message);          \
-    NS_WARNING(                                                           \
-      nsPrintfCString("Error running %s: %s", _funcName, message).get()); \
-    return;                                                               \
+  void Close()
+  {
+    if (mLibrary) {
+      dlclose(mLibrary);
+      mLibrary = nullptr;
+    }
   }
-
-#define PICO_ENSURE_SUCCESS(_funcName, _status, _rv)                      \
-  if (_status < 0) {                                                      \
-    PicoApi::pico_Retstring message;                                      \
-    sPicoApi.pico_getSystemStatusMessage(                                 \
-      nsPicoService::sSingleton->mPicoSystem, _status, message);          \
-    NS_WARNING(                                                           \
-      nsPrintfCString("Error running %s: %s", _funcName, message).get()); \
-    return _rv;                                                           \
-  }
-
-class PicoVoice
-{
-public:
-
-  PicoVoice(const nsAString& aLanguage)
-    : mLanguage(aLanguage) {}
-
-  NS_INLINE_DECL_THREADSAFE_REFCOUNTING(PicoVoice)
-
-  // Voice language, in BCB-47 syntax
-  nsString mLanguage;
-
-  // Language resource file
-  nsCString mTaFile;
-
-  // Speaker resource file
-  nsCString mSgFile;
-
-private:
-    ~PicoVoice() {}
 };
 
-class PicoCallbackRunnable : public Runnable,
-                             public nsISpeechTaskCallback
+static PicoApi sPico;
+
+class PicoVoice final
 {
-  friend class PicoSynthDataRunnable;
-
 public:
-  PicoCallbackRunnable(const nsAString& aText, PicoVoice* aVoice,
-                       float aRate, float aPitch, nsISpeechTask* aTask,
-                       nsPicoService* aService)
-    : mText(NS_ConvertUTF16toUTF8(aText))
-    , mRate(aRate)
-    , mPitch(aPitch)
-    , mFirstData(true)
-    , mTask(aTask)
-    , mVoice(aVoice)
-    , mService(aService) { }
+  NS_INLINE_DECL_THREADSAFE_REFCOUNTING(PicoVoice)
 
+  nsCString mLibrary;
+  nsCString mTa;
+  nsCString mSg;
+
+private:
+  ~PicoVoice() {}
+};
+
+// One text on its way to be heard
+class PicoJob final : public Runnable,
+                      public nsISpeechTaskCallback
+{
+public:
   NS_DECL_ISUPPORTS_INHERITED
   NS_DECL_NSISPEECHTASKCALLBACK
 
+  PicoJob(nsPicoService* aService, PicoVoice* aVoice, const nsACString& aText,
+          nsISpeechTask* aTask)
+    : mService(aService)
+    , mVoice(aVoice)
+    , mText(aText)
+    , mTask(aTask)
+    , mMonitor("PicoJob")
+    , mCancelled(false)
+    , mPaused(false)
+    , mMade(0)
+  {}
+
   NS_IMETHOD Run() override;
 
-  bool IsCurrentTask() { return mService->mCurrentTask == mTask; }
-
-private:
-  ~PicoCallbackRunnable() { }
-
-  void DispatchSynthDataRunnable(already_AddRefed<SharedBuffer>&& aBuffer,
-                                 size_t aBufferSize);
-
-  nsCString mText;
-
-  float mRate;
-
-  float mPitch;
-
-  bool mFirstData;
-
-  // We use this pointer to compare it with the current service task.
-  // If they differ, this runnable should stop.
-  nsISpeechTask* mTask;
-
-  // We hold a strong reference to the service, which in turn holds
-  // a strong reference to this voice.
-  PicoVoice* mVoice;
-
-  // By holding a strong reference to the service we guarantee that it won't be
-  // destroyed before this runnable.
-  RefPtr<nsPicoService> mService;
-};
-
-NS_IMPL_ISUPPORTS_INHERITED(PicoCallbackRunnable, Runnable, nsISpeechTaskCallback)
-
-// Runnable
-
-NS_IMETHODIMP
-PicoCallbackRunnable::Run()
-{
-  MOZ_ASSERT(!NS_IsMainThread());
-  PicoApi::pico_Status status = 0;
-
-  if (mService->CurrentVoice() != mVoice) {
-    mService->LoadEngine(mVoice);
-  } else {
-    status = sPicoApi.pico_resetEngine(mService->mPicoEngine, PICO_RESET_SOFT);
-    PICO_ENSURE_SUCCESS("pico_unloadResource", status, NS_ERROR_FAILURE);
+  // Main thread: nothing more of this text
+  void Drop()
+  {
+    MOZ_ASSERT(NS_IsMainThread());
+    {
+      MonitorAutoLock lock(mMonitor);
+      mCancelled = true;
+      lock.Notify();
+    }
+    nsCOMPtr<nsISpeechTask> task = mTask.forget();
   }
 
-  // Add SSML markup for pitch and rate. Pico uses a minimal parser,
-  // so no namespace is needed.
-  nsPrintfCString markedUpText(
-    "<pitch level=\"%0.0f\"><speed level=\"%0.0f\">%s</speed></pitch>",
-    std::min(std::max(50.0f, mPitch * 100), 200.0f),
-    std::min(std::max(20.0f, mRate * 100), 500.0f),
-    mText.get());
+private:
+  ~PicoJob() { MOZ_ASSERT(!mTask); }
 
-  const char* text = markedUpText.get();
-  size_t buffer_size = 512, buffer_offset = 0;
-  RefPtr<SharedBuffer> buffer = SharedBuffer::Create(buffer_size);
-  int16_t text_offset = 0, bytes_recv = 0, bytes_sent = 0, out_data_type = 0;
-  int16_t text_remaining = markedUpText.Length() + 1;
+  bool Cancelled()
+  {
+    MonitorAutoLock lock(mMonitor);
+    return mCancelled;
+  }
 
-  // Run this loop while this is the current task
-  while (IsCurrentTask()) {
-    if (text_remaining) {
-      status = sPicoApi.pico_putTextUtf8(mService->mPicoEngine,
-                                         text + text_offset, text_remaining,
-                                         &bytes_sent);
-      PICO_ENSURE_SUCCESS("pico_putTextUtf8", status, NS_ERROR_FAILURE);
-      // XXX: End speech task on error
-      text_remaining -= bytes_sent;
-      text_offset += bytes_sent;
-    } else {
-      // If we already fed all the text to the engine, send a zero length buffer
-      // and quit.
-      DispatchSynthDataRunnable(already_AddRefed<SharedBuffer>(), 0);
-      break;
+  double Played() // mMonitor is held
+  {
+    TimeDuration played = mPlayed;
+    if (!mSince.IsNull()) {
+      played += TimeStamp::Now() - mSince;
     }
+    return played.ToSeconds();
+  }
 
+  bool Synthesize();
+  bool Hand(RefPtr<SharedBuffer>& aSound, uint32_t aSamples);
+  void Heard(SharedBuffer* aSound, uint32_t aSamples);
+  void Finish(bool aWell);
+
+  RefPtr<nsPicoService> mService;
+  RefPtr<PicoVoice> mVoice;
+  nsCString mText;
+  nsCOMPtr<nsISpeechTask> mTask; // the main thread's own
+
+  Monitor mMonitor;
+  bool mCancelled;
+  bool mPaused;
+  TimeStamp mSince; // when the sound that is running began or was taken up again
+  TimeDuration mPlayed; // what was heard before that
+
+  uint64_t mMade; // samples; the speech thread's own
+};
+
+NS_IMPL_ISUPPORTS_INHERITED(PicoJob, Runnable, nsISpeechTaskCallback)
+
+NS_IMETHODIMP
+PicoJob::Run()
+{
+  MOZ_ASSERT(!NS_IsMainThread());
+  bool well = false;
+  if (!Cancelled()) {
+    well = mService->LoadEngine(mVoice) && Synthesize();
+  }
+  RefPtr<PicoJob> self = this;
+  NS_DispatchToMainThread(NS_NewRunnableFunction([self, well] { self->Finish(well); }));
+  return NS_OK;
+}
+
+bool
+PicoJob::Synthesize()
+{
+  const char* text = mText.get();
+  uint32_t left = mText.Length() + 1; // the 0 at the end says that no more comes
+  RefPtr<SharedBuffer> sound = SharedBuffer::Create(PIECE * sizeof(int16_t));
+  uint32_t bytes = 0;
+  uint32_t quiet = 0;
+
+  while (left) {
+    int16_t taken = 0;
+    if (sPico.putTextUtf8(mService->mEngine, text, int16_t(std::min<uint32_t>(left, 1000)), &taken) < 0) {
+      return false;
+    }
+    text += taken;
+    left -= taken;
+
+    PicoApi::Status status;
     do {
-      // Run this loop while the result of getData is STEP_BUSY, when it finishes
-      // synthesizing audio for the given text, it returns STEP_IDLE. We then
-      // break to the outer loop and feed more text, if there is any left.
-      if (!IsCurrentTask()) {
-        // If the task has changed, quit.
-        break;
+      int16_t got = 0, type = 0;
+      status = sPico.getData(mService->mEngine, static_cast<uint8_t*>(sound->Data()) + bytes,
+                             PICO_MAX_CHUNK_SIZE, &got, &type);
+      if (status < 0) {
+        return false;
       }
-
-      if (buffer_size - buffer_offset < PICO_MAX_CHUNK_SIZE) {
-        // The next audio chunk retrieved may be bigger than our buffer,
-        // so send the data and flush the buffer.
-        DispatchSynthDataRunnable(buffer.forget(), buffer_offset);
-        buffer_offset = 0;
-        buffer = SharedBuffer::Create(buffer_size);
+      bytes += got;
+      quiet = got ? 0 : quiet + 1;
+      if (quiet > STEPS_AT_MOST) {
+        return false;
       }
-
-      status = sPicoApi.pico_getData(mService->mPicoEngine,
-                                     (uint8_t*)buffer->Data() + buffer_offset,
-                                     PICO_MAX_CHUNK_SIZE,
-                                     &bytes_recv, &out_data_type);
-      PICO_ENSURE_SUCCESS("pico_getData", status, NS_ERROR_FAILURE);
-      buffer_offset += bytes_recv;
+      if (bytes >= (mMade ? PIECE : FIRST_PIECE) * sizeof(int16_t) - PICO_MAX_CHUNK_SIZE) {
+        if (!Hand(sound, bytes / sizeof(int16_t))) {
+          return true; // taken back
+        }
+        bytes = 0;
+        sound = SharedBuffer::Create(PIECE * sizeof(int16_t));
+      } else if (!(quiet % 256) && Cancelled()) {
+        return true;
+      }
     } while (status == PICO_STEP_BUSY);
   }
 
-  return NS_OK;
+  if (!bytes && !mMade) {
+    // Nothing in it can be spoken. A moment of silence, so that it begins and ends like any other.
+    bytes = FIRST_PIECE * sizeof(int16_t);
+    memset(sound->Data(), 0, bytes);
+  }
+  if (bytes) {
+    Hand(sound, bytes / sizeof(int16_t));
+  }
+  return true;
+}
+
+// Hands a piece over, and rests while enough is made. False: the text was taken back.
+bool
+PicoJob::Hand(RefPtr<SharedBuffer>& aSound, uint32_t aSamples)
+{
+  RefPtr<PicoJob> self = this;
+  RefPtr<SharedBuffer> sound = aSound.forget();
+  NS_DispatchToMainThread(NS_NewRunnableFunction([self, sound, aSamples] { self->Heard(sound, aSamples); }));
+  mMade += aSamples;
+
+  MonitorAutoLock lock(mMonitor);
+  if (double(mMade) / PICO_SAMPLE_RATE - Played() > AHEAD_MOST) {
+    while (!mCancelled) {
+      double over = double(mMade) / PICO_SAMPLE_RATE - Played() - AHEAD_LEAST;
+      if (over <= 0) {
+        break;
+      }
+      lock.Wait(mSince.IsNull() ? PR_INTERVAL_NO_TIMEOUT : PR_MillisecondsToInterval(uint32_t(over * 1000) + 10));
+    }
+  }
+  return !mCancelled;
 }
 
 void
-PicoCallbackRunnable::DispatchSynthDataRunnable(
-  already_AddRefed<SharedBuffer>&& aBuffer, size_t aBufferSize)
+PicoJob::Heard(SharedBuffer* aSound, uint32_t aSamples)
 {
-  class PicoSynthDataRunnable final : public Runnable
+  MOZ_ASSERT(NS_IsMainThread());
+  if (!mTask) {
+    return;
+  }
   {
-  public:
-    PicoSynthDataRunnable(already_AddRefed<SharedBuffer>& aBuffer,
-                          size_t aBufferSize, bool aFirstData,
-                          PicoCallbackRunnable* aCallback)
-      : mBuffer(aBuffer)
-      , mBufferSize(aBufferSize)
-      , mFirstData(aFirstData)
-      , mCallback(aCallback) {
+    MonitorAutoLock lock(mMonitor);
+    if (mSince.IsNull() && !mPaused) {
+      mSince = TimeStamp::Now();
+      lock.Notify();
     }
+  }
+  if (NS_FAILED(mTask->SendAudioNative(static_cast<int16_t*>(aSound->Data()), aSamples))) {
+    Drop();
+  }
+}
 
-    NS_IMETHOD Run() override
-    {
-      MOZ_ASSERT(NS_IsMainThread());
-
-      if (!mCallback->IsCurrentTask()) {
-        return NS_ERROR_NOT_AVAILABLE;
-      }
-
-      nsISpeechTask* task = mCallback->mTask;
-
-      if (mFirstData) {
-        task->Setup(mCallback, PICO_CHANNELS_NUM, PICO_SAMPLE_RATE, 2);
-      }
-
-      return task->SendAudioNative(
-        mBufferSize ? static_cast<short*>(mBuffer->Data()) : nullptr, mBufferSize / 2);
+void
+PicoJob::Finish(bool aWell)
+{
+  MOZ_ASSERT(NS_IsMainThread());
+  if (mTask) {
+    nsCOMPtr<nsISpeechTask> task = mTask;
+    if (aWell) {
+      task->SendAudioNative(nullptr, 0);
+    } else {
+      task->DispatchError(0, 0);
     }
-
-  private:
-    RefPtr<SharedBuffer> mBuffer;
-
-    size_t mBufferSize;
-
-    bool mFirstData;
-
-    RefPtr<PicoCallbackRunnable> mCallback;
-  };
-
-  nsCOMPtr<nsIRunnable> sendEvent =
-    new PicoSynthDataRunnable(aBuffer, aBufferSize, mFirstData, this);
-  NS_DispatchToMainThread(sendEvent);
-  mFirstData = false;
+    Drop();
+  }
+  mService->Over(this);
 }
 
-// nsISpeechTaskCallback
-
 NS_IMETHODIMP
-PicoCallbackRunnable::OnPause()
+PicoJob::OnPause()
 {
+  MonitorAutoLock lock(mMonitor);
+  if (!mPaused) {
+    mPaused = true;
+    if (!mSince.IsNull()) {
+      mPlayed += TimeStamp::Now() - mSince;
+      mSince = TimeStamp();
+    }
+    lock.Notify();
+  }
   return NS_OK;
 }
 
 NS_IMETHODIMP
-PicoCallbackRunnable::OnResume()
+PicoJob::OnResume()
 {
+  MonitorAutoLock lock(mMonitor);
+  if (mPaused) {
+    mPaused = false;
+    mSince = TimeStamp::Now();
+    lock.Notify();
+  }
   return NS_OK;
 }
 
 NS_IMETHODIMP
-PicoCallbackRunnable::OnCancel()
+PicoJob::OnCancel()
 {
-  mService->mCurrentTask = nullptr;
+  Drop();
   return NS_OK;
 }
 
 NS_IMETHODIMP
-PicoCallbackRunnable::OnVolumeChanged(float aVolume)
+PicoJob::OnVolumeChanged(float aVolume)
 {
-  return NS_OK;
+  return NS_OK; // the task turns its own sound up and down
 }
 
-NS_INTERFACE_MAP_BEGIN(nsPicoService)
-  NS_INTERFACE_MAP_ENTRY(nsISpeechService)
-  NS_INTERFACE_MAP_ENTRY(nsIObserver)
-  NS_INTERFACE_MAP_ENTRY_AMBIGUOUS(nsISupports, nsIObserver)
-NS_INTERFACE_MAP_END
+// The text as the synthesiser can read it. Nothing of a page's text may be a mark to it: a "<" never gets through.
+static void
+Readable(const nsAString& aText, nsACString& aOut)
+{
+  nsAutoString in(aText);
+  in.Trim(" \t\r\n");
+  bool markup = StringBeginsWith(in, NS_LITERAL_STRING("<?xml")) || StringBeginsWith(in, NS_LITERAL_STRING("<speak"));
+  nsAutoString out;
+  bool inMark = false;
+  for (uint32_t i = 0; i < in.Length(); i++) {
+    char16_t c = in[i];
+    if (markup) { // SSML: read what stands between its marks
+      if (c == '<') {
+        inMark = true;
+        out.Append(' ');
+      }
+      if (inMark) {
+        inMark = c != '>';
+        continue;
+      }
+    }
+    if (c == '<' || (c < 0x20 && c != '\n') || (c >= 0x7F && c <= 0xA0) || (c >= 0x2000 && c <= 0x200A) ||
+        c == 0x202F || c == 0x205F || c == 0x3000 || c == 0x2022 || (c >= 0xD800 && c <= 0xDFFF)) {
+      out.Append(' ');
+    } else if (c == 0xAD || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || c == 0x2060 ||
+               c == 0xFEFF || (c >= 0xFE00 && c <= 0xFE0F)) {
+      continue;
+    } else if (c == 0x2018 || c == 0x2019 || c == 0x201B || c == 0x02BC || c == 0x2032) {
+      out.Append('\'');
+    } else if ((c >= 0x201C && c <= 0x201F) || c == 0x201A || c == 0xAB || c == 0xBB) {
+      out.Append('"');
+    } else if (c == 0x2010 || c == 0x2011) {
+      out.Append('-');
+    } else if (c >= 0x2012 && c <= 0x2015) {
+      out.AppendLiteral(" - ");
+    } else if (c == 0x2026) {
+      out.AppendLiteral("...");
+    } else if (c == 0xFB01) {
+      out.AppendLiteral("fi");
+    } else if (c == 0xFB02) {
+      out.AppendLiteral("fl");
+    } else {
+      out.Append(c);
+    }
+  }
+  // What has no end for longer than any word has is no word: the synthesiser's buffers are made for 255 letters.
+  uint32_t run = 0;
+  for (uint32_t i = 0; i < out.Length(); i++) {
+    run = out[i] == ' ' || out[i] == '\n' ? 0 : run + 1;
+    if (run == 80) {
+      out.Insert(' ', i);
+      run = 0;
+    }
+  }
+  CopyUTF16toUTF8(out, aOut);
+}
 
-NS_IMPL_ADDREF(nsPicoService)
-NS_IMPL_RELEASE(nsPicoService)
+// nsPicoService
+
+NS_IMPL_ISUPPORTS(nsPicoService, nsIObserver, nsISpeechService, nsITimerCallback)
 
 nsPicoService::nsPicoService()
-  : mInitialized(false)
-  , mVoicesMonitor("nsPicoService::mVoices")
-  , mCurrentTask(nullptr)
-  , mPicoSystem(nullptr)
-  , mPicoEngine(nullptr)
-  , mSgResource(nullptr)
-  , mTaResource(nullptr)
-  , mPicoMemArea(nullptr)
+  : mAsked(false)
+  , mEnded(false)
+  , mSystem(nullptr)
+  , mEngine(nullptr)
+  , mTa(nullptr)
+  , mSg(nullptr)
 {
 }
 
 nsPicoService::~nsPicoService()
 {
-  // We don't worry about removing the voices because this gets
-  // destructed at shutdown along with the voice registry.
-  MonitorAutoLock autoLock(mVoicesMonitor);
-  mVoices.Clear();
-
-  if (mThread) {
-    mThread->Shutdown();
-  }
-
-  UnloadEngine();
 }
 
-// nsIObserver
-
 NS_IMETHODIMP
-nsPicoService::Observe(nsISupports* aSubject, const char* aTopic,
-                       const char16_t* aData)
+nsPicoService::Observe(nsISupports* aSubject, const char* aTopic, const char16_t* aData)
 {
   MOZ_ASSERT(NS_IsMainThread());
-  if(NS_WARN_IF(!(!strcmp(aTopic, "profile-after-change")))) {
-    return NS_ERROR_UNEXPECTED;
+  if (!strcmp(aTopic, "speech-synth-started")) {
+    AddVoices();
+  } else if (!strcmp(aTopic, "xpcom-shutdown-threads")) {
+    End();
   }
-
-  if (!Preferences::GetBool("media.webspeech.synth.enabled") ||
-      Preferences::GetBool("media.webspeech.synth.test")) {
-    return NS_OK;
-  }
-
-  DebugOnly<nsresult> rv = NS_NewNamedThread("Pico Worker", getter_AddRefs(mThread));
-  MOZ_ASSERT(NS_SUCCEEDED(rv));
-  return mThread->Dispatch(
-    NewRunnableMethod(this, &nsPicoService::Init), NS_DISPATCH_NORMAL);
+  return NS_OK;
 }
-// nsISpeechService
+
+void
+nsPicoService::AddVoices()
+{
+  static const struct { const char* lang; const char* ta; const char* sg; const char* name; } kVoices[] = {
+    { "it-IT", "it-IT_ta.bin", "it-IT_cm0_sg.bin", "Pico Italian" },
+    { "fr-FR", "fr-FR_ta.bin", "fr-FR_nk0_sg.bin", "Pico French" },
+    { "es-ES", "es-ES_ta.bin", "es-ES_zl0_sg.bin", "Pico Spanish" },
+    { "de-DE", "de-DE_ta.bin", "de-DE_gl0_sg.bin", "Pico German" },
+    { "en-GB", "en-GB_ta.bin", "en-GB_kh0_sg.bin", "Pico English (United Kingdom)" },
+    { "en-US", "en-US_ta.bin", "en-US_lh0_sg.bin", "Pico English (United States)" }
+  };
+
+  if (mAsked) {
+    return;
+  }
+  mAsked = true;
+
+  nsCOMPtr<nsIFile> dir;
+  if (NS_FAILED(NS_GetSpecialDirectory(NS_GRE_DIR, getter_AddRefs(dir))) ||
+      NS_FAILED(dir->AppendNative(NS_LITERAL_CSTRING("speech")))) {
+    return;
+  }
+  auto file = [&dir](const char* aName, nsACString& aPath) -> bool {
+    nsCOMPtr<nsIFile> f;
+    bool there = false;
+    return NS_SUCCEEDED(dir->Clone(getter_AddRefs(f))) && NS_SUCCEEDED(f->AppendNative(nsDependentCString(aName))) &&
+           NS_SUCCEEDED(f->Exists(&there)) && there && NS_SUCCEEDED(f->GetNativePath(aPath));
+  };
+
+  nsAutoCString library;
+  if (!file("libttspico.so", library)) {
+    return;
+  }
+  nsCOMPtr<nsIObserverService> obs = services::GetObserverService();
+  if (obs) {
+    obs->AddObserver(this, "xpcom-shutdown-threads", false);
+  }
+
+  nsSynthVoiceRegistry* registry = nsSynthVoiceRegistry::GetInstance();
+  for (const auto& v : kVoices) {
+    RefPtr<PicoVoice> voice = new PicoVoice();
+    voice->mLibrary = library;
+    if (!file(v.ta, voice->mTa) || !file(v.sg, voice->mSg)) {
+      continue;
+    }
+    NS_ConvertASCIItoUTF16 lang(v.lang);
+    nsAutoString uri(NS_LITERAL_STRING("urn:moz-tts:pico:"));
+    uri.Append(lang);
+    // "true": its texts wait for each other, also those of two pages
+    if (NS_SUCCEEDED(registry->AddVoice(this, uri, NS_ConvertASCIItoUTF16(v.name), lang, true, true))) {
+      mVoices.Put(uri, voice);
+      if (!strcmp(v.lang, "en-US")) {
+        registry->SetDefaultVoice(uri, true);
+      }
+    }
+  }
+}
 
 NS_IMETHODIMP
-nsPicoService::Speak(const nsAString& aText, const nsAString& aUri,
-                     float aVolume, float aRate, float aPitch,
-                     nsISpeechTask* aTask)
+nsPicoService::Speak(const nsAString& aText, const nsAString& aUri, float aVolume,
+                     float aRate, float aPitch, nsISpeechTask* aTask)
 {
-  if(NS_WARN_IF(!(mInitialized))) {
+  MOZ_ASSERT(NS_IsMainThread());
+  RefPtr<PicoVoice> voice = mVoices.GetWeak(aUri);
+  if (NS_WARN_IF(!voice) || mEnded) {
     return NS_ERROR_NOT_AVAILABLE;
   }
-
-  MonitorAutoLock autoLock(mVoicesMonitor);
-  bool found = false;
-  PicoVoice* voice = mVoices.GetWeak(aUri, &found);
-  if(NS_WARN_IF(!(found))) {
-    return NS_ERROR_NOT_AVAILABLE;
+  if (!mThread) {
+    nsresult rv = NS_NewNamedThread("Speech", getter_AddRefs(mThread));
+    NS_ENSURE_SUCCESS(rv, rv);
+  }
+  if (mTimer) {
+    mTimer->Cancel();
   }
 
-  mCurrentTask = aTask;
-  RefPtr<PicoCallbackRunnable> cb = new PicoCallbackRunnable(aText, voice, aRate, aPitch, aTask, this);
-  return mThread->Dispatch(cb, NS_DISPATCH_NORMAL);
+  nsAutoCString text;
+  Readable(aText, text);
+  nsAutoCString marked;
+  marked.AppendPrintf("<pitch level=\"%d\"><speed level=\"%d\">",
+                      int(std::min(std::max(50.0f, aPitch * 100), 200.0f)),
+                      int(std::min(std::max(20.0f, aRate * 100), 500.0f)));
+  marked.Append(text);
+  marked.AppendLiteral("</speed></pitch>");
+
+  RefPtr<PicoJob> job = new PicoJob(this, voice, marked, aTask);
+  nsresult rv = aTask->Setup(job, 1, PICO_SAMPLE_RATE, 2);
+  if (NS_SUCCEEDED(rv)) {
+    mJob = job;
+    rv = mThread->Dispatch(job, NS_DISPATCH_NORMAL);
+  }
+  if (NS_FAILED(rv)) {
+    job->Drop();
+  }
+  return rv;
 }
 
 NS_IMETHODIMP
@@ -500,255 +539,132 @@ nsPicoService::GetServiceType(SpeechServiceType* aServiceType)
   return NS_OK;
 }
 
-// private methods
-
+// A job has nothing more to do
 void
-nsPicoService::Init()
+nsPicoService::Over(PicoJob* aJob)
 {
-  MOZ_ASSERT(!NS_IsMainThread());
-  MOZ_ASSERT(!mInitialized);
-
-  if (!sPicoApi.Init()) {
-    NS_WARNING("Failed to initialize pico library");
+  if (mJob == aJob) {
+    mJob = nullptr;
+  }
+  if (mJob || mEnded) {
     return;
   }
-
-  // Use environment variable
-  nsAutoCString langPath(PR_GetEnv("PICO_LANG_PATH"));
-
-  nsCOMPtr<nsIFile> voicesDir;
-  NS_NewNativeLocalFile(langPath, true, getter_AddRefs(voicesDir));
-
-  nsCOMPtr<nsISimpleEnumerator> dirIterator;
-  nsresult rv = voicesDir->GetDirectoryEntries(getter_AddRefs(dirIterator));
-
-  if (NS_FAILED(rv)) {
-    NS_WARNING(nsPrintfCString("Failed to get contents of directory: %s", langPath.get()).get());
-    return;
+  if (!mTimer) {
+    mTimer = do_CreateInstance(NS_TIMER_CONTRACTID);
   }
-
-  bool hasMoreElements = false;
-  rv = dirIterator->HasMoreElements(&hasMoreElements);
-  MOZ_ASSERT(NS_SUCCEEDED(rv));
-
-  MonitorAutoLock autoLock(mVoicesMonitor);
-
-  while (hasMoreElements && NS_SUCCEEDED(rv)) {
-    nsCOMPtr<nsISupports> supports;
-    rv = dirIterator->GetNext(getter_AddRefs(supports));
-    MOZ_ASSERT(NS_SUCCEEDED(rv));
-
-    nsCOMPtr<nsIFile> voiceFile = do_QueryInterface(supports);
-    MOZ_ASSERT(voiceFile);
-
-    nsAutoCString leafName;
-    voiceFile->GetNativeLeafName(leafName);
-
-    nsAutoString lang;
-
-    if (GetVoiceFileLanguage(leafName, lang)) {
-      nsAutoString uri;
-      uri.AssignLiteral("urn:moz-tts:pico:");
-      uri.Append(lang);
-
-      bool found = false;
-      PicoVoice* voice = mVoices.GetWeak(uri, &found);
-
-      if (!found) {
-        voice = new PicoVoice(lang);
-        mVoices.Put(uri, voice);
-      }
-
-      // Each voice consists of two lingware files: A language resource file,
-      // suffixed by _ta.bin, and a speaker resource file, suffixed by _sb.bin.
-      // We currently assume that there is a pair of files for each language.
-      if (StringEndsWith(leafName, NS_LITERAL_CSTRING("_ta.bin"))) {
-        rv = voiceFile->GetPersistentDescriptor(voice->mTaFile);
-        MOZ_ASSERT(NS_SUCCEEDED(rv));
-      } else if (StringEndsWith(leafName, NS_LITERAL_CSTRING("_sg.bin"))) {
-        rv = voiceFile->GetPersistentDescriptor(voice->mSgFile);
-        MOZ_ASSERT(NS_SUCCEEDED(rv));
-      }
-    }
-
-    rv = dirIterator->HasMoreElements(&hasMoreElements);
+  if (mTimer) {
+    mTimer->InitWithCallback(this, QUIET_MS, nsITimer::TYPE_ONE_SHOT);
   }
+}
 
-  NS_DispatchToMainThread(NewRunnableMethod(this, &nsPicoService::RegisterVoices));
+NS_IMETHODIMP
+nsPicoService::Notify(nsITimer* aTimer)
+{
+  if (!mJob && mThread) {
+    mThread->Dispatch(NewRunnableMethod(this, &nsPicoService::UnloadEngine), NS_DISPATCH_NORMAL);
+  }
+  return NS_OK;
 }
 
 void
-nsPicoService::RegisterVoices()
+nsPicoService::End()
 {
-  nsSynthVoiceRegistry* registry = nsSynthVoiceRegistry::GetInstance();
-
-  for (auto iter = mVoices.Iter(); !iter.Done(); iter.Next()) {
-    const nsAString& uri = iter.Key();
-    RefPtr<PicoVoice>& voice = iter.Data();
-
-    // If we are missing either a language or a voice resource, it is invalid.
-    if (voice->mTaFile.IsEmpty() || voice->mSgFile.IsEmpty()) {
-      iter.Remove();
-      continue;
-    }
-
-    nsAutoString name;
-    name.AssignLiteral("Pico ");
-    name.Append(voice->mLanguage);
-
-    // This service is multi-threaded and can handle more than one utterance at a
-    // time before previous utterances end. So, aQueuesUtterances == false
-    DebugOnly<nsresult> rv =
-      registry->AddVoice(this, uri, name, voice->mLanguage, true, false);
-    NS_WARNING_ASSERTION(NS_SUCCEEDED(rv), "Failed to add voice");
+  MOZ_ASSERT(NS_IsMainThread());
+  if (mEnded) {
+    return;
   }
-
-  mInitialized = true;
+  mEnded = true;
+  if (mTimer) {
+    mTimer->Cancel();
+    mTimer = nullptr;
+  }
+  if (mJob) {
+    RefPtr<PicoJob> job = mJob.forget();
+    job->Drop();
+  }
+  if (mThread) {
+    mThread->Dispatch(NewRunnableMethod(this, &nsPicoService::UnloadEngine), NS_DISPATCH_NORMAL);
+    mThread->Shutdown();
+    mThread = nullptr;
+  }
 }
 
+// An engine that has read nothing yet, on this voice
 bool
-nsPicoService::GetVoiceFileLanguage(const nsACString& aFileName, nsAString& aLang)
-{
-  nsACString::const_iterator start, end;
-  aFileName.BeginReading(start);
-  aFileName.EndReading(end);
-
-  // The lingware filename syntax is language_(ta/sg).bin,
-  // we extract the language prefix here.
-  if (FindInReadable(NS_LITERAL_CSTRING("_"), start, end)) {
-    end = start;
-    aFileName.BeginReading(start);
-    aLang.Assign(NS_ConvertUTF8toUTF16(Substring(start, end)));
-    return true;
-  }
-
-  return false;
-}
-
-void
 nsPicoService::LoadEngine(PicoVoice* aVoice)
 {
-  PicoApi::pico_Status status = 0;
+  MOZ_ASSERT(!NS_IsMainThread());
+  if (mLoaded == aVoice) {
+    sPico.disposeEngine(mSystem, &mEngine);
+    mEngine = nullptr;
+    if (sPico.newEngine(mSystem, PICO_VOICE_NAME, &mEngine) >= 0) {
+      return true;
+    }
+  }
 
-  if (mPicoSystem) {
+  UnloadEngine();
+  if (!sPico.Open(aVoice->mLibrary.get())) {
+    return false;
+  }
+  mMemory = MakeUnique<uint8_t[]>(PICO_MEM_SIZE);
+  PicoApi::String ta, sg;
+  bool well = sPico.initialize(mMemory.get(), PICO_MEM_SIZE, &mSystem) >= 0 &&
+              sPico.loadResource(mSystem, aVoice->mTa.get(), &mTa) >= 0 &&
+              sPico.loadResource(mSystem, aVoice->mSg.get(), &mSg) >= 0 &&
+              sPico.createVoiceDefinition(mSystem, PICO_VOICE_NAME) >= 0 &&
+              sPico.getResourceName(mSystem, mTa, ta) >= 0 &&
+              sPico.addResourceToVoiceDefinition(mSystem, PICO_VOICE_NAME, ta) >= 0 &&
+              sPico.getResourceName(mSystem, mSg, sg) >= 0 &&
+              sPico.addResourceToVoiceDefinition(mSystem, PICO_VOICE_NAME, sg) >= 0 &&
+              sPico.newEngine(mSystem, PICO_VOICE_NAME, &mEngine) >= 0;
+  if (!well) {
+    fprintf(stderr, "[jihad] no speech: a voice cannot be loaded\n");
     UnloadEngine();
+    return false;
   }
-
-  if (!mPicoMemArea) {
-    mPicoMemArea = MakeUnique<uint8_t[]>(PICO_MEM_SIZE);
-  }
-
-  status = sPicoApi.pico_initialize(mPicoMemArea.get(),
-                                    PICO_MEM_SIZE, &mPicoSystem);
-  PICO_ENSURE_SUCCESS_VOID("pico_initialize", status);
-
-  status = sPicoApi.pico_loadResource(mPicoSystem, aVoice->mTaFile.get(), &mTaResource);
-  PICO_ENSURE_SUCCESS_VOID("pico_loadResource", status);
-
-  status = sPicoApi.pico_loadResource(mPicoSystem, aVoice->mSgFile.get(), &mSgResource);
-  PICO_ENSURE_SUCCESS_VOID("pico_loadResource", status);
-
-  status = sPicoApi.pico_createVoiceDefinition(mPicoSystem, PICO_VOICE_NAME);
-  PICO_ENSURE_SUCCESS_VOID("pico_createVoiceDefinition", status);
-
-  char taName[PICO_RETSTRINGSIZE];
-  status = sPicoApi.pico_getResourceName(mPicoSystem, mTaResource, taName);
-  PICO_ENSURE_SUCCESS_VOID("pico_getResourceName", status);
-
-  status = sPicoApi.pico_addResourceToVoiceDefinition(
-    mPicoSystem, PICO_VOICE_NAME, taName);
-  PICO_ENSURE_SUCCESS_VOID("pico_addResourceToVoiceDefinition", status);
-
-  char sgName[PICO_RETSTRINGSIZE];
-  status = sPicoApi.pico_getResourceName(mPicoSystem, mSgResource, sgName);
-  PICO_ENSURE_SUCCESS_VOID("pico_getResourceName", status);
-
-  status = sPicoApi.pico_addResourceToVoiceDefinition(
-    mPicoSystem, PICO_VOICE_NAME, sgName);
-  PICO_ENSURE_SUCCESS_VOID("pico_addResourceToVoiceDefinition", status);
-
-  status = sPicoApi.pico_newEngine(mPicoSystem, PICO_VOICE_NAME, &mPicoEngine);
-  PICO_ENSURE_SUCCESS_VOID("pico_newEngine", status);
-
-  if (sSingleton) {
-    sSingleton->mCurrentVoice = aVoice;
-  }
+  mLoaded = aVoice;
+  return true;
 }
 
 void
 nsPicoService::UnloadEngine()
 {
-  PicoApi::pico_Status status = 0;
-
-  if (mPicoEngine) {
-    status = sPicoApi.pico_disposeEngine(mPicoSystem, &mPicoEngine);
-    PICO_ENSURE_SUCCESS_VOID("pico_disposeEngine", status);
-    status = sPicoApi.pico_releaseVoiceDefinition(mPicoSystem, PICO_VOICE_NAME);
-    PICO_ENSURE_SUCCESS_VOID("pico_releaseVoiceDefinition", status);
-    mPicoEngine = nullptr;
+  mLoaded = nullptr;
+  if (mSystem) {
+    if (mEngine) {
+      sPico.disposeEngine(mSystem, &mEngine);
+    }
+    sPico.releaseVoiceDefinition(mSystem, PICO_VOICE_NAME);
+    if (mSg) {
+      sPico.unloadResource(mSystem, &mSg);
+    }
+    if (mTa) {
+      sPico.unloadResource(mSystem, &mTa);
+    }
+    sPico.terminate(&mSystem);
   }
-
-  if (mSgResource) {
-    status = sPicoApi.pico_unloadResource(mPicoSystem, &mSgResource);
-    PICO_ENSURE_SUCCESS_VOID("pico_unloadResource", status);
-    mSgResource = nullptr;
-  }
-
-  if (mTaResource) {
-    status = sPicoApi.pico_unloadResource(mPicoSystem, &mTaResource);
-    PICO_ENSURE_SUCCESS_VOID("pico_unloadResource", status);
-    mTaResource = nullptr;
-  }
-
-  if (mPicoSystem) {
-    status = sPicoApi.pico_terminate(&mPicoSystem);
-    PICO_ENSURE_SUCCESS_VOID("pico_terminate", status);
-    mPicoSystem = nullptr;
-  }
-}
-
-PicoVoice*
-nsPicoService::CurrentVoice()
-{
-  MOZ_ASSERT(!NS_IsMainThread());
-
-  return mCurrentVoice;
-}
-
-// static methods
-
-nsPicoService*
-nsPicoService::GetInstance()
-{
-  MOZ_ASSERT(NS_IsMainThread());
-  if (!XRE_IsParentProcess()) {
-    MOZ_ASSERT(false, "nsPicoService can only be started on main gecko process");
-    return nullptr;
-  }
-
-  if (!sSingleton) {
-    sSingleton = new nsPicoService();
-  }
-
-  return sSingleton;
+  mSystem = nullptr;
+  mEngine = nullptr;
+  mSg = nullptr;
+  mTa = nullptr;
+  mMemory = nullptr;
+  sPico.Close();
 }
 
 already_AddRefed<nsPicoService>
 nsPicoService::GetInstanceForService()
 {
-  RefPtr<nsPicoService> picoService = GetInstance();
-  return picoService.forget();
+  MOZ_ASSERT(NS_IsMainThread());
+  if (!sSingleton) {
+    sSingleton = new nsPicoService();
+  }
+  RefPtr<nsPicoService> service = sSingleton.get();
+  return service.forget();
 }
 
 void
 nsPicoService::Shutdown()
 {
-  if (!sSingleton) {
-    return;
-  }
-
-  sSingleton->mCurrentTask = nullptr;
-
   sSingleton = nullptr;
 }
 

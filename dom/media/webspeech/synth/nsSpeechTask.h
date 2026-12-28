@@ -6,6 +6,7 @@
 #ifndef mozilla_dom_nsSpeechTask_h
 #define mozilla_dom_nsSpeechTask_h
 
+#include "mozilla/dom/SpeechSynthesisErrorEventBinding.h"
 #include "MediaStreamGraph.h"
 #include "SpeechSynthesisUtterance.h"
 #include "nsIAudioChannelAgent.h"
@@ -20,6 +21,7 @@ namespace dom {
 class SpeechSynthesisUtterance;
 class SpeechSynthesis;
 class SynthStreamListener;
+enum class SpeechSynthesisErrorCode : uint32_t;
 
 class nsSpeechTask : public nsISpeechTask
                    , public nsIAudioChannelAgentCallback
@@ -66,6 +68,18 @@ public:
   bool IsPrePaused()
   {
     return mPrePaused;
+  }
+
+  // Its text is with a voice (and not waiting for one)
+  bool IsInited()
+  {
+    return mInited;
+  }
+
+  // The reason the "error" event gives; "synthesis-failed" if nobody says another
+  void SetErrorCode(SpeechSynthesisErrorCode aCode)
+  {
+    mErrorCode = aCode;
   }
 
 protected:
@@ -128,6 +142,8 @@ private:
   RefPtr<SpeechSynthesis> mSpeechSynthesis;
 
   bool mIndirectAudio;
+
+  SpeechSynthesisErrorCode mErrorCode;
 
   nsString mChosenVoiceURI;
 };

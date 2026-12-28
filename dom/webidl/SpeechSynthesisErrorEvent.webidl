@@ -22,6 +22,7 @@ enum SpeechSynthesisErrorCode {
   "voice-unavailable",
   "text-too-long",
   "invalid-argument",
+  "not-allowed",
 };
 
 [Constructor(DOMString type, SpeechSynthesisErrorEventInit eventInitDict),

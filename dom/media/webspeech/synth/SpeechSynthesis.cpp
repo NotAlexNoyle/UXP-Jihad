@@ -5,7 +5,9 @@
 
 #include "nsISupportsPrimitives.h"
 #include "nsSpeechTask.h"
+#include "mozilla/EventStateManager.h"
 #include "mozilla/Logging.h"
+#include "mozilla/Preferences.h"
 
 #include "mozilla/dom/ContentChild.h"
 #include "mozilla/dom/Element.h"
@@ -132,11 +134,46 @@ bool SpeechSynthesis::HasVoices() const
   return voiceCount != 0;
 }
 
+// Jihad T-850: the rule for films and music (T-603, jihad.media.autoplayWithSound) holds for speech: a page nobody has touched yet
+// makes no sound by itself, unless the setting allows it.
+bool
+SpeechSynthesis::MaySpeak() const
+{
+  if (Preferences::GetBool("jihad.media.autoplayWithSound", true) || EventStateManager::IsHandlingUserInput()) {
+    return true;
+  }
+  nsPIDOMWindowInner* window = GetOwner();
+  nsIDocument* doc = window ? window->GetExtantDoc() : nullptr;
+  return doc && doc->UserHasInteracted();
+}
+
+void
+SpeechSynthesis::Refuse(SpeechSynthesisUtterance& aUtterance, SpeechSynthesisErrorCode aCode)
+{
+  RefPtr<SpeechSynthesisUtterance> utterance = &aUtterance;
+  utterance->mState = SpeechSynthesisUtterance::STATE_ENDED;
+  NS_DispatchToMainThread(NS_NewRunnableFunction([utterance, aCode] {
+    utterance->DispatchSpeechSynthesisErrorEvent(0, 0, aCode);
+  }));
+}
+
 void
 SpeechSynthesis::Speak(SpeechSynthesisUtterance& aUtterance)
 {
-  if (aUtterance.mState != SpeechSynthesisUtterance::STATE_NONE) {
+  // One that was read, or could not be, may be asked for again: many pages have a single one and change its text.
+  if (aUtterance.mState == SpeechSynthesisUtterance::STATE_PENDING ||
+      aUtterance.mState == SpeechSynthesisUtterance::STATE_SPEAKING) {
     // XXX: Should probably raise an error
+    return;
+  }
+  aUtterance.mPaused = false;
+
+  if (aUtterance.mText.Length() > 32767) {
+    Refuse(aUtterance, SpeechSynthesisErrorCode::Text_too_long);
+    return;
+  }
+  if (!MaySpeak()) {
+    Refuse(aUtterance, SpeechSynthesisErrorCode::Not_allowed);
     return;
   }
 
@@ -187,6 +224,13 @@ SpeechSynthesis::AdvanceQueue()
 void
 SpeechSynthesis::Cancel()
 {
+  // What waited and is taken out may be asked for again.
+  for (auto& utterance : mSpeechQueue) {
+    if (utterance->GetState() == SpeechSynthesisUtterance::STATE_PENDING) {
+      utterance->mState = SpeechSynthesisUtterance::STATE_NONE;
+    }
+  }
+
   if (!mSpeechQueue.IsEmpty() &&
       mSpeechQueue.ElementAt(0)->GetState() == SpeechSynthesisUtterance::STATE_SPEAKING) {
     // Remove all queued utterances except for current one, we will remove it

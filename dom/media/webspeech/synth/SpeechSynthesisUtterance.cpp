@@ -7,6 +7,7 @@
 #include "nsCycleCollectionParticipant.h"
 #include "nsGkAtoms.h"
 
+#include "mozilla/dom/SpeechSynthesisErrorEvent.h"
 #include "mozilla/dom/SpeechSynthesisEvent.h"
 #include "mozilla/dom/SpeechSynthesisUtteranceBinding.h"
 #include "SpeechSynthesisUtterance.h"
@@ -170,6 +171,24 @@ SpeechSynthesisUtterance::DispatchSpeechSynthesisEvent(const nsAString& aEventTy
 
   RefPtr<SpeechSynthesisEvent> event =
     SpeechSynthesisEvent::Constructor(this, aEventType, init);
+  DispatchTrustedEvent(event);
+}
+
+void
+SpeechSynthesisUtterance::DispatchSpeechSynthesisErrorEvent(uint32_t aCharIndex,
+                                                            float aElapsedTime,
+                                                            SpeechSynthesisErrorCode aError)
+{
+  SpeechSynthesisErrorEventInit init;
+  init.mBubbles = false;
+  init.mCancelable = false;
+  init.mUtterance = this;
+  init.mCharIndex = aCharIndex;
+  init.mElapsedTime = aElapsedTime;
+  init.mError = aError;
+
+  RefPtr<SpeechSynthesisErrorEvent> event =
+    SpeechSynthesisErrorEvent::Constructor(this, NS_LITERAL_STRING("error"), init);
   DispatchTrustedEvent(event);
 }
 
