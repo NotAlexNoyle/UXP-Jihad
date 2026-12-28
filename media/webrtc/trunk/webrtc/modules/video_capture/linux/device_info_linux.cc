@@ -9,6 +9,7 @@
  */
 
 #include "webrtc/modules/video_capture/linux/device_info_linux.h"
+#include "webrtc/modules/video_capture/linux/video_capture_jihad.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -41,6 +42,10 @@ namespace videocapturemodule
 VideoCaptureModule::DeviceInfo*
 VideoCaptureImpl::CreateDeviceInfo(const int32_t id)
 {
+    if (videocapturemodule::JihadCameraIsHere()) {
+        return new videocapturemodule::DeviceInfoJihad(id);
+    }
+
     videocapturemodule::DeviceInfoLinux *deviceInfo =
                     new videocapturemodule::DeviceInfoLinux(id);
     if (!deviceInfo)

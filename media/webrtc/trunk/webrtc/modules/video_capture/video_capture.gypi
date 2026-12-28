@@ -75,6 +75,8 @@
               'sources': [
                 'linux/device_info_linux.cc',
                 'linux/device_info_linux.h',
+                'linux/video_capture_jihad.cc',
+                'linux/video_capture_jihad.h',
                 'linux/video_capture_linux.cc',
                 'linux/video_capture_linux.h',
               ],

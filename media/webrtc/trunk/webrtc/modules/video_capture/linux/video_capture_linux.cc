@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "webrtc/modules/video_capture/linux/video_capture_linux.h"
+#include "webrtc/modules/video_capture/linux/video_capture_jihad.h"
 #include "libyuv.h"
 #include "webrtc/common_video/libyuv/include/webrtc_libyuv.h"
 #include "webrtc/system_wrappers/interface/critical_section_wrapper.h"
@@ -119,6 +120,16 @@ bool ConvertV4L2FrameToI420(const uint8_t* src,
 VideoCaptureModule* VideoCaptureImpl::Create(const int32_t id,
                                              const char* deviceUniqueId)
 {
+    if (videocapturemodule::JihadCameraIsHere()) {
+        RefCountImpl<videocapturemodule::VideoCaptureModuleJihad>* camera =
+            new RefCountImpl<videocapturemodule::VideoCaptureModuleJihad>(id);
+        if (camera->Init(deviceUniqueId) == 0) {
+            return camera;
+        }
+        delete camera;
+        return NULL;
+    }
+
     RefCountImpl<videocapturemodule::VideoCaptureModuleV4L2>* implementation =
         new RefCountImpl<videocapturemodule::VideoCaptureModuleV4L2>(id);
 
