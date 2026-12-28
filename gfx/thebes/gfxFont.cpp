@@ -2260,8 +2260,15 @@ gfxFont::RenderColorGlyph(DrawTarget* aDrawTarget,
         return false;
     }
 
-    for (uint32_t layerIndex = 0; layerIndex < layerGlyphs.Length();
-         layerIndex++) {
+    // The emoji font's own mark: a lowest layer of this white is a rim for dark
+    // grounds (tools/host/openmoji-font.py). Where the words are dark it is left out.
+    const mozilla::gfx::Color rim(254 / 255.0f, 1.0f, 254 / 255.0f, 1.0f);
+    const bool lightWords = 0.299f * defaultColor.r + 0.587f * defaultColor.g +
+                            0.114f * defaultColor.b > 0.5f;
+    for (uint32_t layerIndex =
+             !lightWords && layerGlyphs.Length() > 1 &&
+             layerColors[0].ToABGR() == rim.ToABGR() ? 1 : 0;
+         layerIndex < layerGlyphs.Length(); layerIndex++) {
         Glyph glyph;
         glyph.mIndex = layerGlyphs[layerIndex];
         glyph.mPosition = aPoint;
