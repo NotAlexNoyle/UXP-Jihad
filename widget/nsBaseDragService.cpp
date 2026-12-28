@@ -44,6 +44,16 @@
 #include "gfxPlatform.h"
 #include <algorithm>
 
+#include "CanvasRenderingContext2D.h"
+#include "mozilla/dom/AnonymousContent.h"
+#include "gfxUtils.h"
+#include "mozilla/dom/HTMLCanvasElement.h"
+#include "nsContentUtils.h"
+#include "nsIDOMWindow.h"
+#include "nsPIDOMWindow.h"
+#include "nsView.h"
+#include "nsViewManager.h"
+
 using namespace mozilla;
 using namespace mozilla::dom;
 using namespace mozilla::gfx;
@@ -230,8 +240,15 @@ nsBaseDragService::InvokeDragSession(nsIDOMNode *aDOMNode,
   // are in the wrong coord system, so turn off mouse capture.
   nsIPresShell::ClearMouseCapture(nullptr);
 
-  nsresult rv = InvokeDragSessionImpl(aTransferableArray,
-                                      aDragRgn, aActionType);
+  nsresult rv;
+  if (sByFinger) {
+    rv = StartDragSession();
+    if (NS_SUCCEEDED(rv)) {
+      FingerPictureShow(aDragRgn);
+    }
+  } else {
+    rv = InvokeDragSessionImpl(aTransferableArray, aDragRgn, aActionType);
+  }
 
   if (NS_FAILED(rv)) {
     mSourceNode = nullptr;
@@ -388,6 +405,9 @@ nsBaseDragService::EndDragSession(bool aDoneDrag)
     return NS_ERROR_FAILURE;
   }
 
+  FingerPictureHide();
+  mFingerDocument = nullptr;
+
   if (aDoneDrag && !mSuppressLevel) {
     FireDragEventAtSource(eDragEnd);
   }
@@ -457,6 +477,186 @@ nsBaseDragService::DiscardInternalTransferData()
       }
     }
   }
+}
+
+// JIHAD (T-837): the finger's drag, see the header ----------------------------
+
+bool nsBaseDragService::sByFinger = false;
+bool nsBaseDragService::sCarried = true;
+
+// For EventStateManager: whether a drag that starts now has anybody to carry it.
+bool
+JihadDragsCarried()
+{
+  return nsBaseDragService::sCarried || nsBaseDragService::sByFinger;
+}
+
+void
+nsBaseDragService::FingerPictureShow(nsIScriptableRegion* aRegion)
+{
+  FingerPictureHide();
+  nsCOMPtr<nsIDocument> top = do_QueryInterface(mSourceDocument);
+  while (top && top->GetParentDocument()) {
+    top = top->GetParentDocument();
+  }
+  mFingerDocument = top;
+  LayoutDeviceIntRect rect;
+  RefPtr<SourceSurface> surface;
+  nsPresContext* pc = nullptr;
+  if (!top || NS_FAILED(DrawDrag(mSourceNode, aRegion, mScreenPosition, &rect, &surface, &pc)) || !surface || !pc) {
+    return;   // (dragged without a picture)
+  }
+  const LayoutDeviceIntPoint finger = ConvertToUnscaledDevPixels(pc, mScreenPosition);
+  nsIPresShell* shell = top->GetShell();
+  if (!shell || !shell->GetPresContext()) {
+    return;
+  }
+  const CSSToLayoutDeviceScale scale = shell->GetPresContext()->CSSToDevPixelScale();
+  mFingerOffset = CSSPoint((rect.x - finger.x) / scale.scale, (rect.y - finger.y) / scale.scale);
+  mFingerSize = CSSSize(surface->GetSize().width / scale.scale, surface->GetSize().height / scale.scale);
+
+  IgnoredErrorResult err;
+  nsCOMPtr<Element> made = top->CreateHTMLElement(nsGkAtoms::canvas);
+  RefPtr<AnonymousContent> picture = made ? top->InsertAnonymousContent(*made, err) : nullptr;
+  HTMLCanvasElement* canvas = picture ? HTMLCanvasElement::FromContentOrNull(picture->GetContentNode()) : nullptr;
+  if (!canvas) {
+    return;
+  }
+  mFingerPicture = picture;
+  canvas->SetWidth(surface->GetSize().width, err);
+  canvas->SetHeight(surface->GetSize().height, err);
+  nsCOMPtr<nsISupports> made2d;
+  canvas->GetContext(NS_LITERAL_STRING("2d"), getter_AddRefs(made2d));
+  nsCOMPtr<nsICanvasRenderingContextInternal> context = do_QueryInterface(made2d);
+  if (context) {
+    static_cast<CanvasRenderingContext2D*>(context.get())->JihadShow(surface);
+  }
+  FingerPictureMove(CSSPoint(finger.x / scale.scale, finger.y / scale.scale));
+}
+
+void
+nsBaseDragService::FingerPictureMove(const CSSPoint& aPoint)
+{
+  Element* element = mFingerPicture ? mFingerPicture->GetContentNode() : nullptr;
+  if (!element) {
+    return;
+  }
+  nsAutoString style;
+  // (in the view, where the finger is; and what is fixed there makes no page longer or wider)
+  style.AppendPrintf("position:fixed;z-index:2147483647;left:0;top:0;opacity:.75;will-change:transform;width:%.2fpx;height:%.2fpx;"
+                     "transform:translate(%.2fpx,%.2fpx)", mFingerSize.width, mFingerSize.height,
+                     aPoint.x + mFingerOffset.x, aPoint.y + mFingerOffset.y);
+  element->SetAttr(kNameSpaceID_None, nsGkAtoms::style, style, true);
+}
+
+void
+nsBaseDragService::FingerPictureHide()
+{
+  RefPtr<AnonymousContent> picture = mFingerPicture.forget();
+  nsCOMPtr<nsIDocument> top = mFingerDocument;
+  if (picture && top) {
+    IgnoredErrorResult err;
+    top->RemoveAnonymousContent(*picture, err);
+  }
+}
+
+int
+nsBaseDragService::Finger(nsIDocument* aTop, FingerStep aStep, const CSSPoint& aPoint)
+{
+  if (!mDoingDrag) {
+    return 0;
+  }
+  RefPtr<nsBaseDragService> grip(this);   // (any event may end it all)
+  // (asked and said as anybody else does it: GTK's service keeps a word of its own)
+  auto canDrop = [this]() { bool can = false; GetCanDrop(&can); return can; };
+  // A drag is one page's. The session is the process's, and so is every other card.
+  if (aTop != mFingerDocument) {
+    if (!aTop) {
+      return 0;
+    }
+    if (mFingerDocument && mFingerDocument->GetWindow() && mFingerDocument->GetWindow() != aTop->GetWindow()) {
+      return 0;   // another card asks
+    }
+    aStep = eFingerLeft;   // another page stands where it began
+  }
+  if (aStep == eFingerAsk) {
+    return canDrop() ? 2 : 1;
+  }
+  if (aStep == eFingerLeft) {   // the page is left, or goes: nobody hears
+    mUserCancelled = true;
+    EndDragSession(false);
+    return 0;
+  }
+  LayoutDeviceIntPoint point;
+  auto send = [&](EventMessage aMessage) {
+    nsCOMPtr<nsIPresShell> shell = aTop ? aTop->GetShell() : nullptr;
+    nsPoint offset;
+    nsCOMPtr<nsIWidget> widget = shell ? nsContentUtils::GetWidget(shell, &offset) : nullptr;
+    nsPresContext* pc = shell ? shell->GetPresContext() : nullptr;
+    nsView* view = shell && shell->GetViewManager() ? shell->GetViewManager()->GetRootView() : nullptr;
+    if (!widget || !pc || !view || !view->GetFrame()) {
+      return;
+    }
+    WidgetDragEvent event(true, aMessage, widget);
+    event.mRefPoint = point = nsContentUtils::ToWidgetPoint(aPoint, offset, pc);
+    event.inputSource = mInputSource;
+    event.mTime = PR_IntervalNow();
+    nsEventStatus status = nsEventStatus_eIgnore;
+    shell->HandleEvent(view->GetFrame(), &event, false, &status);
+  };
+
+  // over what the finger is on: also before a drop, which goes to what took the last of these
+  bool drop = false;
+  uint32_t action = DRAGDROP_ACTION_NONE;
+  if (aStep != eFingerGone) {
+    SetCanDrop(false);
+    mDragAction = DRAGDROP_ACTION_MOVE;   // what a drag with no key held is; the page's dropEffect and effectAllowed change it
+    FireDragEventAtSource(eDrag);
+    if (mDoingDrag) {
+      send(eDragOver);
+    }
+    if (mDoingDrag && aStep == eFingerMoved) {
+      FingerPictureMove(aPoint);
+      return canDrop() ? 2 : 1;
+    }
+    drop = canDrop();
+    if (drop) {
+      action = mDragAction & DRAGDROP_ACTION_COPY ? DRAGDROP_ACTION_COPY
+             : mDragAction & DRAGDROP_ACTION_LINK ? DRAGDROP_ACTION_LINK
+             : mDragAction & DRAGDROP_ACTION_MOVE ? DRAGDROP_ACTION_MOVE : DRAGDROP_ACTION_NONE;
+    }
+  }
+  FingerPictureHide();
+  if (mDoingDrag) {
+    send(drop ? eDrop : eDragExit);
+  }
+  if (mDoingDrag) {
+    mUserCancelled = !drop;
+    if (mDataTransfer) {
+      mDataTransfer->SetDropEffectInt(action);   // what the source hears in its dragend
+    }
+    SetDragEndPoint(point);
+    EndDragSession(true);
+  }
+  return 0;
+}
+
+extern "C" MOZ_EXPORT void
+JihadDragsByFinger(bool aOn)
+{
+  nsBaseDragService::sByFinger = aOn;
+}
+
+extern "C" MOZ_EXPORT int
+JihadDragFinger(mozIDOMWindowProxy* aTop, int aStep, float aX, float aY)
+{
+  nsCOMPtr<nsIDragSession> session = nsBaseDragService::sByFinger ? nsContentUtils::GetDragSession() : nullptr;
+  if (!session) {
+    return 0;
+  }
+  nsCOMPtr<nsIDocument> top = aTop ? nsPIDOMWindowOuter::From(aTop)->GetExtantDoc() : nullptr;
+  return static_cast<nsBaseDragService*>(session.get())
+           ->Finger(top, static_cast<nsBaseDragService::FingerStep>(aStep), CSSPoint(aX, aY));
 }
 
 NS_IMETHODIMP

@@ -1970,6 +1970,18 @@ CanvasRenderingContext2D::InitializeWithDrawTarget(nsIDocShell* aShell,
   return NS_OK;
 }
 
+void
+CanvasRenderingContext2D::JihadShow(SourceSurface* aSurface)
+{
+  EnsureTarget();
+  if (!IsTargetValid() || !aSurface) {
+    return;
+  }
+  const gfx::Rect all(Point(0, 0), Size(aSurface->GetSize().width, aSurface->GetSize().height));
+  mTarget->DrawSurface(aSurface, all, all);
+  Redraw();
+}
+
 NS_IMETHODIMP
 CanvasRenderingContext2D::SetIsOpaque(bool aIsOpaque)
 {

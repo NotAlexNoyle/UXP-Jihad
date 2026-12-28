@@ -99,6 +99,8 @@
 #import <ApplicationServices/ApplicationServices.h>
 #endif
 
+bool JihadDragsCarried();   // nsBaseDragService.cpp (T-837)
+
 namespace mozilla {
 
 using namespace dom;
@@ -1967,6 +1969,11 @@ EventStateManager::DoDefaultDragStart(nsPresContext* aPresContext,
   nsCOMPtr<nsIDragService> dragService =
     do_GetService("@mozilla.org/widget/dragservice;1");
   if (!dragService)
+    return false;
+
+  // JIHAD (T-837): with nobody to carry a drag the mouse goes on as it does
+  // without a drag service: a page that moves its pictures by it needs that.
+  if (!JihadDragsCarried())
     return false;
 
   // Default handling for the dragstart event.

@@ -26,9 +26,13 @@
 class nsIContent;
 class nsIDOMNode;
 class nsPresContext;
+class nsIDocument;
 class nsIImageLoadingContent;
 
 namespace mozilla {
+namespace dom {
+class AnonymousContent;
+} // namespace dom
 namespace gfx {
 class SourceSurface;
 } // namespace gfx
@@ -67,7 +71,29 @@ public:
 
   int32_t TakeChildProcessDragAction();
 
+  /**
+   * JIHAD (T-837): a drag carried by the embedder's finger. The pages are drawn
+   * off the screen, so no toolkit carries a drag for them: the headless one has
+   * no such service, and GTK's would ask an X pointer that is not there. The
+   * embedder says once that it does it (JihadDragsByFinger), and then where the
+   * finger goes (JihadDragFinger, both in nsBaseDragService.cpp).
+   */
+  static bool sByFinger;
+  static bool sCarried;   // false where no toolkit could carry one
+  enum FingerStep { eFingerAsk = 0, eFingerMoved = 1, eFingerUp = 2, eFingerGone = 3, eFingerLeft = 4 };
+  // 0: nothing is dragged (any more); 1: dragged, over nothing that takes it; 2: over something that does
+  int Finger(nsIDocument* aTop, FingerStep aStep, const mozilla::CSSPoint& aPoint);
+
 protected:
+  void FingerPictureShow(nsIScriptableRegion* aRegion);
+  void FingerPictureMove(const mozilla::CSSPoint& aPoint);
+  void FingerPictureHide();
+  // the top document the drag began in, and the dragged thing's picture over it, in the document's own anonymous content, which no page sees
+  nsCOMPtr<nsIDocument> mFingerDocument;
+  RefPtr<mozilla::dom::AnonymousContent> mFingerPicture;
+  mozilla::CSSPoint mFingerOffset;   // of the picture from the finger
+  mozilla::CSSSize mFingerSize;
+
   virtual ~nsBaseDragService();
 
   /**

@@ -449,6 +449,9 @@ public:
                             const char16_t* aEncoderOptions,
                             nsIInputStream** aStream) override;
 
+  // JIHAD (T-837): the picture of a dragged thing (nsBaseDragService), whole from the corner
+  void JihadShow(mozilla::gfx::SourceSurface* aSurface);
+
   already_AddRefed<mozilla::gfx::SourceSurface> GetSurfaceSnapshot(bool* aPremultAlpha = nullptr) override
   {
     EnsureTarget();
