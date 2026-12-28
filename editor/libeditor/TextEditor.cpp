@@ -58,6 +58,7 @@
 #include "nsStringFwd.h"
 #include "nsSubstringTuple.h"
 #include "nsUnicharUtils.h"
+#include "nsUnicodeProperties.h"
 #include "nsXPCOM.h"
 
 class nsIOutputStream;
@@ -557,6 +558,62 @@ TextEditor::InsertBR(nsCOMPtr<nsIDOMNode>* outBRNode)
   return selection->Collapse(selNode, selOffset+1);
 }
 
+// How many units before aEnd make one emoji as it is seen, when it is made of
+// several characters: a flag, a family joined by joiners, one with a skin
+// colour, a keycap, a sign shown as a picture. 0 for anything else.
+static uint32_t
+EmojiLengthBefore(const nsAString& aText, uint32_t aEnd)
+{
+  uint32_t pos = aEnd;
+  auto previous = [&]() -> uint32_t {
+    char16_t low = aText.CharAt(--pos);
+    if (NS_IS_LOW_SURROGATE(low) && pos > 0 &&
+        NS_IS_HIGH_SURROGATE(aText.CharAt(pos - 1))) {
+      return SURROGATE_TO_UCS4(aText.CharAt(--pos), low);
+    }
+    return low;
+  };
+  if (!pos) {
+    return 0;
+  }
+  uint32_t ch = previous();
+  if (gfxFontUtils::IsRegionalIndicator(ch)) {
+    uint32_t run = 1;
+    while (pos > 0 && gfxFontUtils::IsRegionalIndicator(previous())) {
+      run++;
+    }
+    return run % 2 ? 0 : 4;
+  }
+  uint32_t start = aEnd;
+  bool pieces = false;
+  for (;;) {
+    bool keycap = false;
+    bool marks = false;
+    while (pos > 0 &&
+           (ch == 0x20e3 || ch == 0xfe0f || (ch >= 0x1f3fb && ch <= 0x1f3ff) ||
+            (ch >= 0xe0020 && ch <= 0xe007f))) {
+      keycap = keycap || ch == 0x20e3;
+      marks = true;
+      ch = previous();
+    }
+    bool base = ch < 0x80 ? keycap && ((ch >= '0' && ch <= '9') || ch == '#' || ch == '*')
+                          : unicode::GetEmojiPresentation(ch) != unicode::TextOnly;
+    if (!base) {
+      break;
+    }
+    start = pos;
+    pieces = pieces || marks;
+    if (pos < 2 || aText.CharAt(pos - 1) != 0x200d) {
+      break;
+    }
+    // (What stands before the joiner counts only when it is an emoji too.)
+    pos--;
+    ch = previous();
+    pieces = true;
+  }
+  return pieces ? aEnd - start : 0;
+}
+
 nsresult
 TextEditor::ExtendSelectionForDelete(Selection* aSelection,
                                      nsIEditor::EDirection* aAction)
@@ -611,7 +668,15 @@ TextEditor::ExtendSelectionForDelete(Selection* aSelection,
             rv = charData->GetData(data);
             NS_ENSURE_SUCCESS(rv, rv);
 
-            if ((offset > 1 &&
+            uint32_t emoji = offset > 0 && offset <= int32_t(data.Length())
+                             ? EmojiLengthBefore(data, offset) : 0;
+            nsCOMPtr<nsINode> textNode = do_QueryInterface(node);
+            if (emoji && textNode) {
+              // One emoji as it is seen goes at once, never a piece of it.
+              ErrorResult err;
+              aSelection->Extend(*textNode, offset - emoji, err);
+              rv = err.StealNSResult();
+            } else if ((offset > 1 &&
                  NS_IS_LOW_SURROGATE(data[offset - 1]) &&
                  NS_IS_HIGH_SURROGATE(data[offset - 2])) ||
                 (offset > 0 &&
