@@ -146,6 +146,10 @@ TransceiverImpl::Shutdown_m()
   mReceivePipeline = nullptr;
   mTransmitPipeline = nullptr;
   mSendTrack = nullptr;
+  // The page's script holds this object, which the cycle collector cannot look
+  // into, and the stream holds the page: kept, it would keep page, stream and
+  // the media clock for good.
+  mReceiveStream = nullptr;
   if (mRtpFlow) {
     RUN_ON_THREAD(mStsThread, WrapRelease(mRtpFlow.forget()), NS_DISPATCH_NORMAL);
   }
@@ -671,7 +675,7 @@ TransceiverImpl::HasReceiveTrack(const dom::MediaStreamTrack* aRecvTrack) const
     return true;
   }
 
-  return mReceiveStream->HasTrack(*aRecvTrack);
+  return mReceiveStream && mReceiveStream->HasTrack(*aRecvTrack);
 }
 
 bool
@@ -684,6 +688,9 @@ TransceiverImpl::WrapObject(JSContext* aCx, JS::Handle<JSObject*> aGivenProto,
 already_AddRefed<dom::MediaStreamTrack>
 TransceiverImpl::GetReceiveTrack()
 {
+  if (!mReceiveStream) {
+    return nullptr;
+  }
   nsTArray<RefPtr<dom::MediaStreamTrack>> receiveTracks;
   mReceiveStream->GetTracks(receiveTracks);
   if (receiveTracks.Length() != 1) {

@@ -111,6 +111,17 @@ class GlobalPCList {
     return null;
   }
 
+  // A page left in the middle of a call: its streams, which nobody hears any
+  // more, keep the media clock and the sound device going until the collectors
+  // come by, half a minute later on a quiet device. So they are asked to.
+  _sweepSoon() {
+    this._sweep = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+    this._sweep.initWithCallback(() => {
+      this._sweep = null;
+      Cu.schedulePreciseGC(() => Cu.forceCC());
+    }, 1500, Ci.nsITimer.TYPE_ONE_SHOT);
+  }
+
   removeNullRefs(winID) {
     if (this._list[winID] === undefined) {
       return;
@@ -171,6 +182,9 @@ class GlobalPCList {
 
     if (topic == "inner-window-destroyed") {
       let winID = subject.QueryInterface(Ci.nsISupportsPRUint64).data;
+      if (this.hasActivePeerConnection(winID)) {
+        this._sweepSoon();
+      }
       cleanupWinId(this._list, winID);
 
       if (this._lifecycleobservers.hasOwnProperty(winID)) {

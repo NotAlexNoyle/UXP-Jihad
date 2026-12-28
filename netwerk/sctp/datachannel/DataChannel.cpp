@@ -37,6 +37,8 @@
 #include "nsIObserver.h"
 #include "mozilla/Services.h"
 #include "mozilla/Sprintf.h"
+#include "nsComponentManagerUtils.h"
+#include "nsITimer.h"
 #include "nsProxyRelease.h"
 #include "nsThread.h"
 #include "nsThreadUtils.h"
@@ -66,6 +68,34 @@ namespace mozilla {
 
 LazyLogModule gDataChannelLog("DataChannel");
 static LazyLogModule gSCTPLog("SCTP");
+
+// The library's timer thread wakes the processor a hundred times a second for as
+// long as the library is up. So the library goes down with the last connection
+// that needs it, and comes up again with the next. All of this is main thread's.
+static uint32_t sConnections;
+static StaticRefPtr<nsITimer> sSctpFinishTimer;
+
+static void
+FinishSctpIfUnused(nsITimer* = nullptr, void* = nullptr)
+{
+  MOZ_ASSERT(NS_IsMainThread());
+  sSctpFinishTimer = nullptr;
+  if (!sctp_initialized || sConnections) {
+    return;
+  }
+  if (usrsctp_finish() == 0) {
+    LOG(("SCTP is down until the next connection"));
+    sctp_initialized = false;
+    return;
+  }
+  // A closed socket's association may take a moment to go.
+  nsCOMPtr<nsITimer> timer = do_CreateInstance(NS_TIMER_CONTRACTID);
+  if (timer &&
+      NS_SUCCEEDED(timer->InitWithFuncCallback(
+        FinishSctpIfUnused, nullptr, 500, nsITimer::TYPE_ONE_SHOT))) {
+    sSctpFinishTimer = timer;
+  }
+}
 
 class DataChannelShutdown : public nsIObserver
 {
@@ -105,6 +135,10 @@ public:
                      const char16_t* aData) override {
     if (strcmp(aTopic, "xpcom-will-shutdown") == 0) {
       LOG(("Shutting down SCTP"));
+      if (sSctpFinishTimer) {
+        sSctpFinishTimer->Cancel();
+        sSctpFinishTimer = nullptr;
+      }
       if (sctp_initialized) {
         usrsctp_finish();
         sctp_initialized = false;
@@ -294,6 +328,16 @@ DataChannelConnection::Destroy()
                                    &DataChannelConnection::DestroyOnSTS,
                                    mSocket, mMasterSocket),
                 NS_DISPATCH_NORMAL);
+  if (mCounted) {
+    // Once its sockets are closed there.
+    mCounted = false;
+    mSTS->Dispatch(NS_NewRunnableFunction([] {
+      NS_DispatchToMainThread(NS_NewRunnableFunction([] {
+        --sConnections;
+        FinishSctpIfUnused();
+      }));
+    }), NS_DISPATCH_NORMAL);
+  }
 
   // These will be released on STS
   mSocket = nullptr;
@@ -373,8 +417,12 @@ DataChannelConnection::Init(unsigned short aPort, uint16_t aNumStreams, bool aUs
 
       sctp_initialized = true;
 
-      RefPtr<DataChannelShutdown> shutdown = new DataChannelShutdown();
-      shutdown->Init();
+      static bool sObserved = false;
+      if (!sObserved) {
+        sObserved = true;
+        RefPtr<DataChannelShutdown> shutdown = new DataChannelShutdown();
+        shutdown->Init();
+      }
     }
   }
 
@@ -490,6 +538,8 @@ DataChannelConnection::Init(unsigned short aPort, uint16_t aNumStreams, bool aUs
   } else {
     mUsingDtls = false;
   }
+  mCounted = true;
+  ++sConnections;
   return true;
 
 error_cleanup:

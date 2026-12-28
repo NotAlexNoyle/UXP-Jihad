@@ -319,6 +319,7 @@ private:
   bool mUsingDtls;
 
   // Main thread
+  bool mCounted = false; // among those that need the SCTP library
   bool mRemoteMaxIsKnown;
   uint32_t mRemoteMax;
 
