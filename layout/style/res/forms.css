@@ -1091,30 +1091,24 @@ input[type=number]::-moz-number-spin-box {
    * with no theme they have none at all, so make it something reasonable:
    */
   width: 16px;
-  /* If the spin-box has auto height, it ends up enlarging the default height
-   * of the control, so we limit it to 1em here. The height doesn't affect
-   * the rendering of the spinner-buttons; it's only for layout purposes.
-   *
-   * This is a temporary hack until we implement better positioning for the
-   * spin-box in vertical mode; it works OK at default size but less well
-   * if the font-size is made substantially larger or smaller. (Bug 1175074.)
+  /* JIHAD (T-831): for a finger the two halves are together as high as the
+   * field, not two marks of 7px in its middle. They ask for no height of their
+   * own (flex: 1 1 0), so they make no field higher.
    */
-  max-height: 1em;
-  align-self: center;
-  justify-content: center;
+  align-self: stretch;
 }
 
 input[type=number]::-moz-number-spin-up {
   writing-mode: horizontal-tb;
   appearance: spinner-upbutton;
   display: block; /* bug 926670 */
-  flex: none;
+  flex: 1 1 0;
   cursor: default;
   /* Style for when native theming is off: */
   background-image: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="6" height="5"><path d="M1,4 L3,0 5,4" fill="dimgrey"/></svg>');
   background-repeat: no-repeat;
-  background-position: center bottom;
-  min-height: 7px; /* the arrow's, where no theme gives it one */
+  background-position: center bottom 1px;
+  min-height: 0;
   border: 1px solid darkgray;
   border-bottom: none;
   /* [JK] I think the border-*-*-radius properties here can remain physical,
@@ -1127,13 +1121,13 @@ input[type=number]::-moz-number-spin-down {
   writing-mode: horizontal-tb;
   appearance: spinner-downbutton;
   display: block; /* bug 926670 */
-  flex: none;
+  flex: 1 1 0;
   cursor: default;
   /* Style for when native theming is off: */
   background-image: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="6" height="5"><path d="M1,1 L3,5 5,1" fill="dimgrey"/></svg>');
   background-repeat: no-repeat;
-  background-position: center top;
-  min-height: 7px;
+  background-position: center top 1px;
+  min-height: 0;
   border: 1px solid darkgray;
   border-top: none;
   border-bottom-left-radius: 4px;
