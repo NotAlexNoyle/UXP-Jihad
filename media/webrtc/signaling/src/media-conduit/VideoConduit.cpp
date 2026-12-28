@@ -1636,6 +1636,19 @@ WebrtcVideoConduit::ApplySendEncodings()
   }
 }
 
+// How many layers in time a picture is made of. A call server that was given
+// several sizes may leave out every second or fourth picture for a slow
+// receiver, and knows where one size may be left for another by the numbers the
+// layers bring into VP8's packets: without them Jitsi's bridge does not take
+// them for VP8 at all and can end in a picture that stands still. Three, as
+// Chrome and Firefox have it.
+static unsigned char
+LayersInTime(const VideoCodecConfig& aConfig, const webrtc::VideoCodec& aCodec)
+{
+  return aCodec.codecType == webrtc::kVideoCodecVP8 &&
+         aConfig.mSimulcastEncodings.size() > 1 ? 3 : 1;
+}
+
 void
 WebrtcVideoConduit::LayOutStreams(const VideoCodecConfig& aConfig,
                                   unsigned short aWidth,
@@ -1646,6 +1659,10 @@ WebrtcVideoConduit::LayOutStreams(const VideoCodecConfig& aConfig,
       StreamsToSend(aConfig, StreamOrder(aConfig));
   const size_t count = send.size();
   aCodec.numberOfSimulcastStreams = count;
+  const unsigned char layers = LayersInTime(aConfig, aCodec);
+  if (aCodec.codecType == webrtc::kVideoCodecVP8) {
+    aCodec.codecSpecific.VP8.numberOfTemporalLayers = layers;
+  }
   if (count > 1) {
     // So that halves of halves come out even
     const unsigned short even = (1 << (count - 1)) - 1;
@@ -1680,7 +1697,7 @@ WebrtcVideoConduit::LayOutStreams(const VideoCodecConfig& aConfig,
     const EncodingConstraints& wish = encoding.constraints;
     webrtc::SimulcastStream& stream(aCodec.simulcastStream[i - 1]);
     memset(&stream, 0, sizeof(stream));
-    stream.numberOfTemporalLayers = 1;
+    stream.numberOfTemporalLayers = layers;
     stream.qpMax = aCodec.qpMax;
     strncpy(stream.rid, encoding.rid.c_str(), sizeof(stream.rid) - 1);
     stream.rid[sizeof(stream.rid) - 1] = 0;
@@ -2300,6 +2317,11 @@ WebrtcVideoConduit::CodecConfigToWebRTCCodec(const VideoCodecConfig* codecInfo,
   cinst.targetBitrate = cinst.startBitrate;
   cinst.maxBitrate = mMaxBitrate ? mMaxBitrate : 2000;
 
+  if (cinst.codecType == webrtc::kVideoCodecVP8) {
+    cinst.codecSpecific.VP8.numberOfTemporalLayers =
+        LayersInTime(*codecInfo, cinst);
+  }
+
   if (cinst.codecType == webrtc::kVideoCodecH264)
   {
     // cinst.codecSpecific.H264.profile = ?
@@ -2336,7 +2358,7 @@ WebrtcVideoConduit::CodecConfigToWebRTCCodec(const VideoCodecConfig* codecInfo,
     memset(&stream, 0, sizeof(stream));
     stream.width = cinst.width;
     stream.height = cinst.height;
-    stream.numberOfTemporalLayers = 1;
+    stream.numberOfTemporalLayers = LayersInTime(*codecInfo, cinst);
     stream.maxBitrate = cinst.maxBitrate;
     stream.targetBitrate = cinst.targetBitrate;
     stream.minBitrate = cinst.minBitrate;

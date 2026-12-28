@@ -511,6 +511,50 @@ SipccSdpAttributeList::LoadSsrc(sdp_t* sdp, uint16_t level)
   }
 }
 
+void
+SipccSdpAttributeList::LoadSsrcGroup(sdp_t* sdp, uint16_t level)
+{
+  auto groups = MakeUnique<SdpSsrcGroupAttributeList>();
+
+  for (uint16_t i = 1; i < UINT16_MAX; ++i) {
+    sdp_attr_t* attr = sdp_find_attr(sdp, level, 0, SDP_ATTR_SSRC_GROUP, i);
+
+    if (!attr) {
+      break;
+    }
+
+    std::istringstream is(attr->attr.string_val);
+    std::string word;
+    is >> word;
+
+    // A group of a kind unknown here is left out, as every one was before
+    for (int k = SdpSsrcGroupAttributeList::kFec;
+         k <= SdpSsrcGroupAttributeList::kSim;
+         ++k) {
+      auto semantics = static_cast<SdpSsrcGroupAttributeList::Semantics>(k);
+      std::ostringstream name;
+      name << semantics;
+      if (word != name.str()) {
+        continue;
+      }
+
+      std::vector<uint32_t> ssrcs;
+      uint32_t ssrc;
+      while (is >> ssrc) {
+        ssrcs.push_back(ssrc);
+      }
+      if (is.eof() && !ssrcs.empty()) {
+        groups->PushEntry(semantics, ssrcs);
+      }
+      break;
+    }
+  }
+
+  if (!groups->mSsrcGroups.empty()) {
+    SetAttribute(groups.release());
+  }
+}
+
 bool
 SipccSdpAttributeList::LoadImageattr(sdp_t* sdp,
                                      uint16_t level,
@@ -1082,6 +1126,7 @@ SipccSdpAttributeList::Load(sdp_t* sdp, uint16_t level,
     LoadRtcpFb(sdp, level, errorHolder);
     LoadRtcp(sdp, level, errorHolder);
     LoadSsrc(sdp, level);
+    LoadSsrcGroup(sdp, level);
     if (!LoadImageattr(sdp, level, errorHolder)) {
       return false;
     }
@@ -1436,7 +1481,11 @@ SipccSdpAttributeList::GetSsrc() const
 const SdpSsrcGroupAttributeList&
 SipccSdpAttributeList::GetSsrcGroup() const
 {
-  MOZ_CRASH("Not yet implemented");
+  if (!HasAttribute(SdpAttribute::kSsrcGroupAttribute)) {
+    MOZ_CRASH();
+  }
+  const SdpAttribute* attr = GetAttribute(SdpAttribute::kSsrcGroupAttribute);
+  return *static_cast<const SdpSsrcGroupAttributeList*>(attr);
 }
 
 void

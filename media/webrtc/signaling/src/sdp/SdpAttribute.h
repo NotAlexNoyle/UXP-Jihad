@@ -1702,7 +1702,8 @@ public:
     kFec,   // RFC5576
     kFid,   // RFC5576
     kFecFr, // RFC5956
-    kDup    // RFC7104
+    kDup,   // RFC7104
+    kSim    // not in an RFC: the sizes of one picture, as other browsers write it
   };
 
   struct SsrcGroup {
@@ -1739,6 +1740,9 @@ inline std::ostream& operator<<(std::ostream& os,
       break;
     case SdpSsrcGroupAttributeList::kDup:
       os << "DUP";
+      break;
+    case SdpSsrcGroupAttributeList::kSim:
+      os << "SIM";
       break;
     default:
       MOZ_ASSERT(false);

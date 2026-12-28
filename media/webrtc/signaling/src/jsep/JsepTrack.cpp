@@ -305,7 +305,8 @@ JsepTrack::AddToMsection(const std::vector<JsConstraints>& constraintsList,
     }
   }
 
-  if (rids->mRids.size() > 1) {
+  const bool sizes = rids->mRids.size() > 1;
+  if (sizes) {
     msection->GetAttributeList().SetAttribute(simulcast.release());
     msection->GetAttributeList().SetAttribute(rids.release());
   }
@@ -313,6 +314,14 @@ JsepTrack::AddToMsection(const std::vector<JsConstraints>& constraintsList,
   if (mType != SdpMediaSection::kApplication && mDirection == sdp::kSend) {
     UpdateSsrcs(ssrcGenerator, constraintsList.size());
     msection->SetSsrcs(mSsrcs, mCNAME);
+    if (sizes) {
+      // We cannot say a packet's rid in its header, so a call server knows the
+      // sizes by their numbers, in the order of the names. Without the group it
+      // takes them for pictures of their own (Jitsi: "MSID is already used").
+      UniquePtr<SdpSsrcGroupAttributeList> group(new SdpSsrcGroupAttributeList);
+      group->PushEntry(SdpSsrcGroupAttributeList::kSim, mSsrcs);
+      msection->GetAttributeList().SetAttribute(group.release());
+    }
   }
 }
 
