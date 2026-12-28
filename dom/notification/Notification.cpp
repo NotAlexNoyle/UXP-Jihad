@@ -1561,6 +1561,11 @@ Notification::ShowInternal()
   // nsIObserver. Thus the cookie must be unique to differentiate observers.
   nsString uniqueCookie = NS_LITERAL_STRING("notification:");
   uniqueCookie.AppendInt(sCount++);
+  // JIHAD (T-839): whose it is, for the alerts service, which shows it in that page's card
+  if (nsPIDOMWindowInner* owner = GetOwner()) {
+    uniqueCookie.AppendLiteral(" in ");
+    uniqueCookie.AppendInt(owner->WindowID());
+  }
   bool inPrivateBrowsing = IsInPrivateBrowsing();
 
   bool requireInteraction = mRequireInteraction;
