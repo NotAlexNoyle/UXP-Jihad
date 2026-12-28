@@ -496,6 +496,16 @@ PeerConnectionMedia::RemoveTransportsAtOrAfter_s(size_t aMLine)
   for (size_t i = aMLine; i < mIceCtxHdlr->ctx()->GetStreamCount(); ++i) {
     mIceCtxHdlr->ctx()->SetStream(i, nullptr);
   }
+
+  // An offer taken back, or a renegotiation that leaves no transport at all:
+  // the state of gathering is "new" again (webrtc-pc, 4.3.2).
+  for (size_t i = 0; i < mIceCtxHdlr->ctx()->GetStreamCount(); ++i) {
+    if (mIceCtxHdlr->ctx()->GetStream(i)) {
+      return;
+    }
+  }
+  IceGatheringStateChange_s(mIceCtxHdlr->ctx().get(),
+                            NrIceCtx::ICE_CTX_GATHER_INIT);
 }
 
 nsresult
@@ -1095,9 +1105,10 @@ PeerConnectionMedia::EnsureIceGathering_s(bool aDefaultRouteOnly,
 
   // If there are no streams, we're probably in a situation where we've rolled
   // back while still waiting for our proxy configuration to come back. Make
-  // sure content knows that the rollback has stuck wrt gathering.
+  // sure content knows that the rollback has stuck wrt gathering. (With no
+  // transport the state is "new": webrtc-pc, 4.3.2.)
   IceGatheringStateChange_s(mIceCtxHdlr->ctx().get(),
-                            NrIceCtx::ICE_CTX_GATHER_COMPLETE);
+                            NrIceCtx::ICE_CTX_GATHER_INIT);
 }
 
 void
@@ -1251,10 +1262,10 @@ PeerConnectionMedia::IceGatheringStateChange_s(NrIceCtx* ctx,
 
   if (state == NrIceCtx::ICE_CTX_GATHER_COMPLETE) {
     // Fire off EndOfLocalCandidates for each stream
-    for (size_t i = 0; ; ++i) {
+    for (size_t i = 0; i < ctx->GetStreamCount(); ++i) {
       RefPtr<NrIceMediaStream> stream(ctx->GetStream(i));
       if (!stream) {
-        break;
+        continue; // (bundled into another, or its section is off)
       }
 
       NrIceCandidate candidate;

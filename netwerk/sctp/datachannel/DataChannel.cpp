@@ -4,6 +4,7 @@
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include <algorithm>
+#include <memory>
 #include <stdio.h>
 #include <stdlib.h>
 #if !defined(_WIN32)
@@ -2399,7 +2400,16 @@ DataChannelConnection::SendMessage(DataChannel *aChannel,
     piece = DATA_CHANNEL_MAX_BINARY_FRAGMENT;
   }
 
-  uint32_t sent = 0;
+  // Posted before the stack has the message, and counted after: a far side in
+  // this same process has answered before the page was told that it had gone.
+  std::shared_ptr<uint32_t> sent = std::make_shared<uint32_t>(0);
+  RefPtr<DataChannel> channel(aChannel);
+  NS_DispatchToMainThread(NS_NewRunnableFunction([channel, sent]() {
+    if (*sent) {
+      channel->BytesSent(*sent);
+    }
+  }));
+
   while (left) {
     const uint32_t length = std::min(left, piece);
     left -= length;
@@ -2411,11 +2421,10 @@ DataChannelConnection::SendMessage(DataChannel *aChannel,
       return false;
     }
     if (result) {
-      sent += length;
+      *sent += length;
     }
     data += length;
   }
-  SayBytesSent(aChannel, sent);
   return true;
 }
 

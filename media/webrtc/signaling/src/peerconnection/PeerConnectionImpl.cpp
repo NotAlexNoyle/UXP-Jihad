@@ -329,6 +329,8 @@ PeerConnectionImpl::PeerConnectionImpl(const GlobalObject* aGlobal)
   , mSignalingState(PCImplSignalingState::SignalingStable)
   , mIceConnectionState(PCImplIceConnectionState::New)
   , mIceGatheringState(PCImplIceGatheringState::New)
+  , mSaidIceConnectionState(PCImplIceConnectionState::New)
+  , mSaidIceGatheringState(PCImplIceGatheringState::New)
   , mDtlsConnected(false)
   , mDtlsState(PCImplDtlsState::New)
   , mWindow(nullptr)
@@ -2706,7 +2708,7 @@ PeerConnectionImpl::IceConnectionState(PCImplIceConnectionState* aState)
   PC_AUTO_ENTER_API_CALL_NO_CHECK();
   MOZ_ASSERT(aState);
 
-  *aState = mIceConnectionState;
+  *aState = mSaidIceConnectionState;
   return NS_OK;
 }
 
@@ -2716,7 +2718,7 @@ PeerConnectionImpl::IceGatheringState(PCImplIceGatheringState* aState)
   PC_AUTO_ENTER_API_CALL_NO_CHECK();
   MOZ_ASSERT(aState);
 
-  *aState = mIceGatheringState;
+  *aState = mSaidIceGatheringState;
   return NS_OK;
 }
 
@@ -3146,7 +3148,16 @@ void PeerConnectionImpl::IceConnectionStateChange(
     return;
   }
 
+  // Where ICE is restarted, the old pair carries everything until there is a
+  // new one: the page hears of no "checking" in between (webrtc-pc 5.6.4).
+  const bool goesOn = domState == PCImplIceConnectionState::Checking &&
+    (mIceConnectionState == PCImplIceConnectionState::Connected ||
+     mIceConnectionState == PCImplIceConnectionState::Completed) &&
+    mMedia->IsIceRestarting();
   mIceConnectionState = domState;
+  if (goesOn) {
+    return;
+  }
 
   if (mIceConnectionState == PCImplIceConnectionState::Connected ||
       mIceConnectionState == PCImplIceConnectionState::Completed ||
@@ -3184,17 +3195,36 @@ void PeerConnectionImpl::IceConnectionStateChange(
       MOZ_ASSERT_UNREACHABLE("Unexpected mIceConnectionState!");
   }
 
+  // (dispatched even here on the main thread, so that it stays behind what was
+  // said before it)
+  mThread->Dispatch(WrapRunnable(connection,
+                                 &PeerConnectionImpl::SayIceConnectionState,
+                                 mIceConnectionState),
+                    NS_DISPATCH_NORMAL);
+}
+
+void
+PeerConnectionImpl::SayIceConnectionState(PCImplIceConnectionState aState)
+{
   RefPtr<PeerConnectionObserver> pco = do_QueryObjectReferent(mPCObserver);
-  if (!pco) {
+  if (!pco || IsClosed() || aState == mSaidIceConnectionState) {
     return;
   }
-  WrappableJSErrorResult rv;
-  RUN_ON_THREAD(mThread,
-                WrapRunnable(pco,
-                             &PeerConnectionObserver::OnStateChange,
-                             PCObserverStateType::IceConnectionState,
-                             rv, static_cast<JSCompartment*>(nullptr)),
-                NS_DISPATCH_NORMAL);
+  mSaidIceConnectionState = aState;
+  JSErrorResult rv;
+  pco->OnStateChange(PCObserverStateType::IceConnectionState, rv);
+}
+
+void
+PeerConnectionImpl::SayIceGatheringState(PCImplIceGatheringState aState)
+{
+  RefPtr<PeerConnectionObserver> pco = do_QueryObjectReferent(mPCObserver);
+  if (!pco || IsClosed()) {
+    return;
+  }
+  mSaidIceGatheringState = aState;
+  JSErrorResult rv;
+  pco->OnStateChange(PCObserverStateType::IceGatheringState, rv);
 }
 
 void
@@ -3229,15 +3259,9 @@ PeerConnectionImpl::IceGatheringStateChange(
       MOZ_ASSERT_UNREACHABLE("Unexpected mIceGatheringState!");
   }
 
-  RefPtr<PeerConnectionObserver> pco = do_QueryObjectReferent(mPCObserver);
-  if (!pco) {
-    return;
-  }
-  WrappableJSErrorResult rv;
-  mThread->Dispatch(WrapRunnable(pco,
-                                 &PeerConnectionObserver::OnStateChange,
-                                 PCObserverStateType::IceGatheringState,
-                                 rv, static_cast<JSCompartment*>(nullptr)),
+  mThread->Dispatch(WrapRunnable(kungFuDeathGrip,
+                                 &PeerConnectionImpl::SayIceGatheringState,
+                                 mIceGatheringState),
                     NS_DISPATCH_NORMAL);
 
   if (mIceGatheringState == PCImplIceGatheringState::Complete) {

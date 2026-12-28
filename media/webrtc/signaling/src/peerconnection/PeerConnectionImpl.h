@@ -733,6 +733,15 @@ private:
   mozilla::dom::PCImplIceConnectionState mIceConnectionState;
   mozilla::dom::PCImplIceGatheringState mIceGatheringState;
 
+  // The page hears of a new state in a turn of its own, and reads it then. Two
+  // changes close together were both read as the second ("gathering" was never
+  // seen where "complete" came right behind it), so each turn brings its own
+  // state along, and these are what the page reads.
+  void SayIceConnectionState(mozilla::dom::PCImplIceConnectionState aState);
+  void SayIceGatheringState(mozilla::dom::PCImplIceGatheringState aState);
+  mozilla::dom::PCImplIceConnectionState mSaidIceConnectionState;
+  mozilla::dom::PCImplIceGatheringState mSaidIceGatheringState;
+
   // DTLS
   // this is true if we have been connected ever, see SetDtlsConnected
   bool mDtlsConnected;

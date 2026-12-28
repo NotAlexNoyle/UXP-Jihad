@@ -843,7 +843,6 @@ abort:
 nsresult NrIceCtx::StartGathering(bool default_route_only, bool proxy_only,
                                   bool hide_host) {
   ASSERT_ON_THREAD(sts_target_);
-  SetGatheringState(ICE_CTX_GATHER_STARTED);
 
   if (default_route_only) {
     nr_ice_ctx_add_flags(ctx_, NR_ICE_CTX_FLAGS_ONLY_DEFAULT_ADDRS);
@@ -867,6 +866,13 @@ nsresult NrIceCtx::StartGathering(bool default_route_only, bool proxy_only,
   // renegotiation, or might do nothing at all if gathering has already
   // finished.
   int r = nr_ice_gather(ctx_, &NrIceCtx::gather_cb, this);
+
+  // No candidate is told of before this returns (nr_ice_candidate_initialize
+  // posts them), so the state can wait for the answer: where everything had
+  // been gathered already it does not change.
+  if (r || gathering_state_ != ICE_CTX_GATHER_COMPLETE) {
+    SetGatheringState(ICE_CTX_GATHER_STARTED);
+  }
 
   if (!r) {
     SetGatheringState(ICE_CTX_GATHER_COMPLETE);
