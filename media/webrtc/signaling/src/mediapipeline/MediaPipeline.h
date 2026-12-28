@@ -118,6 +118,21 @@ class MediaPipeline : public sigslot::has_slots<> {
   // the packets carry their numbers in header extension |id|, 0: none.
   void SetTransportCc_m(uint8_t id);
   void SetTransportCc_s(uint8_t id);
+
+  // Whose sound or picture came last (getSynchronizationSources() of a page,
+  // any thread): one entry for each sender, and for each of those whom a
+  // mixer named in its packets. The loudness is a sound's own word in header
+  // extension |id| (RFC 6464, -dBov), 0: none.
+  struct RtpSource {
+    uint32_t id;
+    bool contributing;
+    uint32_t rtp_timestamp;
+    int level; // -1: not said
+    DOMHighResTimeStamp when;
+  };
+  void SetAudioLevelId_m(uint8_t id);
+  void SetAudioLevelId_s(uint8_t id);
+  std::vector<RtpSource> GetRtpSources();
   // An RTCP packet of nobody's but the transport's.
   void SendRtcp_s(const unsigned char* data, size_t len);
 
@@ -287,6 +302,10 @@ class MediaPipeline : public sigslot::has_slots<> {
   std::map<uint32_t, RtpCounts> rtp_counts_by_ssrc_;   // (sent ones)
 
   std::vector<uint32_t> ssrcs_received_;
+
+  void NoteSources_s(const webrtc::RTPHeader& header);
+  Mutex sources_lock_;
+  std::vector<RtpSource> sources_; // under sources_lock_
 
   // Written in c'tor. Read on STS thread.
   std::string pc_;

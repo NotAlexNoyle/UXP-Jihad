@@ -1403,9 +1403,8 @@ class RTCPeerConnection {
       return;
     }
 
-    // TODO(bug 1401983): Move to TransceiverImpl?
-    this._impl.removeTrack(sender.track);
-
+    // (The engine's side too. By the transceiver, not by the track: a
+    // replaceTrack() on its way has given that side another one already.)
     sender.setTrack(null);
     if (transceiver.direction == "sendrecv") {
       transceiver.setDirectionInternal("recvonly");
@@ -2437,20 +2436,20 @@ class RTCRtpSender {
     // we've associated this transceiver, the spec language notwithstanding.
     // Synchronous, and will throw on failure.
     this._pc._replaceTrack(this._transceiverImpl, withTrack);
+    this._given = withTrack;
 
     let setTrack = () => {
+      if (this._given !== withTrack && !this._transceiver.stopped) {
+        this.setTrack(withTrack); // removeTrack() came in between
+      }
       this.track = withTrack;
       this._transceiver.sync();
     };
 
-    // Spec is a little weird here; we only queue if the transceiver was
-    // associated, otherwise we update the track synchronously.
-    if (this._transceiver.mid == null) {
-      setTrack();
-    } else {
-      // We're supposed to queue a task if the transceiver is associated
-      await this._pc._queueTaskWithClosedCheck(setTrack);
-    }
+    // In a task of its own, whether or not the transceiver is associated: the
+    // specification had the latter take the track at once, and has not since
+    // (addTrack() right after replaceTrack(null) must not find a sender free).
+    await this._pc._queueTaskWithClosedCheck(setTrack);
   }
 
   setParameters(parameters) {
@@ -2552,7 +2551,7 @@ class RTCRtpSender {
     // to a transceiver that a remote offer had made was never sent (Mozilla
     // mended that later). The transceiver's own send track follows.
     this._pc._replaceTrack(this._transceiverImpl, track);
-    this.track = track;
+    this._given = this.track = track;
   }
 
   getStats() {
@@ -2599,6 +2598,15 @@ class RTCRtpReceiver {
 
   getParameters() {
     return this._pc._agreedParameters(this._transceiver, false);
+  }
+
+  // Whose sound or picture came within the last ten seconds, the latest first
+  getContributingSources() {
+    return this._transceiverImpl.getRtpSources(true);
+  }
+
+  getSynchronizationSources() {
+    return this._transceiverImpl.getRtpSources(false);
   }
 
   // Used by _transceiverImpl.syncWithJS

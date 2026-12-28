@@ -2062,8 +2062,9 @@ JsepSessionImpl::SetupDefaultRtpExtensions()
   // Only what the media conduit of this tree can do is offered. Mozilla's
   // list has the MID extension (audio and video), abs-send-time and toffset
   // (video) as well; they need the later webrtc.org library.
+  // (Both ways: a receiver's getSynchronizationSources() tells the level.)
   AddAudioRtpExtension("urn:ietf:params:rtp-hdrext:ssrc-audio-level",
-                       SdpDirectionAttribute::Direction::kSendonly);
+                       SdpDirectionAttribute::Direction::kSendrecv);
 }
 
 void

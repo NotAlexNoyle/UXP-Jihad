@@ -521,6 +521,12 @@ protected:
 
 static char kDTLSExporterLabel[] = "EXTRACTOR-dtls_srtp";
 
+// As PeerConnectionImpl::GetTimeSinceEpoch has it
+static DOMHighResTimeStamp JihadNowMs()
+{
+  return static_cast<double>(PR_Now()) / PR_USEC_PER_MSEC;
+}
+
 MediaPipeline::MediaPipeline(const std::string& pc,
                              Direction direction,
                              nsCOMPtr<nsIEventTarget> main_thread,
@@ -539,6 +545,7 @@ MediaPipeline::MediaPipeline(const std::string& pc,
     rtcp_packets_received_(0),
     rtp_bytes_sent_(0),
     rtp_bytes_received_(0),
+    sources_lock_("MediaPipeline::sources"),
     pc_(pc),
     description_(),
     rtp_parser_(webrtc::RtpHeaderParser::Create()),
@@ -853,6 +860,73 @@ MediaPipeline::SetTransportCc_s(uint8_t id)
 }
 
 void
+MediaPipeline::SetAudioLevelId_m(uint8_t id)
+{
+  RUN_ON_THREAD(sts_thread_,
+                WrapRunnable(
+                    RefPtr<MediaPipeline>(this),
+                    &MediaPipeline::SetAudioLevelId_s,
+                    id),
+                NS_DISPATCH_NORMAL);
+}
+
+void
+MediaPipeline::SetAudioLevelId_s(uint8_t id)
+{
+  rtp_parser_->DeregisterRtpHeaderExtension(webrtc::kRtpExtensionAudioLevel);
+  if (id) {
+    rtp_parser_->RegisterRtpHeaderExtension(webrtc::kRtpExtensionAudioLevel, id);
+  }
+}
+
+// What is older is not told (webrtc-pc 5.3), nor kept
+static const DOMHighResTimeStamp kSourcesMs = 10000;
+
+void
+MediaPipeline::NoteSources_s(const webrtc::RTPHeader& header)
+{
+  const DOMHighResTimeStamp now = JihadNowMs();
+  const int level = header.extension.hasAudioLevel
+    ? header.extension.audioLevel & 0x7f : -1;
+  MutexAutoLock lock(sources_lock_);
+  sources_.erase(std::remove_if(sources_.begin(), sources_.end(),
+                                [now](const RtpSource& source) {
+                                  return now - source.when > kSourcesMs;
+                                }), sources_.end());
+  auto note = [&](uint32_t id, bool contributing, int loud) {
+    for (RtpSource& source : sources_) {
+      if (source.id == id && source.contributing == contributing) {
+        source.rtp_timestamp = header.timestamp;
+        source.level = loud;
+        source.when = now;
+        return;
+      }
+    }
+    if (sources_.size() < 64) {
+      sources_.push_back({ id, contributing, header.timestamp, loud, now });
+    }
+  };
+  note(header.ssrc, false, level);
+  for (uint8_t i = 0; i < header.numCSRCs && i < webrtc::kRtpCsrcSize; ++i) {
+    note(header.arrOfCSRCs[i], true, -1);
+  }
+}
+
+std::vector<MediaPipeline::RtpSource>
+MediaPipeline::GetRtpSources()
+{
+  const DOMHighResTimeStamp now = JihadNowMs();
+  std::vector<RtpSource> sources;
+  MutexAutoLock lock(sources_lock_);
+  for (const RtpSource& source : sources_) {
+    if (now - source.when <= kSourcesMs) {
+      sources.push_back(source);
+    }
+  }
+  return sources;
+}
+
+void
 MediaPipeline::UpdateTransportCc_s()
 {
   ASSERT_ON_THREAD(sts_thread_);
@@ -930,12 +1004,6 @@ nsresult MediaPipeline::SendPacket(TransportFlow *flow, const void *data,
   }
 
   return NS_OK;
-}
-
-// As PeerConnectionImpl::GetTimeSinceEpoch has it
-static DOMHighResTimeStamp JihadNowMs()
-{
-  return static_cast<double>(PR_Now()) / PR_USEC_PER_MSEC;
 }
 
 void MediaPipeline::increment_rtp_packets_sent(int32_t bytes) {
@@ -1074,6 +1142,9 @@ void MediaPipeline::RtpPacketReceived(TransportLayer *layer,
   rtp_counts_.payload_bytes += out_len - head;
   rtp_counts_.payload_type = header.payloadType;
   rtp_counts_.last_packet = JihadNowMs();
+  if (out_len > head) {
+    NoteSources_s(header); // (a packet of padding alone is nobody's word)
+  }
 
   (void)conduit_->ReceivedRTPPacket(inner_data.get(), out_len);  // Ignore error codes
 
@@ -2267,6 +2338,8 @@ public:
 #if defined(MOZILLA_INTERNAL_API)
       image_container_(),
       image_(),
+      waiting_owned_(false),
+      shown_(false),
 #endif
       monitor_("Video PipelineListener")
   {
@@ -2283,6 +2356,22 @@ public:
     ReentrantMonitorAutoEnter enter(monitor_);
 
     RefPtr<Image> image = image_;
+    // Jihad (T-786): what comes in is the page's own once DTLS stands (SetPrincipalHandle_m), and the track learns of it
+    // from what follows, by way of the main thread. A picture can be drawn before that: a page that took its first one
+    // into a canvas had a SecurityError one time in three. So the first pictures wait: half a second at most for the
+    // page to become their owner (with a peer identity it never does), then a moment in which only the news goes ahead.
+    if (image && !shown_) {
+      const bool owned = principal_handle_ != PRINCIPAL_HANDLE_NONE;
+      if (waiting_since_.IsNull() || owned != waiting_owned_) {
+        waiting_since_ = TimeStamp::Now();
+        waiting_owned_ = owned;
+      }
+      if ((TimeStamp::Now() - waiting_since_).ToMilliseconds() < (owned ? 60 : 500)) {
+        image = nullptr;
+      } else {
+        shown_ = true;
+      }
+    }
     StreamTime delta = desired_time - played_ticks_;
 
     // Don't append if we've already provided a frame that supposedly
@@ -2373,6 +2462,9 @@ private:
 #if defined(MOZILLA_INTERNAL_API)
   RefPtr<layers::ImageContainer> image_container_;
   RefPtr<layers::Image> image_;
+  TimeStamp waiting_since_;  // these three only on the MSG thread
+  bool waiting_owned_;
+  bool shown_;
 #endif
   mozilla::ReentrantMonitor monitor_; // Monitor for processing WebRTC frames.
                                       // Protects image_ against:

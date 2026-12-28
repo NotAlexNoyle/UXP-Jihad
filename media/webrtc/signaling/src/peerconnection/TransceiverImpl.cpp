@@ -789,6 +789,11 @@ TransceiverImpl::UpdateAudioConduit()
                           " ConfigureRecvMediaCodecs failed: " << error);
       return NS_ERROR_FAILURE;
     }
+
+    const SdpExtmapAttributeList::Extmap* loudness =
+        details.GetExt("urn:ietf:params:rtp-hdrext:ssrc-audio-level");
+    mReceivePipeline->SetAudioLevelId_m(
+      loudness && loudness->entry < 15 ? loudness->entry : 0);
   }
 
   if (mJsepTransceiver->mSendTrack.GetNegotiatedDetails() &&
@@ -1198,6 +1203,33 @@ TransceiverImpl::SetCodecPreferences(const dom::Sequence<nsString>& aCodecs)
   }
   mJsepTransceiver->mSendTrack.SetCodecPreferences(preferences);
   mJsepTransceiver->mRecvTrack.SetCodecPreferences(preferences);
+}
+
+void
+TransceiverImpl::GetRtpSources(
+  bool aContributing, nsTArray<dom::RTCRtpSynchronizationSource>& aSources)
+{
+  if (!mReceivePipeline) {
+    return;
+  }
+  std::vector<MediaPipeline::RtpSource> sources =
+    mReceivePipeline->GetRtpSources();
+  std::sort(sources.begin(), sources.end(),
+            [](const MediaPipeline::RtpSource& a,
+               const MediaPipeline::RtpSource& b) { return a.when > b.when; });
+  for (const MediaPipeline::RtpSource& source : sources) {
+    if (source.contributing != aContributing) {
+      continue;
+    }
+    dom::RTCRtpSynchronizationSource* entry = aSources.AppendElement();
+    entry->mTimestamp.Construct(source.when);
+    entry->mSource.Construct(source.id);
+    entry->mRtpTimestamp.Construct(source.rtp_timestamp);
+    if (source.level >= 0) {
+      entry->mAudioLevel.Construct(
+        source.level >= 127 ? 0.0 : pow(10.0, source.level / -20.0));
+    }
+  }
 }
 
 nsresult

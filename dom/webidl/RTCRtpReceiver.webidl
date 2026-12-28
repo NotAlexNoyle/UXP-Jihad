@@ -7,6 +7,16 @@
  * http://lists.w3.org/Archives/Public/public-webrtc/2014May/0067.html
  */
 
+dictionary RTCRtpContributingSource {
+  DOMHighResTimeStamp timestamp;
+  unsigned long source;
+  double audioLevel;
+  unsigned long rtpTimestamp;
+};
+
+dictionary RTCRtpSynchronizationSource : RTCRtpContributingSource {
+};
+
 [Pref="media.peerconnection.enabled",
  JSImplementation="@mozilla.org/dom/rtpreceiver;1"]
 interface RTCRtpReceiver {
@@ -17,6 +27,8 @@ interface RTCRtpReceiver {
   readonly attribute MediaStreamTrack track;
   RTCRtpParameters getParameters();
   Promise<RTCStatsReport> getStats();
+  sequence<RTCRtpContributingSource> getContributingSources();
+  sequence<RTCRtpSynchronizationSource> getSynchronizationSources();
 
   // What the description of the far side says of this receiver
   [ChromeOnly]

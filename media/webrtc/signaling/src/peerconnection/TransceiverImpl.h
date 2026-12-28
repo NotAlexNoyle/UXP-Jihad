@@ -33,6 +33,7 @@ class JsepTrackNegotiatedDetails;
 
 namespace dom {
 class RTCRtpTransceiver;
+struct RTCRtpSynchronizationSource;
 }
 
 /**
@@ -107,6 +108,8 @@ public:
   already_AddRefed<dom::MediaStreamTrack> GetReceiveTrack();
   void SyncWithJS(dom::RTCRtpTransceiver& aJsTransceiver, ErrorResult& aRv);
   void SetCodecPreferences(const dom::Sequence<nsString>& aCodecs);
+  void GetRtpSources(bool aContributing,
+                     nsTArray<dom::RTCRtpSynchronizationSource>& aSources);
 
   void InsertDTMFTone(int tone, uint32_t duration);
 

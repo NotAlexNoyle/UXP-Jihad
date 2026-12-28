@@ -381,10 +381,15 @@ MediaStreamGraphImpl::ProcessChunkMetadataForInterval(MediaStream* aStream,
       break;
     }
     offset += chunk->GetDuration();
-    if (chunk->IsNull() || offset < aStart) {
+    if (offset < aStart) {
       continue;
     }
     PrincipalHandle principalHandle = chunk->GetPrincipalHandle();
+    // (Jihad: a piece with nothing in it says nothing of whose it is, unless it names somebody: a call's pictures are
+    // announced so before the first of them, MediaPipelineReceiveVideo.)
+    if (chunk->IsNull() && principalHandle == PRINCIPAL_HANDLE_NONE) {
+      continue;
+    }
     if (principalHandle != aSegment.GetLastPrincipalHandle()) {
       aSegment.SetLastPrincipalHandle(principalHandle);
       STREAM_LOG(LogLevel::Debug, ("MediaStream %p track %d, principalHandle "
