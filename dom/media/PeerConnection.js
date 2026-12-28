@@ -27,6 +27,10 @@ const PC_TRANSCEIVER_CONTRACT = "@mozilla.org/dom/rtptransceiver;1";
 const PC_COREQUEST_CONTRACT = "@mozilla.org/dom/createofferrequest;1";
 const PC_DTMF_SENDER_CONTRACT = "@mozilla.org/dom/rtcdtmfsender;1";
 
+// (webrtc.org's kMaxSimulcastStreams)
+const MAX_ENCODINGS = 4;
+let gTransactions = 0;
+
 const PC_CID = Components.ID("{bdc2e533-b308-4708-ac8e-a8bfade6d851}");
 const PC_OBS_CID = Components.ID("{d1748d4c-7f6a-4dc5-add6-d55b7678537e}");
 const PC_ICE_CID = Components.ID("{02b9970c-433d-4cc2-923d-f7028ac66073}");
@@ -1408,19 +1412,91 @@ class RTCPeerConnection {
     this.updateNegotiationNeeded();
   }
 
-  // What each picture (or sound) of a sender is to be like
-  _checkEncodings(encodings) {
+  // What each picture (or sound) of a sender is to be like. A sound has no
+  // size and no pictures a second: said of one, they are left out.
+  _checkEncodings(kind, encodings) {
     let rids = new Set();
-    for (let { rid, scaleResolutionDownBy } of encodings) {
+    for (let encoding of encodings) {
+      let { rid } = encoding;
       if (rid === undefined ? encodings.length > 1
                             : !/^[A-Za-z0-9]{1,16}$/.test(rid) || rids.has(rid)) {
         throw new this._win.TypeError("Missing, invalid or duplicate rid");
       }
       rids.add(rid);
-      if (scaleResolutionDownBy < 1.0) {
+      if (kind == "audio") {
+        delete encoding.scaleResolutionDownBy;
+        delete encoding.maxFramerate;
+      }
+      if (encoding.scaleResolutionDownBy < 1.0) {
         throw new this._win.RangeError("scaleResolutionDownBy must be >= 1.0");
       }
+      if (encoding.maxFramerate < 0) {
+        throw new this._win.RangeError("maxFramerate must not be negative");
+      }
     }
+  }
+
+  // The section of a description that belongs to a transceiver
+  _sectionOf(description, mid, index) {
+    let sections = description ? description.sdp.split(/\r?\n(?=m=)/).slice(1) : [];
+    let at = sections.findIndex(s =>
+      s.split(/\r?\n/).includes("a=mid:" + mid));
+    // (a far side that names no sections: they stand in one order)
+    return { index: at, lines: (sections[at < 0 ? index : at] || "").split(/\r?\n/) };
+  }
+
+  // What both ends agreed on for a transceiver, as getParameters says it: in
+  // the words of the end that is to receive.
+  _agreedParameters(transceiver, sending) {
+    let kind = transceiver.getKind(), mid = transceiver.mid;
+    let agreed = { codecs: [], headerExtensions: [],
+                   rtcp: { reducedSize: false } };
+    if (sending) {
+      agreed.rtcp.cname = "";
+    }
+    let { currentLocalDescription, currentRemoteDescription } = this;
+    if (mid === null || !currentLocalDescription || !currentRemoteDescription) {
+      return agreed;
+    }
+    let local = this._sectionOf(currentLocalDescription, mid, -1);
+    let remote = this._sectionOf(currentRemoteDescription, mid, local.index);
+    let [hears, speaks] = sending ? [remote.lines, local.lines]
+                                  : [local.lines, remote.lines];
+    let types = lines => (lines[0] || "").split(" ").slice(3);
+    let rest = (lines, start) => (lines.find(l => l.startsWith(start)) || "")
+      .substring(start.length);
+    const FIXED = { 0: "PCMU/8000", 8: "PCMA/8000", 9: "G722/8000" };
+    for (let type of types(hears).filter(t => types(speaks).includes(t))) {
+      let [name, clockRate, channels] =
+        (rest(hears, "a=rtpmap:" + type + " ") || FIXED[type] || "").split("/");
+      if (!name) {
+        continue;
+      }
+      let codec = { payloadType: +type, mimeType: kind + "/" + name,
+                    clockRate: +clockRate };
+      if (kind == "audio") {
+        codec.channels = +(channels || 1);
+      }
+      let fmtp = rest(hears, "a=fmtp:" + type + " ");
+      if (fmtp) {
+        codec.sdpFmtpLine = fmtp;
+      }
+      agreed.codecs.push(codec);
+    }
+    let extensions = (lines, not) => lines
+      .map(l => l.match(/^a=extmap:(\d+)(?:\/(\w+))? (\S+)/))
+      .filter(m => m && m[2] != not && m[2] != "inactive");
+    let said = extensions(speaks, "recvonly").map(m => m[3]);
+    agreed.headerExtensions = extensions(hears, "sendonly")
+      .filter(m => said.includes(m[3]))
+      .map(m => ({ uri: m[3], id: +m[1], encrypted: false }));
+    agreed.rtcp.reducedSize = hears.includes("a=rtcp-rsize") &&
+                              speaks.includes("a=rtcp-rsize");
+    if (sending) {
+      agreed.rtcp.cname = (local.lines.join("\n")
+        .match(/^a=ssrc:\d+ cname:(.+)$/m) || ["", ""])[1];
+    }
+    return agreed;
   }
 
   _addTransceiverNoEvents(sendTrackOrKind, init) {
@@ -1460,7 +1536,9 @@ class RTCPeerConnection {
 
   addTransceiver(sendTrackOrKind, init) {
     this._checkClosed();
-    this._checkEncodings((init && init.sendEncodings) || []);
+    let kind = typeof(sendTrackOrKind) == "string" ? sendTrackOrKind
+                                                   : sendTrackOrKind.kind;
+    this._checkEncodings(kind, (init && init.sendEncodings) || []);
     let transceiver = this._addTransceiverNoEvents(sendTrackOrKind, init);
     this.updateNegotiationNeeded();
     return transceiver;
@@ -2141,10 +2219,20 @@ class RTCRtpSender {
     let encodings = sendEncodings.map(
       encoding => Object.assign({ active: true }, encoding));
     if (!encodings.length) {
-      encodings = [{ active: true, scaleResolutionDownBy: 1.0 }];
+      encodings = [{ active: true }];
     } else if (kind == "audio" ||
                !Services.prefs.getBoolPref("media.peerconnection.simulcast")) {
       encodings.length = 1;
+    }
+    encodings.length = Math.min(encodings.length, MAX_ENCODINGS);
+    if (kind == "video") {
+      // Where none says how large it is to be, each is half the one after it
+      let none = !encodings.some(e => e.scaleResolutionDownBy !== undefined);
+      encodings.forEach((e, i) => {
+        if (e.scaleResolutionDownBy === undefined) {
+          e.scaleResolutionDownBy = none ? 2 ** (encodings.length - i - 1) : 1.0;
+        }
+      });
     }
 
     Object.assign(this, {
@@ -2155,7 +2243,8 @@ class RTCRtpSender {
       _streams: streams,
       // Firefox 59 had nothing here until setParameters; the specification
       // has one encoding from the start, and callers read it unguarded.
-      parameters: { encodings },
+      _encodings: encodings,
+      _parametersGiven: null, // what getParameters said last, while it holds
       dtmf });
   }
 
@@ -2203,34 +2292,82 @@ class RTCRtpSender {
   }
 
   async _setParameters(parameters) {
+    let { _win: win } = this._pc;
     this._pc._checkClosed();
 
     if (this._transceiver.stopped) {
-      throw new this._pc._win.DOMException(
+      throw new win.DOMException(
           "This sender's transceiver is stopped", "InvalidStateError");
     }
 
-    if (!Services.prefs.getBoolPref("media.peerconnection.simulcast")) {
-      return;
+    let kind = this._transceiver.getKind();
+    let { transactionId, encodings } = parameters;
+    if (!encodings) {
+      throw new win.TypeError(
+          "Missing required 'encodings' member of RTCRtpSendParameters");
+    }
+    this._pc._checkEncodings(kind, encodings);
+
+    // Firefox takes a change that no getParameters stood just before (its pages
+    // were written so, from before there were transactions), and so does this:
+    // the wish can be carried out. Another number of encodings cannot, once a
+    // description has said how many there are, nor other codecs.
+    let given = this._parametersGiven;
+    let changed = this._transceiver.mid !== null &&
+      (encodings.length != this._encodings.length ||
+       encodings.some((e, i) => e.rid !== this._encodings[i].rid));
+    if (given && given.transactionId === transactionId) {
+      // (a dictionary's members come in another order than they were said)
+      let flat = list => JSON.stringify((list || []).map(
+        o => Object.keys(o).filter(k => o[k] !== undefined).sort()
+          .map(k => [k, o[k]])));
+      changed = changed || encodings.length != given.encodings.length ||
+        encodings.some((e, i) => e.rid !== given.encodings[i].rid) ||
+        flat(parameters.codecs) != flat(given.codecs) ||
+        flat(parameters.headerExtensions) != flat(given.headerExtensions) ||
+        flat([parameters.rtcp || {}]) != flat([given.rtcp]);
+    }
+    if (!encodings.length || changed) {
+      throw new win.DOMException("Only what is said of each encoding may be changed",
+                                 "InvalidModificationError");
     }
 
-    parameters.encodings = parameters.encodings || [];
-    this._pc._checkEncodings(parameters.encodings);
-
-    // TODO(bug 1401592): transaction ids, timing changes
+    for (let encoding of encodings) {
+      if (encoding.active === undefined) {
+        encoding.active = true;
+      }
+      if (kind == "video" && encoding.scaleResolutionDownBy === undefined) {
+        encoding.scaleResolutionDownBy = 1.0;
+      }
+    }
 
     await this._pc._queueTaskWithClosedCheck(() => {
-      this.parameters = parameters;
+      this._encodings = encodings;
+      this._parametersGiven = null;
       this._transceiver.sync();
     });
   }
 
+  // What holds now is said once for all who ask in one turn of the page.
   getParameters() {
-    // TODO(bug 1401592): transaction ids
+    if (!this._parametersGiven) {
+      let given = Object.assign(
+        { transactionId: String(++gTransactions),
+          encodings: this._encodings.map(e => Object.assign({}, e)) },
+        this._pc._agreedParameters(this._transceiver, true));
+      this._parametersGiven = given;
+      this._pc._win.setTimeout(() => {
+        if (this._parametersGiven == given) {
+          this._parametersGiven = null;
+        }
+      }, 0);
+    }
+    return this._parametersGiven;
+  }
 
-    // All the other stuff that the spec says to update is handled when
-    // transceivers are synced.
-    return this.parameters;
+  // (chrome's only)
+  getCurrentParameters() {
+    return { encodings: this._encodings };
   }
 
   setStreams(streams) {
@@ -2270,12 +2407,13 @@ setupPrototype(RTCRtpSender, {
 });
 
 class RTCRtpReceiver {
-  constructor(pc, transceiverImpl) {
+  constructor(pc, transceiverImpl, transceiver) {
     // We do not set the track here; that is done when _transceiverImpl is set
     Object.assign(this,
         {
           _pc: pc,
           _transceiverImpl: transceiverImpl,
+          _transceiver: transceiver,
           track: transceiverImpl.getReceiveTrack(),
           streamIds: [],
           _remoteSetSendBit: false,
@@ -2288,6 +2426,10 @@ class RTCRtpReceiver {
   getStats() {
     return this._pc._async(
       async () => this._pc._queryStats(this.track, false));
+  }
+
+  getParameters() {
+    return this._pc._agreedParameters(this._transceiver, false);
   }
 
   // Used by _transceiverImpl.syncWithJS
@@ -2362,7 +2504,7 @@ setupPrototype(RTCRtpReceiver, {
 class RTCRtpTransceiver {
   constructor(pc, transceiverImpl, init, kind, sendTrack) {
     let receiver = pc._win.RTCRtpReceiver._create(
-        pc._win, new RTCRtpReceiver(pc, transceiverImpl, kind));
+        pc._win, new RTCRtpReceiver(pc, transceiverImpl, this));
     let sender = pc._win.RTCRtpSender._create(
         pc._win, new RTCRtpSender(pc, transceiverImpl, this, sendTrack, kind,
                                   init || {}));

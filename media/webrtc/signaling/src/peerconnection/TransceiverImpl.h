@@ -128,6 +128,8 @@ private:
   nsresult UpdateAudioConduit();
   nsresult UpdateVideoConduit();
   nsresult UpdateVideoSender(bool aOnlyIfAnother);
+  // What a page wishes of its pictures while the call goes on
+  void UpdateSendEncodings();
   nsresult ConfigureVideoCodecMode(VideoSessionConduit& aConduit);
   void StartReceiveStream();
   void Stop();

@@ -182,11 +182,24 @@ JsepTrack::AddToAnswer(const SdpMediaSection& offer,
   }
 }
 
-void
+bool
 JsepTrack::SetJsConstraints(
     const std::vector<JsConstraints>& constraintsList)
 {
+  const bool changed = !(mJsEncodeConstraints == constraintsList);
   mJsEncodeConstraints = constraintsList;
+
+  // (as Mozilla 78 has it)
+  if (mNegotiatedDetails) {
+    for (JsepTrackEncoding* encoding : mNegotiatedDetails->mEncodings.values) {
+      for (const JsConstraints& wish : mJsEncodeConstraints) {
+        if (wish.rid == encoding->mRid) {
+          encoding->mConstraints = wish.constraints;
+        }
+      }
+    }
+  }
+  return changed;
 }
 
 void

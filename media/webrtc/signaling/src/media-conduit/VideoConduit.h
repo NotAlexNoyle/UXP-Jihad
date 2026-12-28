@@ -117,6 +117,9 @@ public:
    */
   virtual MediaConduitErrorCode ConfigureSendMediaCodec(const VideoCodecConfig* codecInfo) override;
 
+  virtual void SetSendEncodings(
+      const std::vector<VideoCodecConfig::SimulcastEncoding>& aEncodings) override;
+
   /**
    * Function to configure list of receive codecs for the video session
    * @param sendSessionConfig: CodecConfiguration
@@ -171,6 +174,9 @@ public:
   nsresult ReconfigureSendCodec(unsigned short width,
                                 unsigned short height,
                                 webrtc::I420VideoFrame *frame);
+
+  // The page's wishes, on what is sent already
+  void ApplySendEncodings();
 
   /**
    * Function to select and change the encoding frame rate based on incoming frame rate

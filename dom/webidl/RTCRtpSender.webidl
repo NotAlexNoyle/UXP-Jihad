@@ -35,15 +35,16 @@ dictionary RTCRtpEncodingParameters {
   boolean                  active;
   RTCPriorityType          priority;
   unsigned long            maxBitrate;
-  RTCDegradationPreference degradationPreference = "balanced";
+  RTCDegradationPreference degradationPreference;
   DOMString                rid;
-  float                    scaleResolutionDownBy = 1.0;
+  float                    scaleResolutionDownBy;
+  double                   maxFramerate;
 };
 
 dictionary RTCRtpHeaderExtensionParameters {
   DOMString      uri;
   unsigned short id;
-  boolean        encrypted;
+  boolean        encrypted = false;
 };
 
 dictionary RTCRtcpParameters {
@@ -55,11 +56,12 @@ dictionary RTCRtpCodecParameters {
   unsigned short payloadType;
   DOMString      mimeType;
   unsigned long  clockRate;
-  unsigned short channels = 1;
+  unsigned short channels;
   DOMString      sdpFmtpLine;
 };
 
 dictionary RTCRtpParameters {
+  DOMString                                 transactionId;
   sequence<RTCRtpEncodingParameters>        encodings;
   sequence<RTCRtpHeaderExtensionParameters> headerExtensions;
   RTCRtcpParameters                         rtcp;
@@ -99,6 +101,9 @@ interface RTCRtpSender {
   // Ugh, can't use a ChromeOnly attibute sequence<MediaStream>...
   [ChromeOnly]
   sequence<MediaStream> getStreams();
+  // What holds now, for the transceiver (getParameters is a page's: it begins a change)
+  [ChromeOnly]
+  RTCRtpParameters getCurrentParameters();
   [ChromeOnly]
   void setStreams(sequence<MediaStream> streams);
   [ChromeOnly]

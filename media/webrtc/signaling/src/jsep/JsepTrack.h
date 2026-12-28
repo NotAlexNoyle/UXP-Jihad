@@ -318,9 +318,16 @@ public:
   {
     std::string rid;
     EncodingConstraints constraints;
+
+    bool operator==(const JsConstraints& other) const
+    {
+      return rid == other.rid && constraints == other.constraints;
+    }
   };
 
-  void SetJsConstraints(const std::vector<JsConstraints>& constraintsList);
+  // Whether that is another wish than before. What was negotiated follows it:
+  // no description is needed for it.
+  bool SetJsConstraints(const std::vector<JsConstraints>& constraintsList);
 
   void GetJsConstraints(std::vector<JsConstraints>* outConstraintsList) const
   {

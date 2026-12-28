@@ -15,6 +15,7 @@ interface RTCRtpReceiver {
   static RTCRtpCapabilities? getCapabilities(DOMString kind);
 
   readonly attribute MediaStreamTrack track;
+  RTCRtpParameters getParameters();
   Promise<RTCStatsReport> getStats();
 
   // What the description of the far side says of this receiver

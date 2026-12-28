@@ -479,7 +479,7 @@ TransceiverImpl::SyncWithJS(dom::RTCRtpTransceiver& aJsTransceiver,
   // TODO: Both ways for things like ssrc, codecs, header extensions, etc
 
   dom::RTCRtpParameters parameters;
-  sender->GetParameters(parameters, aRv);
+  sender->GetCurrentParameters(parameters, aRv);
 
   if (aRv.Failed()) {
     return;
@@ -498,14 +498,22 @@ TransceiverImpl::SyncWithJS(dom::RTCRtpTransceiver& aJsTransceiver,
       if (encoding.mMaxBitrate.WasPassed()) {
         constraint.constraints.maxBr = encoding.mMaxBitrate.Value();
       }
-      constraint.constraints.scaleDownBy = encoding.mScaleResolutionDownBy;
+      if (encoding.mScaleResolutionDownBy.WasPassed()) {
+        constraint.constraints.scaleDownBy =
+            encoding.mScaleResolutionDownBy.Value();
+      }
+      if (encoding.mMaxFramerate.WasPassed()) {
+        // (whole pictures a second: less than one is one)
+        constraint.constraints.maxFps = std::max(
+            1u, uint32_t(std::min(encoding.mMaxFramerate.Value(), 1000.0)));
+      }
       constraints.push_back(constraint);
     }
   }
 
-  // TODO: Update conduits?
-
-  mJsepTransceiver->mSendTrack.SetJsConstraints(constraints);
+  if (mJsepTransceiver->mSendTrack.SetJsConstraints(constraints)) {
+    UpdateSendEncodings();
+  }
 
   // Not in bug 1290948 (Firefox took "active" much later): a sender whose
   // encodings are all inactive sends nothing, and sends again when one is
@@ -1060,6 +1068,28 @@ TransceiverImpl::UpdateVideoConduit()
   }
 
   return UpdateVideoSender(false);
+}
+
+void
+TransceiverImpl::UpdateSendEncodings()
+{
+  const JsepTrackNegotiatedDetails* details =
+      mJsepTransceiver->mSendTrack.GetNegotiatedDetails();
+  if (!IsVideo() || !mConduit || !details || mSendCodec.empty()) {
+    return;   // (what is wished is part of the first configuration then)
+  }
+
+  PtrVector<VideoCodecConfig> configs;
+  if (NS_FAILED(NegotiatedDetailsToVideoCodecConfigs(*details, &configs))) {
+    return;
+  }
+  for (const VideoCodecConfig* config : configs.values) {
+    if (config->mName == mSendCodec) {
+      static_cast<VideoSessionConduit*>(mConduit.get())
+          ->SetSendEncodings(config->mSimulcastEncodings);
+      break;
+    }
+  }
 }
 
 nsresult

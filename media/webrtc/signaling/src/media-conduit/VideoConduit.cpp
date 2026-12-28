@@ -815,6 +815,15 @@ WebrtcVideoConduit::ConfigureSendMediaCodec(const VideoCodecConfig* codecConfig)
     mCurSendCodecConfig = new VideoCodecConfig(*codecConfig);
   }
 
+  // In mid-call the coder was given the size of what is sent now, whole. A page
+  // that wishes it smaller is not to lose that with every new description.
+  for (const auto& encoding : codecConfig->mSimulcastEncodings) {
+    if (!(encoding.constraints == EncodingConstraints())) {
+      ApplySendEncodings();
+      break;
+    }
+  }
+
   bool remb_requested = codecConfig->RtcpFbRembIsSet();
   mPtrRTP->SetRembStatus(mChannel, true, remb_requested);
 
@@ -1357,6 +1366,33 @@ WebrtcVideoConduit::SelectSendResolution(unsigned short width,
   return false;
 }
 
+void
+WebrtcVideoConduit::SetSendEncodings(
+    const std::vector<VideoCodecConfig::SimulcastEncoding>& aEncodings)
+{
+  MOZ_ASSERT(NS_IsMainThread());
+  {
+    MutexAutoLock lock(mCodecMutex);
+    if (!mCurSendCodecConfig ||
+        mCurSendCodecConfig->mSimulcastEncodings.size() != aEncodings.size()) {
+      return;   // (another number of pictures takes a description)
+    }
+    mCurSendCodecConfig->mSimulcastEncodings = aEncodings;
+  }
+  ApplySendEncodings();
+}
+
+void
+WebrtcVideoConduit::ApplySendEncodings()
+{
+  MutexAutoLock lock(mCodecMutex);
+  // Before the first picture there is no size to work with, and one that is on
+  // its way here to be set (mInReconfig) takes the new wishes along.
+  if (mSendingWidth && mSendingHeight && !mInReconfig) {
+    ReconfigureSendCodec(mSendingWidth, mSendingHeight, nullptr);
+  }
+}
+
 nsresult
 WebrtcVideoConduit::ReconfigureSendCodec(unsigned short width,
                                          unsigned short height,
@@ -1398,6 +1434,28 @@ WebrtcVideoConduit::ReconfigureSendCodec(unsigned short width,
   uint32_t minStartBitrate = 0;
   // Total for all simulcast streams.
   uint32_t totalMaxBitrate = 0;
+
+  // The page's wishes as they are now (see SetSendEncodings), the other way
+  // round than here. As many pictures a second as the one that wants most.
+  const size_t wishes =
+      mCurSendCodecConfig ? mCurSendCodecConfig->mSimulcastEncodings.size() : 0;
+  if (wishes && wishes == vie_codec.numberOfSimulcastStreams) {
+    uint32_t maxFps = 0;
+    bool capped = true;
+    for (size_t i = 0; i < wishes; ++i) {
+      const EncodingConstraints& wish =
+          mCurSendCodecConfig->mSimulcastEncodings[i].constraints;
+      webrtc::SimulcastStream& stream =
+          vie_codec.simulcastStream[wishes - i - 1];
+      stream.jsMaxBitrate = wish.maxBr / 1000;
+      stream.jsScaleDownBy = wish.scaleDownBy;
+      capped = capped && wish.maxFps;
+      maxFps = std::max(maxFps, wish.maxFps);
+    }
+    if (capped && maxFps < vie_codec.maxFramerate) {
+      vie_codec.maxFramerate = maxFps;
+    }
+  }
 
   for (size_t i = vie_codec.numberOfSimulcastStreams; i > 0; --i) {
     webrtc::SimulcastStream& stream(vie_codec.simulcastStream[i - 1]);

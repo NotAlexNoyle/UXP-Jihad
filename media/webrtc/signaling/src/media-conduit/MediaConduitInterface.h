@@ -332,6 +332,14 @@ public:
   virtual MediaConduitErrorCode ConfigureSendMediaCodec(const VideoCodecConfig* sendSessionConfig) = 0;
 
   /**
+   * The sizes, rates and bit rates a page wishes, while the call goes on
+   * (RTCRtpSender.setParameters). Nothing before the first picture was sent:
+   * ConfigureSendMediaCodec's configuration has them. Main thread.
+   */
+  virtual void SetSendEncodings(
+      const std::vector<VideoCodecConfig::SimulcastEncoding>& aEncodings) = 0;
+
+  /**
    * Function to configurelist of receive codecs for the video session
    * @param sendSessionConfig: CodecConfiguration
    * NOTE: This API can be invoked multiple time. Invoking this API may involve restarting
