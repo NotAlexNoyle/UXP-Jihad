@@ -2615,7 +2615,11 @@ gfxFontGroup::FindFontForChar(uint32_t aCh, uint32_t aPrevCh, uint32_t aNextCh,
     // If the char is a cluster extender, we want to use the same font as the
     // preceding character if possible. This is preferable to using the font
     // group because it avoids breaks in shaping within a cluster.
-    if (aPrevMatchedFont && IsClusterExtender(aCh) &&
+    // (A skin tone or a tag too: found again by another way it would have another
+    // match type, and be shaped apart from the picture it belongs to.)
+    if (aPrevMatchedFont &&
+        (IsClusterExtender(aCh) ||
+         (aCh > 0xffff && IsEmojiClusterExtender(aCh))) &&
         aPrevMatchedFont->HasCharacter(aCh)) {
         RefPtr<gfxFont> ret = aPrevMatchedFont;
         return ret.forget();
@@ -2640,6 +2644,42 @@ gfxFontGroup::FindFontForChar(uint32_t aCh, uint32_t aPrevCh, uint32_t aNextCh,
         if (aPrevMatchedFont && aPrevMatchedFont->HasCharacter(aCh)) {
             RefPtr<gfxFont> ret = aPrevMatchedFont;
             return ret.forget();
+        }
+    }
+
+    // A character that is a picture unless said otherwise (Emoji_Presentation,
+    // the first of them U+231A) comes from the emoji font, not as the black sign
+    // that a font for text may hold for it. A font of the page's own that has it,
+    // or may have it once it is loaded, keeps its say in the checks below.
+    // (So does one that is a sign in text once a skin tone follows it.)
+    const bool toned = aNextCh >= 0x1F3FB && aNextCh <= 0x1F3FF;
+    if (aCh >= 0x231A && aNextCh != kVariationSelector15 &&
+        (GetEmojiPresentation(aCh) == EmojiPresentation::EmojiDefault ||
+         (toned && GetEmojiPresentation(aCh) == EmojiPresentation::TextDefault))) {
+        bool pageHasIt = false;
+        for (uint32_t i = 0; i < mFonts.Length() && !pageHasIt; i++) {
+            gfxFontEntry* fe = mFonts[i].IsInvalid() ? nullptr
+                                                     : mFonts[i].FontEntry();
+            if (!fe) {
+                continue;
+            }
+            if (!fe->mIsUserFontContainer) {
+                pageHasIt = fe->IsUserFont() && fe->HasCharacter(aCh);
+                continue;
+            }
+            gfxUserFontEntry* ufe = static_cast<gfxUserFontEntry*>(fe);
+            if (ufe->CharacterInUnicodeRange(aCh) &&
+                ufe->LoadState() != gfxUserFontEntry::STATUS_FAILED) {
+                RefPtr<gfxFontEntry> pfe = ufe->GetPlatformFontEntry();
+                pageHasIt = !pfe || pfe->HasCharacter(aCh);
+            }
+        }
+        if (!pageHasIt) {
+            RefPtr<gfxFont> font = WhichPrefFontSupportsChar(aCh, aNextCh);
+            if (font && font->GetFontEntry()->TryGetColorGlyphs()) {
+                *aMatchType = gfxTextRange::kPrefsFallback;
+                return font.forget();
+            }
         }
     }
 
