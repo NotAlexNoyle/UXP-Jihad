@@ -10,6 +10,10 @@
 [Pref="media.peerconnection.enabled",
  JSImplementation="@mozilla.org/dom/rtpreceiver;1"]
 interface RTCRtpReceiver {
+  [StaticClassOverride="mozilla::dom::RTCRtpCapability",
+   BinaryName="getReceiveCapabilities"]
+  static RTCRtpCapabilities? getCapabilities(DOMString kind);
+
   readonly attribute MediaStreamTrack track;
   Promise<RTCStatsReport> getStats();
 };

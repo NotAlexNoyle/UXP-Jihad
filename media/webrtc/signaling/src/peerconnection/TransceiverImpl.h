@@ -11,6 +11,7 @@
 #include "nsTArray.h"
 #include "DOMMediaStream.h"
 #include "mozilla/OwningNonNull.h"
+#include "mozilla/dom/BindingDeclarations.h"
 #include "mozilla/dom/MediaStreamTrack.h"
 #include "nsError.h"
 #include "transportflow.h"
@@ -74,6 +75,10 @@ public:
 
   nsresult UpdateConduit();
 
+  // Jihad (T-788): the first of the negotiated video codecs that has an encoder
+  // now is the one that is sent; nothing happens where it is already.
+  void ChooseSendCodec();
+
   nsresult UpdatePrincipal(nsIPrincipal* aPrincipal);
 
   // TODO: We probably need to de-Sync when transceivers are stopped.
@@ -101,6 +106,7 @@ public:
                   JS::MutableHandle<JSObject*> aReflector);
   already_AddRefed<dom::MediaStreamTrack> GetReceiveTrack();
   void SyncWithJS(dom::RTCRtpTransceiver& aJsTransceiver, ErrorResult& aRv);
+  void SetCodecPreferences(const dom::Sequence<nsString>& aCodecs);
 
   void InsertDTMFTone(int tone, uint32_t duration);
 
@@ -121,6 +127,7 @@ private:
   void InitVideo();
   nsresult UpdateAudioConduit();
   nsresult UpdateVideoConduit();
+  nsresult UpdateVideoSender(bool aOnlyIfAnother);
   nsresult ConfigureVideoCodecMode(VideoSessionConduit& aConduit);
   void StartReceiveStream();
   void Stop();
@@ -133,6 +140,8 @@ private:
   // Not in bug 1290948: true while JS has every encoding of the sender set
   // to inactive (RTCRtpEncodingParameters.active), which sends nothing.
   bool mSendPaused;
+  // The video codec that is sent, as the conduit was told last
+  std::string mSendCodec;
   nsCOMPtr<nsIEventTarget> mMainThread;
   nsCOMPtr<nsIEventTarget> mStsThread;
   RefPtr<DOMMediaStream> mReceiveStream;

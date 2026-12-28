@@ -227,6 +227,10 @@ public:
                                    uint64_t* bytesSent) = 0;
 
   virtual uint64_t CodecPluginID() = 0;
+
+  // Whether an encoder (or decoder) of the application's own is there for the
+  // codec already: it goes on through a new description.
+  virtual bool HasExternalCodec(int aType, bool aSend) { return false; }
   
   virtual void DeleteStreams() = 0;
 

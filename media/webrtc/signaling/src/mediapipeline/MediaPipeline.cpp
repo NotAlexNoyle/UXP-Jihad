@@ -2209,6 +2209,9 @@ public:
       }
 
       image_ = yuvImage;
+    } else if (video_image) {
+      // Jihad (T-788): the decoder's own picture (WebrtcMediaDataDecoder).
+      image_ = video_image;
     }
 #endif // MOZILLA_INTERNAL_API
   }

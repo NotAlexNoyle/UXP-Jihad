@@ -641,6 +641,10 @@ private:
   nsresult CalculateFingerprint(const std::string& algorithm,
                                 std::vector<uint8_t>* fingerprint) const;
   nsresult ConfigureJsepSessionCodecs();
+ public:
+  // The same for any session (dom/media/webrtc/RTCRtpCapability.h)
+  static nsresult ConfigureCodecsOf(JsepSession& aSession);
+ private:
 
   NS_IMETHODIMP EnsureDataConnection(uint16_t aNumstreams);
 

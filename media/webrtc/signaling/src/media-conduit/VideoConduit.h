@@ -249,11 +249,19 @@ public:
    * Does DeliverFrame() support a null buffer and non-null handle
    * (video texture)?
    */
+  // Jihad (T-788): a picture that comes as a layers::Image goes on as it is
+  // (WebrtcMediaDataDecoder; before, only Firefox OS had such decoders).
   virtual bool IsTextureSupported() override {
-    return false;
+    return true;
   }
 
   virtual uint64_t CodecPluginID() override;
+
+  virtual bool HasExternalCodec(int aType, bool aSend) override {
+    VideoCodecConfig* config = aSend ? mExternalSendCodec.get()
+                                     : mExternalRecvCodec.get();
+    return config && config->mType == aType;
+  }
 
   unsigned short SendingWidth() override {
     return mSendingWidth;

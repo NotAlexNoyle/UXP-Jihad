@@ -8,18 +8,37 @@
  */
 
 dictionary RTCIceCandidateInit {
-  required DOMString candidate;
+  DOMString candidate = "";
   DOMString? sdpMid = null;
   unsigned short? sdpMLineIndex = null;
+  DOMString? usernameFragment = null;
 };
+
+enum RTCIceComponent { "rtp", "rtcp" };
+enum RTCIceProtocol { "udp", "tcp" };
+enum RTCIceTcpCandidateType { "active", "passive", "so" };
+enum RTCIceCandidateType { "host", "srflx", "prflx", "relay" };
 
 [Pref="media.peerconnection.enabled",
  JSImplementation="@mozilla.org/dom/rtcicecandidate;1",
- Constructor(RTCIceCandidateInit candidateInitDict)]
+ Constructor(optional RTCIceCandidateInit candidateInitDict)]
 interface RTCIceCandidate {
   attribute DOMString       candidate;
   attribute DOMString?      sdpMid;
   attribute unsigned short? sdpMLineIndex;
 
-  jsonifier;
+  // The parts of the line above, null where it does not say them
+  readonly attribute DOMString? foundation;
+  readonly attribute RTCIceComponent? component;
+  readonly attribute unsigned long? priority;
+  readonly attribute DOMString? address;
+  readonly attribute RTCIceProtocol? protocol;
+  readonly attribute unsigned short? port;
+  readonly attribute RTCIceCandidateType? type;
+  readonly attribute RTCIceTcpCandidateType? tcpType;
+  readonly attribute DOMString? relatedAddress;
+  readonly attribute unsigned short? relatedPort;
+  readonly attribute DOMString? usernameFragment;
+
+  object toJSON();
 };

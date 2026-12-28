@@ -114,10 +114,36 @@ JsepTrack::PopulateCodecs(const std::vector<JsepCodecDescription*>& prototype)
   EnsureNoDuplicatePayloadTypes(&mPrototypeCodecs.values);
 }
 
+size_t
+JsepTrack::PreferenceOf(const JsepCodecDescription& codec) const
+{
+  std::string key = codec.mName;
+  std::transform(key.begin(), key.end(), key.begin(), ::tolower);
+  const bool h264 = key == "h264";
+  key += "/" + std::to_string(codec.mClock);
+  if (h264) {
+    key += "/" + std::to_string(
+      static_cast<const JsepVideoCodecDescription&>(codec).mPacketizationMode);
+  }
+  return std::find(mCodecPreferences.begin(), mCodecPreferences.end(), key) -
+         mCodecPreferences.begin();
+}
+
 void
 JsepTrack::AddToOffer(SsrcGenerator& ssrcGenerator, SdpMediaSection* offer)
 {
-  AddToMsection(mPrototypeCodecs.values, offer);
+  std::vector<JsepCodecDescription*> codecs = mPrototypeCodecs.values;
+  if (!mCodecPreferences.empty()) {
+    codecs.clear();
+    for (size_t i = 0; i < mCodecPreferences.size(); ++i) {
+      for (JsepCodecDescription* codec : mPrototypeCodecs.values) {
+        if (PreferenceOf(*codec) == i) {
+          codecs.push_back(codec);
+        }
+      }
+    }
+  }
+  AddToMsection(codecs, offer);
 
   if (mDirection == sdp::kSend) {
     std::vector<JsConstraints> constraints;
@@ -407,6 +433,10 @@ JsepTrack::NegotiateCodecs(
       if (!codec || !codec->mEnabled || !codec->Matches(fmt, remote)) {
         continue;
       }
+      if (!mCodecPreferences.empty() &&
+          PreferenceOf(*codec) == mCodecPreferences.size()) {
+        continue;
+      }
 
       std::string originalFormat = codec->mDefaultPt;
       if(codec->Negotiate(fmt, remote)) {
@@ -468,6 +498,13 @@ JsepTrack::NegotiateCodecs(
     }
   }
 
+  // (An ulpfec that no red carries is of no use.)
+  if (ulpfec && !red) {
+    codecs->erase(std::find(codecs->begin(), codecs->end(), ulpfec));
+    delete ulpfec;
+    ulpfec = nullptr;
+  }
+
   // Dtmf support is indicated by the existence of the telephone-event
   // codec, and not an attribute on the particular audio codec (like in a
   // rtcpfb attr). If we see the telephone-event codec, we enabled dtmf
@@ -483,13 +520,23 @@ JsepTrack::NegotiateCodecs(
   // Make sure strongly preferred codecs are up front, overriding the remote
   // side's preference.
   std::stable_sort(codecs->begin(), codecs->end(), CompareCodec);
+  if (!mCodecPreferences.empty()) {
+    std::stable_sort(codecs->begin(), codecs->end(),
+                     [this](const JsepCodecDescription* a,
+                            const JsepCodecDescription* b) {
+                       return PreferenceOf(*a) < PreferenceOf(*b);
+                     });
+  }
 
   // TODO(bug 814227): Remove this once we're ready to put multiple codecs in an
   // answer.  For now, remove all but the first codec unless the red codec
   // exists, and then we include the others per RFC 5109, section 14.2.
   // Note: now allows keeping the telephone-event codec, if it appears, as the
   // last codec in the list.
-  if (!codecs->empty() && !red) {
+  // Jihad (T-788): all of the video codecs stay, first the one that is sent.
+  // The conduit takes in any of them, and a sender whose encoder is lost in
+  // the middle of a call goes on with the next (TransceiverImpl).
+  if (!codecs->empty() && !red && mType != SdpMediaSection::kVideo) {
     int newSize = dtmf ? 2 : 1;
     for (size_t i = 1; i < codecs->size(); ++i) {
       if (!dtmf || dtmf != (*codecs)[i]) {

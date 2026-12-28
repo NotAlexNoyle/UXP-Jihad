@@ -19,6 +19,12 @@ dictionary RTCSessionDescriptionInit {
   DOMString sdp = "";
 };
 
+// What setLocalDescription takes: nothing at all means "what fits the state"
+dictionary RTCLocalSessionDescriptionInit {
+  RTCSdpType type;
+  DOMString sdp = "";
+};
+
 [Pref="media.peerconnection.enabled",
  JSImplementation="@mozilla.org/dom/rtcsessiondescription;1",
  Constructor(optional RTCSessionDescriptionInit descriptionInitDict)]

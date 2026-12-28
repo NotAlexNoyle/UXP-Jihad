@@ -23,7 +23,11 @@
 #include "RemoteTrackSource.h"
 #include "MediaConduitInterface.h"
 #include "GmpVideoCodec.h"
+#include "JihadOmxVideoEncoder.h"
+#include "WebrtcMediaDataDecoderCodec.h"
 #include "VideoStreamTrack.h"
+#include "PeerConnectionCtx.h"
+#include "PeerConnectionImpl.h"
 #include "PeerConnectionMedia.h"
 #include "mozilla/dom/RTCRtpReceiverBinding.h"
 #include "mozilla/dom/RTCRtpSenderBinding.h"
@@ -857,11 +861,40 @@ NegotiatedDetailsToVideoCodecConfigs(const JsepTrackNegotiatedDetails& aDetails,
   return NS_OK;
 }
 
+// The senders of a connection look again which codec has an encoder now.
+static void
+ChooseSendCodecs(const std::string& aPCHandle)
+{
+  PeerConnectionWrapper wrapper(aPCHandle);
+  if (wrapper.impl() && wrapper.impl()->media()) {
+    for (const auto& transceiver :
+         wrapper.impl()->media()->GetTransceivers()) {
+      transceiver->ChooseSendCodec();
+    }
+  }
+}
+
+static void
+ChooseSendCodecsSoon(const std::string& aPCHandle, uint32_t aMs)
+{
+  // (from any thread; a timer needs the main one)
+  NS_DispatchToMainThread(NS_NewRunnableFunction([aPCHandle, aMs]() {
+    if (!aMs) {
+      ChooseSendCodecs(aPCHandle);
+      return;
+    }
+    MessageLoop::current()->PostDelayedTask(
+      NS_NewRunnableFunction([aPCHandle]() { ChooseSendCodecs(aPCHandle); }),
+      aMs);
+  }));
+}
+
 /*
  * Add external H.264 video codec.
  */
 static MediaConduitErrorCode
-EnsureExternalCodec(VideoSessionConduit& aConduit,
+EnsureExternalCodec(const std::string& aPCHandle,
+                    VideoSessionConduit& aConduit,
                     VideoCodecConfig* aConfig,
                     bool aIsSend)
 {
@@ -877,13 +910,34 @@ EnsureExternalCodec(VideoSessionConduit& aConduit,
     }
     // Register H.264 codec.
     if (aIsSend) {
-      VideoEncoder* encoder = GmpVideoCodec::CreateEncoder();
+      // Jihad (T-788): the device's own encoder, where there is one.
+      VideoEncoder* encoder = nullptr;
+      if (JihadOmxVideoEncoder::Supported()) {
+        if (aConduit.HasExternalCodec(aConfig->mType, true)) {
+          return kMediaConduitNoError;
+        }
+        encoder = new JihadOmxVideoEncoder([aPCHandle](uint32_t aSeconds) {
+          ChooseSendCodecsSoon(aPCHandle, 0);
+          ChooseSendCodecsSoon(aPCHandle, aSeconds * 1000 + 500);
+        });
+      } else if (PeerConnectionCtx::GetInstance()->gmpHasH264()) {
+        encoder = GmpVideoCodec::CreateEncoder();
+      }
       if (encoder) {
         return aConduit.SetExternalSendCodec(aConfig, encoder);
       }
       return kMediaConduitInvalidSendCodec;
     }
-    VideoDecoder* decoder = GmpVideoCodec::CreateDecoder();
+    // Jihad (T-788): the media elements' decoders, the hardware's first.
+    VideoDecoder* decoder = nullptr;
+    if (WebrtcMediaDataDecoder::Supported()) {
+      if (aConduit.HasExternalCodec(aConfig->mType, false)) {
+        return kMediaConduitNoError;
+      }
+      decoder = new WebrtcMediaDataDecoder();
+    } else {
+      decoder = GmpVideoCodec::CreateDecoder();
+    }
     if (decoder) {
       return aConduit.SetExternalRecvCodec(aConfig, decoder);
     }
@@ -939,7 +993,7 @@ TransceiverImpl::UpdateVideoConduit()
       }
 
       // TODO(bug 1018791): This really should be checked sooner
-      if (EnsureExternalCodec(*conduit, configs.values[i], false)) {
+      if (EnsureExternalCodec(mPCHandle, *conduit, configs.values[i], false)) {
         delete configs.values[i];
         configs.values.erase(configs.values.begin() + i);
         continue;
@@ -959,6 +1013,15 @@ TransceiverImpl::UpdateVideoConduit()
       return NS_ERROR_FAILURE;
     }
   }
+
+  return UpdateVideoSender(false);
+}
+
+nsresult
+TransceiverImpl::UpdateVideoSender(bool aOnlyIfAnother)
+{
+  RefPtr<VideoSessionConduit> conduit = static_cast<VideoSessionConduit*>(
+      mConduit.get());
 
   // It is possible for SDP to signal that there is a send track, but there not
   // actually be a send track, according to the specification; all that needs to
@@ -984,13 +1047,30 @@ TransceiverImpl::UpdateVideoConduit()
     }
 
     // TODO(bug 1018791): This really should be checked sooner
-    if (EnsureExternalCodec(*conduit, configs.values[0], true)) {
+    const VideoCodecConfig* config = nullptr;
+    for (VideoCodecConfig* candidate : configs.values) {
+      if (candidate->mName != "red" && candidate->mName != "ulpfec" &&
+          !EnsureExternalCodec(mPCHandle, *conduit, candidate, true)) {
+        config = candidate;
+        break;
+      }
+    }
+    if (config && aOnlyIfAnother && config->mName == mSendCodec) {
+      return NS_OK;
+    }
+    if (!config) {
       MOZ_MTLOG(ML_ERROR, mPCHandle << "[" << mMid << "]: " << __FUNCTION__ <<
                           " External codec not available");
       return NS_ERROR_FAILURE;
     }
 
-    auto error = conduit->ConfigureSendMediaCodec(configs.values[0]);
+    if (aOnlyIfAnother) {
+      printf_stderr("[jihad-webrtc] the call's picture goes on in %s (it was "
+                    "%s)\n", config->mName.c_str(), mSendCodec.c_str());
+      mTransmitPipeline->Stop();
+    }
+    mSendCodec = config->mName;
+    auto error = conduit->ConfigureSendMediaCodec(config);
     if (error) {
       MOZ_MTLOG(ML_ERROR, mPCHandle << "[" << mMid << "]: " << __FUNCTION__ <<
                           " ConfigureSendMediaCodec failed: " << error);
@@ -1010,9 +1090,34 @@ TransceiverImpl::UpdateVideoConduit()
         return NS_ERROR_FAILURE;
       }
     }
+
+    if (aOnlyIfAnother && !mSendPaused) {
+      mTransmitPipeline->Start();
+    }
   }
 
   return NS_OK;
+}
+
+void
+TransceiverImpl::ChooseSendCodec()
+{
+  if (!IsVideo() || !mConduit || !mTransmitPipeline ||
+      mJsepTransceiver->IsStopped() || mSendCodec.empty()) {
+    return;
+  }
+  UpdateVideoSender(true);
+}
+
+void
+TransceiverImpl::SetCodecPreferences(const dom::Sequence<nsString>& aCodecs)
+{
+  std::vector<std::string> preferences;
+  for (const nsString& codec : aCodecs) {
+    preferences.push_back(NS_ConvertUTF16toUTF8(codec).get());
+  }
+  mJsepTransceiver->mSendTrack.SetCodecPreferences(preferences);
+  mJsepTransceiver->mRecvTrack.SetCodecPreferences(preferences);
 }
 
 nsresult

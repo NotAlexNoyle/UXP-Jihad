@@ -19,5 +19,7 @@ interface TransceiverImpl {
   MediaStreamTrack getReceiveTrack();
   [Throws]
   void syncWithJS(RTCRtpTransceiver transceiver);
+  // Each "name/clock rate", H.264 with "/packetization mode"; none: as configured
+  void setCodecPreferences(sequence<DOMString> codecs);
 };
 

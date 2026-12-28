@@ -39,6 +39,8 @@
 #include "runnable_utils.h"
 #include "PeerConnectionCtx.h"
 #include "PeerConnectionImpl.h"
+#include "JihadOmxVideoEncoder.h"
+#include "WebrtcMediaDataDecoderCodec.h"
 #include "PeerConnectionMedia.h"
 #include "TransceiverImpl.h"
 #include "nsDOMDataChannelDeclarations.h"
@@ -91,6 +93,9 @@
 #include "mozilla/dom/RTCPeerConnectionBinding.h"
 #include "mozilla/dom/PeerConnectionImplBinding.h"
 #include "mozilla/dom/DataChannelBinding.h"
+#include "mozilla/dom/RTCRtpCapability.h"
+#include "mozilla/dom/RTCRtpSenderBinding.h"
+#include "signaling/src/sdp/SipccSdpParser.h"
 #include "mozilla/dom/PerformanceTiming.h"
 #include "mozilla/dom/PluginCrashedEvent.h"
 #include "MediaEngine.h"
@@ -907,6 +912,14 @@ class ConfigureCodec {
       mSoftwareH264Enabled = true;
 #endif
 
+#if !defined(MOZILLA_EXTERNAL_LINKAGE)
+      // Jihad (T-788): the TouchPad's encoder one way, the media elements'
+      // decoders the other.
+      mHardwareH264Supported = JihadOmxVideoEncoder::Supported() &&
+                               WebrtcMediaDataDecoder::Supported();
+      mHardwareH264Enabled = mHardwareH264Supported;
+#endif
+
       mH264Enabled = mHardwareH264Supported || mSoftwareH264Enabled;
 
       branch->GetIntPref("media.navigator.video.h264.level", &mH264Level);
@@ -1073,6 +1086,11 @@ class ConfigureRedCodec {
 
 nsresult
 PeerConnectionImpl::ConfigureJsepSessionCodecs() {
+  return ConfigureCodecsOf(*mJsepSession);
+}
+
+/* static */ nsresult
+PeerConnectionImpl::ConfigureCodecsOf(JsepSession& aSession) {
   nsresult res;
   nsCOMPtr<nsIPrefService> prefs =
     do_GetService("@mozilla.org/preferences-service;1", &res);
@@ -1091,18 +1109,18 @@ PeerConnectionImpl::ConfigureJsepSessionCodecs() {
   }
 
   ConfigureCodec configurer(branch);
-  mJsepSession->ForEachCodec(configurer);
+  aSession.ForEachCodec(configurer);
 
   bool transportCc = false;
   branch->GetBoolPref("media.navigator.video.use_transport_cc", &transportCc);
   if (transportCc) {
     // (we tell a sender what came; our own packets do not carry the numbers)
-    mJsepSession->AddVideoRtpExtension(
+    aSession.AddVideoRtpExtension(
       JSEP_TRANSPORT_CC_URI, SdpDirectionAttribute::kRecvonly);
   }
 
   // first find the red codec description
-  std::vector<JsepCodecDescription*>& codecs = mJsepSession->Codecs();
+  std::vector<JsepCodecDescription*>& codecs = aSession.Codecs();
   JsepVideoCodecDescription* redCodec = nullptr;
   for (auto codec : codecs) {
     // we only really care about finding the RED codec if it is
@@ -1115,7 +1133,7 @@ PeerConnectionImpl::ConfigureJsepSessionCodecs() {
   // if red codec was found, configure it for the other enabled codecs
   if (redCodec) {
     ConfigureRedCodec configureRed(branch, &(redCodec->mRedundantEncodings));
-    mJsepSession->ForEachCodec(configureRed);
+    aSession.ForEachCodec(configureRed);
   }
 
   // We use this to sort the list of codecs once everything is configured
@@ -1130,9 +1148,108 @@ PeerConnectionImpl::ConfigureJsepSessionCodecs() {
     comparator.SetPreferredCodec(preferredCodec);
   }
 
-  mJsepSession->SortCodecs(comparator);
+  aSession.SortCodecs(comparator);
   return NS_OK;
 }
+
+#if !defined(MOZILLA_EXTERNAL_LINKAGE)
+static void
+CapabilitiesOf(const nsAString& aKind, sdp::Direction aDirection,
+               dom::Nullable<dom::RTCRtpCapabilities>& aResult)
+{
+  const bool audio = aKind.EqualsLiteral("audio");
+  if (!audio && !aKind.EqualsLiteral("video")) {
+    aResult.SetNull();
+    return;
+  }
+  const auto type = audio ? SdpMediaSection::kAudio : SdpMediaSection::kVideo;
+  dom::RTCRtpCapabilities& result = aResult.SetValue();
+  result.mCodecs.Clear();
+  result.mHeaderExtensions.Clear();
+
+  // (the plugins that code are known to the context)
+  nsCOMPtr<nsIThread> mainThread;
+  NS_GetMainThread(getter_AddRefs(mainThread));
+  nsCOMPtr<nsIEventTarget> stsThread =
+    do_GetService(NS_SOCKETTRANSPORTSERVICE_CONTRACTID);
+  if (NS_FAILED(PeerConnectionCtx::InitializeGlobal(mainThread, stsThread))) {
+    return;
+  }
+
+  JsepSessionImpl session("capabilities", MakeUnique<PCUuidGenerator>());
+  std::string offer;
+  if (NS_FAILED(session.Init()) ||
+      NS_FAILED(session.SetIceCredentials("capabilities", "capabilities")) ||
+      NS_FAILED(session.AddDtlsFingerprint(DtlsIdentity::DEFAULT_HASH_ALGORITHM,
+                                           std::vector<uint8_t>(32, 0))) ||
+      NS_FAILED(PeerConnectionImpl::ConfigureCodecsOf(session)) ||
+      NS_FAILED(session.AddTransceiver(
+        new JsepTransceiver(type, SdpDirectionAttribute::kSendrecv))) ||
+      NS_FAILED(session.CreateOffer(JsepOfferOptions(), &offer))) {
+    CSFLogError(logTag, "%s: no offer: %s", __FUNCTION__,
+                session.GetLastError().c_str());
+    return;
+  }
+  SipccSdpParser parser;
+  UniquePtr<Sdp> sdp = parser.Parse(offer);
+  if (!sdp || !sdp->GetMediaSectionCount()) {
+    return;
+  }
+  const SdpMediaSection& section = sdp->GetMediaSection(0);
+  const SdpAttributeList& attributes = section.GetAttributeList();
+  for (const std::string& format : section.GetFormats()) {
+    const SdpRtpmapAttributeList::Rtpmap* map = section.FindRtpmap(format);
+    if (!map) {
+      continue;
+    }
+    dom::RTCRtpCodecCapability codec;
+    codec.mMimeType.Assign(aKind);
+    codec.mMimeType.Append('/');
+    codec.mMimeType.AppendASCII(map->name.c_str());
+    codec.mClockRate = map->clock;
+    if (audio) {
+      codec.mChannels.Construct(map->channels ? map->channels : 1);
+    }
+    if (attributes.HasAttribute(SdpAttribute::kFmtpAttribute)) {
+      for (const auto& fmtp : attributes.GetFmtp().mFmtps) {
+        if (fmtp.format == format && fmtp.parameters) {
+          std::ostringstream line;
+          fmtp.parameters->Serialize(line);
+          codec.mSdpFmtpLine.Construct(
+            NS_ConvertASCIItoUTF16(line.str().c_str()));
+        }
+      }
+    }
+    result.mCodecs.AppendElement(codec, fallible);
+  }
+  if (attributes.HasAttribute(SdpAttribute::kExtmapAttribute)) {
+    for (const auto& extmap : attributes.GetExtmap().mExtmaps) {
+      if (extmap.direction_specified && !(extmap.direction & aDirection)) {
+        continue;
+      }
+      dom::RTCRtpHeaderExtensionCapability extension;
+      extension.mUri.AssignASCII(extmap.extensionname.c_str());
+      result.mHeaderExtensions.AppendElement(extension, fallible);
+    }
+  }
+}
+
+/* static */ void
+dom::RTCRtpCapability::GetSendCapabilities(
+  const dom::GlobalObject& aGlobal, const nsAString& aKind,
+  dom::Nullable<dom::RTCRtpCapabilities>& aResult, ErrorResult& aRv)
+{
+  CapabilitiesOf(aKind, sdp::kSend, aResult);
+}
+
+/* static */ void
+dom::RTCRtpCapability::GetReceiveCapabilities(
+  const dom::GlobalObject& aGlobal, const nsAString& aKind,
+  dom::Nullable<dom::RTCRtpCapabilities>& aResult, ErrorResult& aRv)
+{
+  CapabilitiesOf(aKind, sdp::kRecv, aResult);
+}
+#endif
 
 // Data channels won't work without a window, so in order for the C++ unit
 // tests to work (it doesn't have a window available) we ifdef the following

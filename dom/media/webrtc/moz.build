@@ -63,6 +63,7 @@ EXPORTS.mozilla += [
 ]
 EXPORTS.mozilla.dom += [
     'RTCCertificate.h',
+    'RTCRtpCapability.h',
 ]
 
 include('/ipc/chromium/chromium-config.mozbuild')

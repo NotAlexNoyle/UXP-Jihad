@@ -159,6 +159,7 @@ public:
       mJsEncodeConstraints = rhs.mJsEncodeConstraints;
       mSsrcs = rhs.mSsrcs;
       mActive = rhs.mActive;
+      mCodecPreferences = rhs.mCodecPreferences;
 
       for (const JsepCodecDescription* codec : rhs.mPrototypeCodecs.values) {
         mPrototypeCodecs.values.push_back(codec->Clone());
@@ -225,6 +226,14 @@ public:
   SetActive(bool active)
   {
     mActive = active;
+  }
+
+  // RTCRtpTransceiver.setCodecPreferences(): only these, in this order, each
+  // "name/clock rate" in small letters and H.264 with "/packetization mode";
+  // none for what the session is set to.
+  void SetCodecPreferences(const std::vector<std::string>& preferences)
+  {
+    mCodecPreferences = preferences;
   }
 
   virtual void PopulateCodecs(
@@ -304,6 +313,8 @@ public:
 
 private:
   std::vector<JsepCodecDescription*> GetCodecClones() const;
+  // Where a codec stands in what the page wants: past the end for not at all
+  size_t PreferenceOf(const JsepCodecDescription& codec) const;
   static void EnsureNoDuplicatePayloadTypes(
       std::vector<JsepCodecDescription*>* codecs);
   static void GetPayloadTypes(
@@ -350,6 +361,7 @@ private:
   UniquePtr<JsepTrackNegotiatedDetails> mNegotiatedDetails;
   std::vector<uint32_t> mSsrcs;
   bool mActive;
+  std::vector<std::string> mCodecPreferences;
 };
 
 } // namespace mozilla
