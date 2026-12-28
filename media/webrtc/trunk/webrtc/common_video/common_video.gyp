@@ -43,6 +43,8 @@
         'interface/i420_video_frame.h',
         'interface/native_handle.h',
         'interface/video_frame_buffer.h',
+        'h264/sps_vui_rewriter.cc',
+        'h264/sps_vui_rewriter.h',
         'i420_buffer_pool.cc',
         'i420_video_frame.cc',
         'libyuv/include/webrtc_libyuv.h',

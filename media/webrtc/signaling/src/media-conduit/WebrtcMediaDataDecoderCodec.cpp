@@ -18,6 +18,7 @@
 #include "mozilla/SharedThreadPool.h"
 #include "mozilla/TaskQueue.h"
 #include "mozilla/layers/ImageBridgeChild.h"
+#include "webrtc/common_video/h264/sps_vui_rewriter.h"
 #include "webrtc/common_video/interface/native_handle.h"
 #include "webrtc/modules/video_coding/codecs/interface/video_codec_interface.h"
 #include "webrtc/modules/video_coding/codecs/interface/video_error_codes.h"
@@ -106,8 +107,16 @@ public:
       mNeedKey = true;
       return WEBRTC_VIDEO_CODEC_ERROR;
     }
-    RefPtr<MediaRawData> sample =
-      new MediaRawData(aImage._buffer, aImage._length);
+    // A stream whose headers do not say that its pictures come in the order
+    // they are shown makes a decoder hold back as many as its level allows:
+    // the TouchPad's 8 to 11, a third of a second. In a call none is out of
+    // order.
+    std::vector<uint8_t> stream;
+    const bool rewritten = key &&
+      webrtc::RewriteSpsVuiInAnnexB(aImage._buffer, aImage._length, &stream);
+    RefPtr<MediaRawData> sample = rewritten
+      ? new MediaRawData(stream.data(), stream.size())
+      : new MediaRawData(aImage._buffer, aImage._length);
     if (!sample->Data()) {
       return WEBRTC_VIDEO_CODEC_MEMORY;
     }

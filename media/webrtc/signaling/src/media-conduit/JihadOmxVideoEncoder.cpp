@@ -13,6 +13,7 @@
 #include "libyuv/convert_from.h"
 #include "mozilla/Atomics.h"
 #include "mozilla/Preferences.h"
+#include "webrtc/common_video/h264/sps_vui_rewriter.h"
 #include "webrtc/modules/interface/module_common_types.h"
 #include "webrtc/modules/video_coding/codecs/interface/video_codec_interface.h"
 #include "webrtc/modules/video_coding/codecs/interface/video_error_codes.h"
@@ -390,8 +391,15 @@ private:
       return;
     }
     if (aOut->nFlags & OMX_BUFFERFLAG_CODECCONFIG) {
+      // The chip does not say that it puts no picture out of order; told so,
+      // the far side's decoder need not hold any back.
+      std::vector<uint8_t> headers;
       mHeaders.Clear();
-      mHeaders.AppendElements(data, length);
+      if (webrtc::RewriteSpsVuiInAnnexB(data, length, &headers)) {
+        mHeaders.AppendElements(headers.data(), headers.size());
+      } else {
+        mHeaders.AppendElements(data, length);
+      }
       return;
     }
     // Its place among those sent; older ones the chip has left out.
