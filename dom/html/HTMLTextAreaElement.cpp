@@ -381,6 +381,10 @@ HTMLTextAreaElement::SetAutofilled(bool aAutofilled)
 NS_IMETHODIMP_(void)
 HTMLTextAreaElement::OnValueChanged(bool aNotify, bool aWasInteractiveUserChange)
 {
+  // minlength and maxlength speak of what a person typed (HTML, "last changed by a
+  // user edit"): without this neither was ever true here.
+  mLastValueChangeWasInteractive = aWasInteractiveUserChange;
+
   nsAutoString value;
   GetValueInternal(value, true);
 
@@ -1167,7 +1171,8 @@ HTMLTextAreaElement::SubmitNamesValues(HTMLFormSubmission* aFormSubmission)
   //
   // Submit
   //
-  return aFormSubmission->AddNameValuePair(name, value);
+  nsresult rv = aFormSubmission->AddNameValuePair(name, value);
+  return NS_SUCCEEDED(rv) ? aFormSubmission->AddDirectionOf(this, value) : rv;
 }
 
 NS_IMETHODIMP

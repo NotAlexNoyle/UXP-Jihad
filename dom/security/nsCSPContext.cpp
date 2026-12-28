@@ -263,7 +263,7 @@ nsCSPContext::permitsInternal(CSPDirective aDir,
       // Do not send a report or notify observers if this is a preload - the
       // decision may be wrong due to the inability to get the nonce, and will
       // incorrectly fail the unit tests.
-      if (CSPService::sCSPReportingEnabled && !aIsPreload && aSendViolationReports) {
+      if (!aIsPreload && aSendViolationReports) {
         uint32_t lineNumber = 0;
         uint32_t columnNumber = 0;
         nsAutoCString spec;
@@ -559,15 +559,13 @@ nsCSPContext::GetAllowsInline(CSPDirective aDirective,
       }
       nsAutoString violatedDirective;
       mPolicies[i]->getDirectiveStringForContentType(aDirective, violatedDirective);
-      if(CSPService::sCSPReportingEnabled) {
-        reportInlineViolation(aDirective,
-                              aNonce,
-                              aContent,
-                              violatedDirective,
-                              i,
-                              aLineNumber,
-                              aColumnNumber);
-      }
+      reportInlineViolation(aDirective,
+                            aNonce,
+                            aContent,
+                            violatedDirective,
+                            i,
+                            aLineNumber,
+                            aColumnNumber);
     }
   }
   return NS_OK;
@@ -608,8 +606,7 @@ nsCSPContext::GetAllowsInline(CSPDirective aDirective,
     PR_BEGIN_MACRO                                                             \
     static_assert(directive##_SRC_DIRECTIVE == SCRIPT_SRC_DIRECTIVE ||         \
                   directive##_SRC_DIRECTIVE == STYLE_SRC_DIRECTIVE);           \
-    if(CSPService::sCSPReportingEnabled &&                                     \
-       !mPolicies[p]->allows(directive##_SRC_DIRECTIVE, keyword, nonceOrHash,  \
+    if(!mPolicies[p]->allows(directive##_SRC_DIRECTIVE, keyword, nonceOrHash,  \
                               false)) {                                        \
       nsAutoString violatedDirective;                                          \
       mPolicies[p]->getDirectiveStringForContentType(                          \
@@ -874,16 +871,6 @@ nsCSPContext::GatherSecurityPolicyViolationEventData(
 
   MOZ_ASSERT(ValidateDirectiveName(aViolatedDirective), "Invalid directive name");
 
-  if (!CSPService::sCSPReportingEnabled) {
-    // Reporting is pref-disabled. Don't do any actual work and return success.
-    nsContentUtils::ReportToConsoleNonLocalized(
-        NS_LITERAL_STRING("CSP violation report not sent: reports have been disabled contrary to spec."),
-        nsIScriptError::warningFlag,
-        NS_LITERAL_CSTRING("Content Security Policy"),
-        nullptr);
-    return NS_OK;
-  }
-  
   nsresult rv;
 
   // document-uri
@@ -985,6 +972,12 @@ nsCSPContext::SendReports(
   uint32_t aViolatedPolicyIndex)
 {
   NS_ENSURE_ARG_MAX(aViolatedPolicyIndex, mPolicies.Length() - 1);
+
+  // "security.csp.reporting.enabled" is about what goes to a server; the page
+  // has its securitypolicyviolation event in any case.
+  if (!CSPService::sCSPReportingEnabled) {
+    return NS_OK;
+  }
 
   dom::CSPReport report;
 

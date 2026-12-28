@@ -99,6 +99,8 @@ void
 HTMLOutputElement::DoneAddingChildren(bool aHaveNotified)
 {
   mIsDoneAddingChildren = true;
+  // What the parser put in is the default value: a form's reset shows it again.
+  DescendantsChanged();
 }
 
 EventStates

@@ -594,6 +594,15 @@ public:
     SetHTMLAttr(nsGkAtoms::name, aValue, aRv);
   }
 
+  void GetDirName(nsAString& aValue)
+  {
+    GetHTMLAttr(nsGkAtoms::dirname, aValue);
+  }
+  void SetDirName(const nsAString& aValue, ErrorResult& aRv)
+  {
+    SetHTMLAttr(nsGkAtoms::dirname, aValue, aRv);
+  }
+
   // XPCOM GetPattern() is OK
   void SetPattern(const nsAString& aValue, ErrorResult& aRv)
   {

@@ -299,7 +299,12 @@ HTMLFormElement::RequestSubmit(nsGenericHTMLElement* aSubmitter,
   }
 
   // 2. Otherwise, set submitter to this form element.
-  // 3. Submit this form element, from submitter.
+  // 3. Submit this form element, from submitter: checked first, and with a
+  // wrong field there is no submit event and the user is told, as after a
+  // press of a button (HTML, "submit", step 6.3).
+  if (!SubmissionCanProceed(aSubmitter)) {
+    return;
+  }
   // We go through the presShell here for the corner case a submit event
   // is pending while the window is being destroyed.
   InternalFormEvent event(true, eFormSubmit);

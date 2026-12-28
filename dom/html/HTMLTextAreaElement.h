@@ -236,6 +236,14 @@ public:
   {
     SetHTMLAttr(nsGkAtoms::name, aName, aError);
   }
+  void GetDirName(nsAString& aValue)
+  {
+    GetHTMLAttr(nsGkAtoms::dirname, aValue);
+  }
+  void SetDirName(const nsAString& aValue, ErrorResult& aError)
+  {
+    SetHTMLAttr(nsGkAtoms::dirname, aValue, aError);
+  }
   // XPCOM GetPlaceholder is fine
   void SetPlaceholder(const nsAString& aPlaceholder, ErrorResult& aError)
   {

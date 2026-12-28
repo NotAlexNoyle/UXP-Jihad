@@ -903,6 +903,31 @@ GetEnumAttr(nsGenericHTMLElement* aContent,
 
 } // anonymous namespace
 
+nsresult
+HTMLFormSubmission::AddDirectionOf(Element* aField, const nsAString& aValue)
+{
+  nsAutoString name;
+  aField->GetAttr(kNameSpaceID_None, nsGkAtoms::dirname, name);
+  if (name.IsEmpty()) {
+    return NS_OK;
+  }
+  bool rtl;
+  if (aField->HasDirAuto()) {
+    // (as the text stands now: a text area's own way is not kept up with every
+    // letter)
+    SetDirectionalityFromValue(aField, aValue, true);
+    rtl = aField->GetDirectionality() == eDir_RTL;
+  } else {
+    // A telephone number without a way of its own does not take its parent's.
+    nsCOMPtr<nsIFormControl> control = do_QueryInterface(aField);
+    rtl = aField->GetDirectionality() == eDir_RTL &&
+          (aField->HasValidDir() || !control ||
+           control->GetType() != NS_FORM_INPUT_TEL);
+  }
+  return AddNameValuePair(name, rtl ? NS_LITERAL_STRING("rtl")
+                                    : NS_LITERAL_STRING("ltr"));
+}
+
 /* static */ nsresult
 HTMLFormSubmission::GetFromForm(nsGenericHTMLElement* aForm,
                                 nsGenericHTMLElement* aOriginatingElement,

@@ -23,6 +23,7 @@ namespace dom {
 
 class Blob;
 class Directory;
+class Element;
 
 /**
  * Class for form submissions; encompasses the function to call to submit as
@@ -108,6 +109,15 @@ public:
    */
   virtual nsresult
   GetEncodedSubmission(nsIURI* aURI, nsIInputStream** aPostDataStream) = 0;
+
+  /**
+   * After a field's own value: the way its text runs, "ltr" or "rtl", under the
+   * name its dirname attribute gives.
+   *
+   * @param aField the input or textarea element
+   * @param aValue its value
+   */
+  nsresult AddDirectionOf(Element* aField, const nsAString& aValue);
 
   /**
    * Get the charset that will be used for submission.

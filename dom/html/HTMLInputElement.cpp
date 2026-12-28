@@ -6897,7 +6897,18 @@ HTMLInputElement::SubmitNamesValues(HTMLFormSubmission* aFormSubmission)
       aFormSubmission->SupportsIsindexSubmission()) {
     return aFormSubmission->AddIsindex(value);
   }
-  return aFormSubmission->AddNameValuePair(name, value);
+  rv = aFormSubmission->AddNameValuePair(name, value);
+  if (NS_SUCCEEDED(rv) && (mType == NS_FORM_INPUT_TEXT ||
+                           mType == NS_FORM_INPUT_SEARCH ||
+                           mType == NS_FORM_INPUT_TEL ||
+                           mType == NS_FORM_INPUT_URL ||
+                           mType == NS_FORM_INPUT_EMAIL ||
+                           mType == NS_FORM_INPUT_PASSWORD ||
+                           mType == NS_FORM_INPUT_HIDDEN ||
+                           mType == NS_FORM_INPUT_SUBMIT)) {
+    rv = aFormSubmission->AddDirectionOf(this, value);
+  }
+  return rv;
 }
 
 

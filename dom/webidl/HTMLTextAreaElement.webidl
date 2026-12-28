@@ -21,7 +21,8 @@ interface HTMLTextAreaElement : HTMLElement {
            attribute boolean autofocus;
   [CEReactions, SetterThrows, Pure]
            attribute unsigned long cols;
-           // attribute DOMString dirName;
+  [CEReactions, SetterThrows, Pure]
+           attribute DOMString dirName;
   [CEReactions, SetterThrows, Pure]
            attribute boolean disabled;
   [Pure]
