@@ -58,7 +58,9 @@ if CONFIG['MOZ_GAMEPAD']:
         ]
     elif CONFIG['MOZ_GAMEPAD_BACKEND'] == 'linux':
         UNIFIED_SOURCES += [
-            'linux/LinuxGamepad.cpp'
+            # the kernel's own event devices, watched by inotify: LinuxGamepad.cpp
+            # needs udev and a GLib loop, and the TouchPad's webOS has neither here.
+            'linux/EvdevGamepad.cpp'
         ]
 
     LOCAL_INCLUDES += [
