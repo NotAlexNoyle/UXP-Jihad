@@ -4597,6 +4597,16 @@ EventStateManager::UpdateDragDataTransfer(WidgetDragEvent* dragEvent)
   }
 }
 
+// Jihad: the button that comes up next takes the press back: whoever hears the page's mouse events hears it, and no click follows. A finger that turns
+// out to move a list pressed no button of it, and a click would be given to the nearest parent of where it went down and where it came up.
+static bool sJihadPressWasNoClick = false;
+
+extern "C" MOZ_EXPORT void
+JihadPressWasNoClick()
+{
+  sJihadPressWasNoClick = true;
+}
+
 nsresult
 EventStateManager::SetClickCount(WidgetMouseEvent* aEvent,
                                  nsEventStatus* aStatus)
@@ -4616,10 +4626,15 @@ EventStateManager::SetClickCount(WidgetMouseEvent* aEvent,
   case WidgetMouseEvent::eLeftButton:
     if (aEvent->mMessage == eMouseDown) {
       mLastLeftMouseDownContent = mouseContent;
+      sJihadPressWasNoClick = false;
     } else if (aEvent->mMessage == eMouseUp) {
       aEvent->mClickTarget =
         nsContentUtils::GetCommonAncestorUnderInteractiveContent(
           mouseContent, mLastLeftMouseDownContent);
+      if (sJihadPressWasNoClick) {
+        sJihadPressWasNoClick = false;
+        aEvent->mClickTarget = nullptr;
+      }
       if (aEvent->mClickTarget) {
         aEvent->mClickCount = mLClickCount;
         mLClickCount = 0;
