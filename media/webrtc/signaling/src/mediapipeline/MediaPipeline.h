@@ -119,6 +119,9 @@ class MediaPipeline : public sigslot::has_slots<> {
   // An RTCP packet of nobody's but the transport's.
   void SendRtcp_s(const unsigned char* data, size_t len);
 
+  // A packet of sound or picture that is ours has come (on the STS thread)
+  virtual void OnRtpPacketReceived() {}
+
   virtual Direction direction() const { return direction_; }
   int level() const { return level_; }
   virtual bool IsVideo() const = 0;
@@ -356,9 +359,12 @@ class MediaPipelineReceive : public MediaPipeline {
   MediaPipelineReceive(const std::string& pc,
                        nsCOMPtr<nsIEventTarget> main_thread,
                        nsCOMPtr<nsIEventTarget> sts_thread,
-                       RefPtr<MediaSessionConduit> conduit);
+                       RefPtr<MediaSessionConduit> conduit,
+                       dom::MediaStreamTrack* aTrack);
 
   int segments_added() const { return segments_added_; }
+
+  void OnRtpPacketReceived() override;
 
 #ifndef USE_FAKE_MEDIA_STREAMS
   // Sets the PrincipalHandle we set on the media chunks produced by this
@@ -370,7 +376,10 @@ class MediaPipelineReceive : public MediaPipeline {
 
   int segments_added_;
 
- private:
+  // Tells the track, once per Start(), that packets do come: "unmute".
+  // Separate class to allow ref counting
+  class ArrivalWatch;
+  const RefPtr<ArrivalWatch> arrival_;
 };
 
 
@@ -382,7 +391,8 @@ class MediaPipelineReceiveAudio : public MediaPipelineReceive {
                             nsCOMPtr<nsIEventTarget> main_thread,
                             nsCOMPtr<nsIEventTarget> sts_thread,
                             RefPtr<AudioSessionConduit> conduit,
-                            SourceMediaStream* aStream);
+                            SourceMediaStream* aStream,
+                            dom::MediaStreamTrack* aTrack);
 
   void DetachMedia() override;
 
@@ -411,7 +421,8 @@ class MediaPipelineReceiveVideo : public MediaPipelineReceive {
                             nsCOMPtr<nsIEventTarget> main_thread,
                             nsCOMPtr<nsIEventTarget> sts_thread,
                             RefPtr<VideoSessionConduit> conduit,
-                            SourceMediaStream* aStream);
+                            SourceMediaStream* aStream,
+                            dom::MediaStreamTrack* aTrack);
 
   // Called on the main thread.
   void DetachMedia() override;

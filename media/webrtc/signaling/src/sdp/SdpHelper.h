@@ -70,10 +70,17 @@ class SdpHelper {
     nsresult ParseMsid(const std::string& msidAttribute,
                        std::string* streamId,
                        std::string* trackId);
+    // An empty candidate is the end of them. With a ufrag it is meant for those
+    // credentials only.
     nsresult AddCandidateToSdp(Sdp* sdp,
                                const std::string& candidate,
-                               const std::string& mid,
-                               uint16_t level);
+                               uint16_t level,
+                               const std::string& ufrag);
+    // Whether the section is one of these credentials (or none were said)
+    bool HasUfrag(const SdpMediaSection& msection,
+                  const std::string& ufrag) const;
+    // A section bundled into another need not say again how it travels.
+    void InheritBundledTransport(Sdp* sdp);
     void SetIceGatheringComplete(Sdp* sdp,
                                  uint16_t level,
                                  BundledMids bundledMids);

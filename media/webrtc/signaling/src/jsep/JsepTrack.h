@@ -98,7 +98,8 @@ public:
             sdp::Direction direction)
       : mType(type),
         mDirection(direction),
-        mActive(false)
+        mActive(false),
+        mRemoteSetSendBit(false)
   {
   }
 
@@ -125,8 +126,11 @@ public:
     std::string error;
     SdpHelper helper(&error);
 
+    mRemoteSetSendBit = msection.IsSending();
     if (msection.IsSending()) {
       (void)helper.GetIdsFromMsid(sdp, msection, &mStreamIds, &mTrackId);
+    } else {
+      mStreamIds.clear();
     }
 
     // We do this whether or not the track is active
@@ -138,6 +142,14 @@ public:
         mSsrcs.push_back(ssrcAttr.ssrc);
       }
     }
+  }
+
+  // The far side refused the section or took it back.
+  void ClearRecvTrack()
+  {
+    MOZ_ASSERT(mDirection == sdp::kRecv);
+    mRemoteSetSendBit = false;
+    mStreamIds.clear();
   }
 
   JsepTrack(const JsepTrack& orig)
@@ -159,15 +171,16 @@ public:
       mJsEncodeConstraints = rhs.mJsEncodeConstraints;
       mSsrcs = rhs.mSsrcs;
       mActive = rhs.mActive;
+      mRemoteSetSendBit = rhs.mRemoteSetSendBit;
       mCodecPreferences = rhs.mCodecPreferences;
 
+      // (Firefox 60 added to what was there: every rollback doubled the list.)
+      mPrototypeCodecs = PtrVector<JsepCodecDescription>();
       for (const JsepCodecDescription* codec : rhs.mPrototypeCodecs.values) {
         mPrototypeCodecs.values.push_back(codec->Clone());
       }
-      if (rhs.mNegotiatedDetails) {
-        mNegotiatedDetails.reset(
-          new JsepTrackNegotiatedDetails(*rhs.mNegotiatedDetails));
-      }
+      mNegotiatedDetails.reset(rhs.mNegotiatedDetails
+        ? new JsepTrackNegotiatedDetails(*rhs.mNegotiatedDetails) : nullptr);
     }
     return *this;
   }
@@ -234,6 +247,16 @@ public:
   void SetCodecPreferences(const std::vector<std::string>& preferences)
   {
     mCodecPreferences = preferences;
+  }
+
+  const std::vector<std::string>& GetCodecPreferences() const
+  {
+    return mCodecPreferences;
+  }
+
+  bool GetRemoteSetSendBit() const
+  {
+    return mRemoteSetSendBit;
   }
 
   virtual void PopulateCodecs(
@@ -361,6 +384,7 @@ private:
   UniquePtr<JsepTrackNegotiatedDetails> mNegotiatedDetails;
   std::vector<uint32_t> mSsrcs;
   bool mActive;
+  bool mRemoteSetSendBit;
   std::vector<std::string> mCodecPreferences;
 };
 

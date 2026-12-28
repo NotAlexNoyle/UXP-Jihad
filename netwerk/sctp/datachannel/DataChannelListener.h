@@ -29,6 +29,9 @@ public:
   // Called when the channel is connected
   virtual nsresult OnChannelConnected(nsISupports *aContext) = 0;
 
+  // Called when the other side closed the channel, before it is closed
+  virtual nsresult OnChannelClosing(nsISupports *aContext) = 0;
+
   // Called when the channel is closed
   virtual nsresult OnChannelClosed(nsISupports *aContext) = 0;
 

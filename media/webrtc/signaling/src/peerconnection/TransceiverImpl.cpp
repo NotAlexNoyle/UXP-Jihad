@@ -5,6 +5,7 @@
 #include "TransceiverImpl.h"
 #include "runnable_utils.h"
 #include "mozilla/UniquePtr.h"
+#include <algorithm>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -92,12 +93,14 @@ TransceiverImpl::InitAudio()
     return;
   }
 
+  RefPtr<dom::MediaStreamTrack> track = GetReceiveTrack();
   mReceivePipeline = new MediaPipelineReceiveAudio(
       mPCHandle,
       mMainThread.get(),
       mStsThread.get(),
       static_cast<AudioSessionConduit*>(mConduit.get()),
-      mReceiveStream->GetInputStream()->AsSourceStream());
+      mReceiveStream->GetInputStream()->AsSourceStream(),
+      track);
 }
 
 void
@@ -108,12 +111,14 @@ TransceiverImpl::InitVideo()
     return;
   }
 
+  RefPtr<dom::MediaStreamTrack> track = GetReceiveTrack();
   mReceivePipeline = new MediaPipelineReceiveVideo(
       mPCHandle,
       mMainThread.get(),
       mStsThread.get(),
       static_cast<VideoSessionConduit*>(mConduit.get()),
-      mReceiveStream->GetInputStream()->AsSourceStream());
+      mReceiveStream->GetInputStream()->AsSourceStream(),
+      track);
 }
 
 nsresult
@@ -224,6 +229,14 @@ TransceiverImpl::UpdateConduit()
 
   mReceivePipeline->Stop();
   mTransmitPipeline->Stop();
+
+  if (mJsepTransceiver->mSendTrack.GetSsrcs().empty() &&
+      !mJsepTransceiver->mSendTrack.GetActive() &&
+      !mJsepTransceiver->mRecvTrack.GetActive()) {
+    // In no description so far (after a rollback, say): nothing runs yet, and
+    // that is no reason to leave the other transceivers as they were.
+    return NS_OK;
+  }
 
   // NOTE(pkerr) - the Call API requires the both local_ssrc and remote_ssrc be
   // set to a non-zero value or the CreateVideo...Stream call will fail.
@@ -432,12 +445,8 @@ TransceiverImpl::SyncWithJS(dom::RTCRtpTransceiver& aJsTransceiver,
     return;
   }
 
-  if (sendTrack) {
-    nsString wideTrackId;
-    sendTrack->GetId(wideTrackId);
-    std::string trackId = NS_ConvertUTF16toUTF8(wideTrackId).get();
-    MOZ_ASSERT(!trackId.empty());
-
+  // (the streams with no track too: the far side is to know them)
+  {
     nsTArray<RefPtr<DOMMediaStream>> streams;
     sender->GetStreams(streams, aRv);
     if (aRv.Failed()) {
@@ -450,7 +459,17 @@ TransceiverImpl::SyncWithJS(dom::RTCRtpTransceiver& aJsTransceiver,
       stream->GetId(wideStreamId);
       std::string streamId = NS_ConvertUTF16toUTF8(wideStreamId).get();
       MOZ_ASSERT(!streamId.empty());
-      streamIds.push_back(streamId);
+      if (!std::count(streamIds.begin(), streamIds.end(), streamId)) {
+        streamIds.push_back(streamId);
+      }
+    }
+
+    std::string trackId = mJsepTransceiver->mSendTrack.GetTrackId();
+    if (sendTrack) {
+      nsString wideTrackId;
+      sendTrack->GetId(wideTrackId);
+      trackId = NS_ConvertUTF16toUTF8(wideTrackId).get();
+      MOZ_ASSERT(!trackId.empty());
     }
 
     mJsepTransceiver->mSendTrack.UpdateTrackIds(streamIds, trackId);
@@ -567,6 +586,32 @@ TransceiverImpl::SyncWithJS(dom::RTCRtpTransceiver& aJsTransceiver,
     }
   }
 
+  // What the far side says of the track it sends, for the events
+  RefPtr<dom::RTCRtpReceiver> receiver = aJsTransceiver.GetReceiver(aRv);
+  if (aRv.Failed()) {
+    return;
+  }
+
+  // receive stream ids from JSEP
+  dom::Sequence<nsString> receiveStreamIds;
+  for (const auto& id : mJsepTransceiver->mRecvTrack.GetStreamIds()) {
+    if (!receiveStreamIds.AppendElement(NS_ConvertUTF8toUTF16(id.c_str()),
+                                        fallible)) {
+      aRv = NS_ERROR_OUT_OF_MEMORY;
+      return;
+    }
+  }
+  receiver->SetStreamIds(receiveStreamIds, aRv);
+  if (aRv.Failed()) {
+    return;
+  }
+
+  receiver->SetRemoteSendBit(mJsepTransceiver->mRecvTrack.GetRemoteSetSendBit(),
+                             aRv);
+  if (aRv.Failed()) {
+    return;
+  }
+
   // AddTrack magic from JS
   if (aJsTransceiver.GetAddTrackMagic(aRv)) {
     mJsepTransceiver->SetAddTrackMagic();
@@ -577,7 +622,7 @@ TransceiverImpl::SyncWithJS(dom::RTCRtpTransceiver& aJsTransceiver,
   }
 
   if (mJsepTransceiver->IsRemoved()) {
-    aJsTransceiver.Remove(aRv);
+    aJsTransceiver.SetShouldRemove(true, aRv);
   }
 }
 

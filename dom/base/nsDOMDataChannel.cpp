@@ -45,6 +45,7 @@ nsDOMDataChannel::~nsDOMDataChannel()
   // are dropped. (See WebRTC spec)
   LOG(("%p: Close()ing %p", this, mDataChannel.get()));
   mDataChannel->SetListener(nullptr, nullptr);
+  mDataChannel->AppReady(); // nobody waits for the page any more
   mDataChannel->Close();
 }
 
@@ -75,7 +76,7 @@ nsDOMDataChannel::nsDOMDataChannel(already_AddRefed<mozilla::DataChannel>& aData
                                    nsPIDOMWindowInner* aWindow)
   : DOMEventTargetHelper(aWindow)
   , mDataChannel(aDataChannel)
-  , mBinaryType(DC_BINARY_TYPE_BLOB)
+  , mBinaryType(DC_BINARY_TYPE_ARRAYBUFFER)
   , mCheckMustKeepAlive(true)
   , mSentClose(false)
 {
@@ -131,24 +132,62 @@ nsDOMDataChannel::GetProtocol(nsAString& aProtocol)
   return NS_OK;
 }
 
-uint16_t
-nsDOMDataChannel::Id() const
+Nullable<uint16_t>
+nsDOMDataChannel::GetId() const
 {
-  return mDataChannel->GetStream();
+  const uint16_t stream = mDataChannel->GetStream();
+  return stream == INVALID_STREAM ? Nullable<uint16_t>()
+                                  : Nullable<uint16_t>(stream);
 }
 
 NS_IMETHODIMP
 nsDOMDataChannel::GetId(uint16_t *aId)
 {
-  *aId = Id();
+  *aId = mDataChannel->GetStream();
   return NS_OK;
+}
+
+Nullable<uint16_t>
+nsDOMDataChannel::GetMaxPacketLifeTime() const
+{
+  const int32_t time = mDataChannel->GetMaxPacketLifeTime();
+  return time < 0 ? Nullable<uint16_t>() : Nullable<uint16_t>(time);
+}
+
+Nullable<uint16_t>
+nsDOMDataChannel::GetMaxRetransmits() const
+{
+  const int32_t times = mDataChannel->GetMaxRetransmits();
+  return times < 0 ? Nullable<uint16_t>() : Nullable<uint16_t>(times);
+}
+
+bool
+nsDOMDataChannel::Negotiated() const
+{
+  return mDataChannel->GetNegotiated();
+}
+
+// (Not in the table of names all events have: a change of that one builds half
+// of the engine anew.)
+EventHandlerNonNull*
+nsDOMDataChannel::GetOnclosing()
+{
+  nsCOMPtr<nsIAtom> name = NS_Atomize("onclosing");
+  return GetEventHandler(name, EmptyString());
+}
+
+void
+nsDOMDataChannel::SetOnclosing(EventHandlerNonNull* aCallback)
+{
+  nsCOMPtr<nsIAtom> name = NS_Atomize("onclosing");
+  SetEventHandler(name, EmptyString(), aCallback);
 }
 
 // XXX should be GetType()?  Open question for the spec
 bool
 nsDOMDataChannel::Reliable() const
 {
-  return mDataChannel->GetType() == mozilla::DataChannelConnection::RELIABLE;
+  return mDataChannel->IsReliable();
 }
 
 NS_IMETHODIMP
@@ -181,11 +220,7 @@ nsDOMDataChannel::ReadyState() const
 NS_IMETHODIMP
 nsDOMDataChannel::GetReadyState(nsAString& aReadyState)
 {
-  // mState is handled on multiple threads and needs locking
-  uint16_t readyState = mozilla::DataChannel::CLOSED;
-  if (!mSentClose) {
-    readyState = mDataChannel->GetReadyState();
-  }
+  uint16_t readyState = mDataChannel->GetReadyState();
   // From the WebRTC spec
   const char * stateName[] = {
     "connecting",
@@ -203,10 +238,7 @@ nsDOMDataChannel::GetReadyState(nsAString& aReadyState)
 uint32_t
 nsDOMDataChannel::BufferedAmount() const
 {
-  if (!mSentClose) {
-    return mDataChannel->GetBufferedAmount();
-  }
-  return 0;
+  return mDataChannel->GetBufferedAmount();
 }
 
 uint32_t
@@ -305,11 +337,7 @@ nsDOMDataChannel::Send(const ArrayBuffer& aData, ErrorResult& aRv)
 
   static_assert(sizeof(*aData.Data()) == 1, "byte-sized data required");
 
-  uint32_t len = aData.Length();
-  char* data = reinterpret_cast<char*>(aData.Data());
-
-  nsDependentCSubstring msgString(data, len);
-  Send(nullptr, msgString, len, true, aRv);
+  SendBuffer(aData.Data(), aData.Length(), aRv);
 }
 
 void
@@ -321,11 +349,17 @@ nsDOMDataChannel::Send(const ArrayBufferView& aData, ErrorResult& aRv)
 
   static_assert(sizeof(*aData.Data()) == 1, "byte-sized data required");
 
-  uint32_t len = aData.Length();
-  char* data = reinterpret_cast<char*>(aData.Data());
+  SendBuffer(aData.Data(), aData.Length(), aRv);
+}
 
-  nsDependentCSubstring msgString(data, len);
-  Send(nullptr, msgString, len, true, aRv);
+void
+nsDOMDataChannel::SendBuffer(const uint8_t* aData, uint32_t aLength,
+                             ErrorResult& aRv)
+{
+  // An empty buffer may have no address at all.
+  nsDependentCSubstring msgString(
+    aLength ? reinterpret_cast<const char*>(aData) : "", aLength);
+  Send(nullptr, msgString, aLength, true, aRv);
 }
 
 void
@@ -336,39 +370,26 @@ nsDOMDataChannel::Send(nsIInputStream* aMsgStream,
                        ErrorResult& aRv)
 {
   MOZ_ASSERT(NS_IsMainThread());
-  uint16_t state = mozilla::DataChannel::CLOSED;
-  if (!mSentClose) {
-    state = mDataChannel->GetReadyState();
-  }
 
-  // In reality, the DataChannel protocol allows this, but we want it to
-  // look like WebSockets
-  if (state == mozilla::DataChannel::CONNECTING) {
+  if (mDataChannel->GetReadyState() != mozilla::DataChannel::OPEN) {
     aRv.Throw(NS_ERROR_DOM_INVALID_STATE_ERR);
     return;
   }
-
-  if (state == mozilla::DataChannel::CLOSING ||
-      state == mozilla::DataChannel::CLOSED) {
+  if (mDataChannel->IsTooLong(aMsgLength)) {
+    aRv.ThrowTypeError<MSG_ENFORCE_RANGE_OUT_OF_RANGE>(
+      NS_LITERAL_STRING("the length of a message to this connection"));
     return;
   }
 
-  MOZ_ASSERT(state == mozilla::DataChannel::OPEN,
-             "Unknown state in nsDOMDataChannel::Send");
-
-  bool sent;
-  if (aMsgStream) {
-    sent = mDataChannel->SendBinaryStream(aMsgStream, aMsgLength);
-  } else {
-    if (aIsBinary) {
-      sent = mDataChannel->SendBinaryMsg(aMsgString);
-    } else {
-      sent = mDataChannel->SendMsg(aMsgString);
-    }
+  nsresult rv = aMsgStream && aMsgLength ?
+    mDataChannel->SendBlob(aMsgStream, aMsgLength) :
+    mDataChannel->SendMsg(aMsgString, aIsBinary);
+  if (NS_FAILED(rv)) {
+    aRv.Throw(rv);
+    return;
   }
-  if (!sent) {
-    aRv.Throw(NS_ERROR_FAILURE);
-  }
+  // What is on its way goes out even when the page lets go of the channel.
+  UpdateMustKeepAlive();
 }
 
 nsresult
@@ -473,6 +494,14 @@ nsDOMDataChannel::OnChannelConnected(nsISupports* aContext)
   LOG(("%p(%p): %s - Dispatching\n",this,(void*)mDataChannel,__FUNCTION__));
 
   return OnSimpleEvent(aContext, NS_LITERAL_STRING("open"));
+}
+
+nsresult
+nsDOMDataChannel::OnChannelClosing(nsISupports* aContext)
+{
+  LOG(("%p(%p): %s - Dispatching\n",this,(void*)mDataChannel,__FUNCTION__));
+
+  return OnSimpleEvent(aContext, NS_LITERAL_STRING("closing"));
 }
 
 nsresult

@@ -136,10 +136,6 @@ public:
     }
   }
 
-  // Helpful for firing events.
-  virtual std::vector<JsepTrack> GetRemoteTracksAdded() const = 0;
-  virtual std::vector<JsepTrack> GetRemoteTracksRemoved() const = 0;
-
   virtual const std::vector<RefPtr<JsepTransceiver>>&
     GetTransceivers() const = 0;
   virtual std::vector<RefPtr<JsepTransceiver>>& GetTransceivers() = 0;
@@ -158,9 +154,14 @@ public:
                                        const std::string& sdp) = 0;
   virtual nsresult SetRemoteDescription(JsepSdpType type,
                                         const std::string& sdp) = 0;
+  // The section is told by |mid|, or, where that is empty, by |level|; with
+  // neither, an empty candidate ends those of all sections. |level| holds the
+  // section's own afterwards. A |ufrag| that is not empty has to be the
+  // section's.
   virtual nsresult AddRemoteIceCandidate(const std::string& candidate,
                                          const std::string& mid,
-                                         uint16_t level) = 0;
+                                         const std::string& ufrag,
+                                         Maybe<uint16_t>* level) = 0;
   virtual nsresult AddLocalIceCandidate(const std::string& candidate,
                                         uint16_t level,
                                         std::string* mid,

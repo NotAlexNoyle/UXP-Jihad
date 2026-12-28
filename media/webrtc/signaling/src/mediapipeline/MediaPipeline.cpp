@@ -1058,6 +1058,8 @@ void MediaPipeline::RtpPacketReceived(TransportLayer *layer,
   increment_rtp_packets_received(out_len);
 
   (void)conduit_->ReceivedRTPPacket(inner_data.get(), out_len);  // Ignore error codes
+
+  OnRtpPacketReceived();
 }
 
 void MediaPipeline::RtcpPacketReceived(TransportLayer *layer,
@@ -1933,18 +1935,76 @@ class GenericReceiveListener : public MediaStreamListener
   bool listening_;
 };
 
+// (Mozilla 60 has this in the listeners, which the main thread lets go of while
+// packets come in; this one stays as long as its pipeline.)
+class MediaPipelineReceive::ArrivalWatch
+{
+public:
+  NS_INLINE_DECL_THREADSAFE_REFCOUNTING(ArrivalWatch)
+
+  explicit ArrivalWatch(dom::MediaStreamTrack* aTrack)
+    : track_(aTrack), listening_(false), armed_(false) {}
+
+  // On the main thread
+  void Listen(bool aListening)
+  {
+    listening_ = aListening;
+    armed_ = aListening;
+  }
+
+  void Forget()
+  {
+    Listen(false);
+    track_ = nullptr;
+  }
+
+  // On the STS thread
+  void Arrived()
+  {
+    if (armed_.exchange(false)) {
+      NS_DispatchToMainThread(NewRunnableMethod(this, &ArrivalWatch::Arrived_m));
+    }
+  }
+
+private:
+  ~ArrivalWatch()
+  {
+    NS_ReleaseOnMainThread(track_.forget());
+  }
+
+  void Arrived_m()
+  {
+    if (listening_ && track_) {
+      RefPtr<dom::MediaStreamTrack> track(track_);
+      track->SetSourceMuted(false);
+    }
+  }
+
+  RefPtr<dom::MediaStreamTrack> track_; // main thread only
+  bool listening_;                      // main thread only
+  Atomic<bool> armed_;
+};
+
 MediaPipelineReceive::MediaPipelineReceive(
     const std::string& pc,
     nsCOMPtr<nsIEventTarget> main_thread,
     nsCOMPtr<nsIEventTarget> sts_thread,
-    RefPtr<MediaSessionConduit> conduit) :
+    RefPtr<MediaSessionConduit> conduit,
+    dom::MediaStreamTrack* aTrack) :
   MediaPipeline(pc, RECEIVE, main_thread, sts_thread, conduit),
-  segments_added_(0)
+  segments_added_(0),
+  arrival_(new ArrivalWatch(aTrack))
 {
 }
 
 MediaPipelineReceive::~MediaPipelineReceive()
 {
+}
+
+void
+MediaPipelineReceive::OnRtpPacketReceived()
+{
+  arrival_->Arrived();
 }
 
 class MediaPipelineReceiveAudio::PipelineListener
@@ -2063,8 +2123,9 @@ MediaPipelineReceiveAudio::MediaPipelineReceiveAudio(
     nsCOMPtr<nsIEventTarget> main_thread,
     nsCOMPtr<nsIEventTarget> sts_thread,
     RefPtr<AudioSessionConduit> conduit,
-    SourceMediaStream* aStream) :
-  MediaPipelineReceive(pc, main_thread, sts_thread, conduit),
+    SourceMediaStream* aStream,
+    dom::MediaStreamTrack* aTrack) :
+  MediaPipelineReceive(pc, main_thread, sts_thread, conduit, aTrack),
   listener_(aStream ? new PipelineListener(aStream, conduit_) : nullptr)
 {
   description_ = pc_ + "| Receive audio";
@@ -2073,6 +2134,7 @@ MediaPipelineReceiveAudio::MediaPipelineReceiveAudio(
 void MediaPipelineReceiveAudio::DetachMedia()
 {
   ASSERT_ON_THREAD(main_thread_);
+  arrival_->Forget();
   if (listener_) {
     listener_->EndTrack();
     listener_ = nullptr;
@@ -2091,6 +2153,7 @@ void MediaPipelineReceiveAudio::SetPrincipalHandle_m(const PrincipalHandle& prin
 void
 MediaPipelineReceiveAudio::Start()
 {
+  arrival_->Listen(true);
   conduit_->StartReceiving();
   if (listener_) {
     listener_->AddSelf();
@@ -2100,6 +2163,7 @@ MediaPipelineReceiveAudio::Start()
 void
 MediaPipelineReceiveAudio::Stop()
 {
+  arrival_->Listen(false);
   if (listener_) {
     listener_->RemoveSelf();
   }
@@ -2280,8 +2344,9 @@ MediaPipelineReceiveVideo::MediaPipelineReceiveVideo(
     nsCOMPtr<nsIEventTarget> main_thread,
     nsCOMPtr<nsIEventTarget> sts_thread,
     RefPtr<VideoSessionConduit> conduit,
-    SourceMediaStream* aStream) :
-  MediaPipelineReceive(pc, main_thread, sts_thread, conduit),
+    SourceMediaStream* aStream,
+    dom::MediaStreamTrack* aTrack) :
+  MediaPipelineReceive(pc, main_thread, sts_thread, conduit, aTrack),
   renderer_(new PipelineRenderer(this)),
   listener_(aStream ? new PipelineListener(aStream) : nullptr)
 {
@@ -2292,6 +2357,7 @@ MediaPipelineReceiveVideo::MediaPipelineReceiveVideo(
 void MediaPipelineReceiveVideo::DetachMedia()
 {
   ASSERT_ON_THREAD(main_thread_);
+  arrival_->Forget();
 
   // stop generating video and thus stop invoking the PipelineRenderer
   // and PipelineListener - the renderer has a raw ptr to the Pipeline to
@@ -2316,6 +2382,7 @@ void MediaPipelineReceiveVideo::SetPrincipalHandle_m(const PrincipalHandle& prin
 void
 MediaPipelineReceiveVideo::Start()
 {
+  arrival_->Listen(true);
   conduit_->StartReceiving();
   if (listener_) {
     listener_->AddSelf();
@@ -2325,6 +2392,7 @@ MediaPipelineReceiveVideo::Start()
 void
 MediaPipelineReceiveVideo::Stop()
 {
+  arrival_->Listen(false);
   if (listener_) {
     listener_->RemoveSelf();
   }

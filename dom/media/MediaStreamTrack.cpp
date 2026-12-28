@@ -128,7 +128,7 @@ MediaStreamTrack::MediaStreamTrack(DOMMediaStream* aStream, TrackID aTrackID,
     mInputTrackID(aInputTrackID), mSource(aSource),
     mPrincipal(aSource->GetPrincipal()),
     mReadyState(MediaStreamTrackState::Live),
-    mEnabled(true), mConstraints(aConstraints)
+    mEnabled(true), mMuted(aSource->Muted()), mConstraints(aConstraints)
 {
 
   GetSource().RegisterSink(this);
@@ -369,6 +369,74 @@ MediaStreamTrack::NotifyPrincipalHandleChanged(const PrincipalHandle& aNewPrinci
     SetPrincipal(mPendingPrincipal);
     mPendingPrincipal = nullptr;
   }
+}
+
+void
+MediaStreamTrackSource::SetMuted(bool aMuted)
+{
+  MOZ_ASSERT(NS_IsMainThread());
+
+  if (mMuted == aMuted) {
+    return;
+  }
+  mMuted = aMuted;
+
+  // The events run the page's script, which may stop any of the tracks.
+  RefPtr<MediaStreamTrackSource> alive(this);
+  const nsTArray<Sink*> sinks(mSinks);
+  for (Sink* sink : sinks) {
+    if (mSinks.Contains(sink)) {
+      sink->MutedChanged(aMuted);
+    }
+  }
+}
+
+void
+MediaStreamTrack::MutedChanged(bool aMuted)
+{
+  MOZ_ASSERT(NS_IsMainThread());
+
+  if (mMuted == aMuted) {
+    return;
+  }
+
+  LOG(LogLevel::Info, ("MediaStreamTrack %p became %s", this,
+                       aMuted ? "muted" : "unmuted"));
+
+  RefPtr<MediaStreamTrack> alive(this);
+  mMuted = aMuted;
+  DispatchTrustedEvent(aMuted ? NS_LITERAL_STRING("mute")
+                              : NS_LITERAL_STRING("unmute"));
+}
+
+// (IMPL_EVENT_HANDLER wants names of the static list of atoms; a new one there
+// builds half of the engine anew.)
+EventHandlerNonNull*
+MediaStreamTrack::GetOnmute()
+{
+  nsCOMPtr<nsIAtom> name = NS_Atomize("onmute");
+  return GetEventHandler(name, EmptyString());
+}
+
+void
+MediaStreamTrack::SetOnmute(EventHandlerNonNull* aCallback)
+{
+  nsCOMPtr<nsIAtom> name = NS_Atomize("onmute");
+  SetEventHandler(name, EmptyString(), aCallback);
+}
+
+EventHandlerNonNull*
+MediaStreamTrack::GetOnunmute()
+{
+  nsCOMPtr<nsIAtom> name = NS_Atomize("onunmute");
+  return GetEventHandler(name, EmptyString());
+}
+
+void
+MediaStreamTrack::SetOnunmute(EventHandlerNonNull* aCallback)
+{
+  nsCOMPtr<nsIAtom> name = NS_Atomize("onunmute");
+  SetEventHandler(name, EmptyString(), aCallback);
 }
 
 void

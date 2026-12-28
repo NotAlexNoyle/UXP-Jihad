@@ -31,10 +31,19 @@ enum RTCBundlePolicy {
     "max-bundle"
 };
 
+// What the pages of old passed ("negotiate") is taken for "require".
+enum RTCRtcpMuxPolicy {
+    "negotiate",
+    "require"
+};
+
 dictionary RTCConfiguration {
     sequence<RTCIceServer> iceServers;
     RTCIceTransportPolicy  iceTransportPolicy = "all";
     RTCBundlePolicy bundlePolicy = "balanced";
+    RTCRtcpMuxPolicy rtcpMuxPolicy = "require";
+    [EnforceRange]
+    octet iceCandidatePoolSize = 0;
     DOMString? peerIdentity = null;
     sequence<RTCCertificate> certificates;
 };

@@ -482,6 +482,28 @@ PeerConnectionConfiguration::Init(const RTCConfiguration& aSrc)
   return NS_OK;
 }
 
+void
+PeerConnectionImpl::SetConfiguration(const RTCConfiguration& aConfiguration,
+                                     ErrorResult& rv)
+{
+  PC_AUTO_ENTER_API_CALL_NO_CHECK();
+  if (IsClosed() || !mMedia) {
+    rv.Throw(NS_ERROR_DOM_INVALID_STATE_ERR);
+    return;
+  }
+
+  PeerConnectionConfiguration converted;
+  nsresult res = converted.Init(aConfiguration);
+  if (NS_FAILED(res)) {
+    CSFLogError(logTag, "%s: Invalid RTCConfiguration", __FUNCTION__);
+    rv.Throw(res);
+    return;
+  }
+
+  mMedia->SetIceServers(converted.getStunServers(), converted.getTurnServers(),
+                        converted.getIceTransportPolicy());
+}
+
 // list of known acceptable ports for webrtc
 int16_t gGoodWebrtcPortList[] = {
     3478,  // stun or turn
@@ -1463,9 +1485,19 @@ PeerConnectionImpl::InitializeDataChannel()
 
   rv = EnsureDataConnection(channels);
   if (NS_SUCCEEDED(rv)) {
+    mDataConnection->SetRemoteMaxMessageSize(codec->mRemoteMMSSet,
+                                             codec->mRemoteMaxMessageSize);
+    for (const auto& transceiver : mJsepSession->GetTransceivers()) {
+      if (transceiver->HasLevel() && transceiver->GetLevel() == level &&
+          transceiver->mTransport->mDtls) {
+        mDataConnection->SetRole(transceiver->mTransport->mDtls->GetRole() ==
+                                 JsepDtlsTransport::kJsepDtlsClient);
+        break;
+      }
+    }
+
     // The session layer has these from the sctp-port attribute, or from the
-    // older sctpmap. (Its max-message-size is not used: the data channel of
-    // this tree sends and takes what it did before.)
+    // older sctpmap.
     uint16_t localport = codec->mLocalPort;
     uint16_t remoteport = codec->mRemotePort;
 
@@ -1540,7 +1572,8 @@ PeerConnectionImpl::CreateDataChannel(const nsAString& aLabel,
     (aType == DataChannelConnection::PARTIAL_RELIABLE_TIMED ? aMaxTime : 0),
     nullptr, nullptr, aExternalNegotiated, aStream
   );
-  NS_ENSURE_TRUE(dataChannel,NS_ERROR_FAILURE);
+  // Its number is in use, or there is none left.
+  NS_ENSURE_TRUE(dataChannel, NS_ERROR_DOM_OPERATION_ERR);
 
   CSFLogDebug(logTag, "%s: making DOMDataChannel", __FUNCTION__);
 
@@ -1623,6 +1656,7 @@ PeerConnectionImpl::NotifyDataChannel(already_AddRefed<DataChannel> aChannel)
 
   RefPtr<PeerConnectionObserver> pco = do_QueryObjectReferent(mPCObserver);
   if (!pco) {
+    NS_DataChannelAppReady(domchannel);
     return;
   }
 
@@ -1877,6 +1911,24 @@ PeerConnectionImpl::FinalizeIceRestart()
   mPreviousIcePwd = "";
 }
 
+// What a page is told of a description that is refused
+static PeerConnectionImpl::Error
+DescriptionError(nsresult aRv)
+{
+  switch (aRv) {
+    case NS_ERROR_UNEXPECTED:
+      return PeerConnectionImpl::kInvalidState;
+    case NS_ERROR_INVALID_ARG:
+      return PeerConnectionImpl::kInvalidSessionDescription;
+    case NS_ERROR_DOM_INVALID_MODIFICATION_ERR:
+      return PeerConnectionImpl::kInvalidModification;
+    case NS_ERROR_DOM_INVALID_ACCESS_ERR:
+      return PeerConnectionImpl::kInvalidAccess;
+    default:
+      return PeerConnectionImpl::kInternalError;
+  }
+}
+
 NS_IMETHODIMP
 PeerConnectionImpl::SetLocalDescription(int32_t aAction, const char* aSDP)
 {
@@ -1924,23 +1976,18 @@ PeerConnectionImpl::SetLocalDescription(int32_t aAction, const char* aSDP)
   nsresult nrv = mJsepSession->SetLocalDescription(sdpType,
                                                    mLocalRequestedSDP);
   if (NS_FAILED(nrv)) {
-    Error error;
-    switch (nrv) {
-      case NS_ERROR_INVALID_ARG:
-        error = kInvalidSessionDescription;
-        break;
-      case NS_ERROR_UNEXPECTED:
-        error = kInvalidState;
-        break;
-      default:
-        error = kInternalError;
-    }
+    Error error = DescriptionError(nrv);
 
     std::string errorString = mJsepSession->GetLastError();
     CSFLogError(logTag, "%s: pc = %s, error = %s",
                 __FUNCTION__, mHandle.c_str(), errorString.c_str());
     pco->OnSetLocalDescriptionError(error, ObString(errorString.c_str()), rv);
   } else {
+    if (sdpType == mozilla::kJsepSdpOffer &&
+        mSignalingState == PCImplSignalingState::SignalingHaveLocalOffer) {
+      // An offer in the place of an earlier one may have more sections
+      mMedia->EnsureTransports(*mJsepSession);
+    }
     UpdateSignalingState(sdpType == mozilla::kJsepSdpRollback);
     pco->OnSetLocalDescriptionSuccess(rv);
   }
@@ -1959,36 +2006,6 @@ static void DeferredSetRemote(const std::string& aPcHandle,
                 "PeerConnectionCtx isn't ready?");
     }
     wrapper.impl()->SetRemoteDescription(aAction, aSdp.c_str());
-  }
-}
-
-void
-PeerConnectionImpl::FireOnTrackEvents(RefPtr<PeerConnectionObserver>& aPco)
-{
-  for (auto& track : mJsepSession->GetRemoteTracksAdded()) {
-    if (track.GetMediaType() == mozilla::SdpMediaSection::kApplication) {
-      // Ignore datachannel
-      continue;
-    }
-
-    MOZ_ASSERT(!track.GetTrackId().empty());
-
-    nsString trackId = NS_ConvertUTF8toUTF16(track.GetTrackId().c_str());
-
-    dom::Sequence<nsString> streamIds;
-    for (const std::string& streamId : track.GetStreamIds()) {
-      // If this fails, oh well.
-      streamIds.AppendElement(
-          NS_ConvertASCIItoUTF16(streamId.c_str()), fallible);
-    }
-
-    JSErrorResult jrv;
-    aPco->OnTrack(trackId, streamIds, jrv);
-    if (jrv.Failed()) {
-      CSFLogError(logTag, ": OnTrack(%s) failed! Error: %u",
-          track.GetTrackId().c_str(),
-          jrv.ErrorCodeAsInt());
-    }
   }
 }
 
@@ -2050,35 +2067,32 @@ PeerConnectionImpl::SetRemoteDescription(int32_t action, const char* aSDP)
       return NS_ERROR_FAILURE;
   }
 
-  size_t originalTransceiverCount = mJsepSession->GetTransceivers().size();
+  // (An offer in the place of an earlier one takes away the transceivers that
+  // one made: which are new is not to be told from their number.)
+  std::vector<RefPtr<JsepTransceiver>> before(mJsepSession->GetTransceivers());
   nsresult nrv = mJsepSession->SetRemoteDescription(sdpType,
                                                     mRemoteRequestedSDP);
   if (NS_FAILED(nrv)) {
-    Error error;
-    switch (nrv) {
-      case NS_ERROR_INVALID_ARG:
-        error = kInvalidSessionDescription;
-        break;
-      case NS_ERROR_UNEXPECTED:
-        error = kInvalidState;
-        break;
-      default:
-        error = kInternalError;
-    }
+    Error error = DescriptionError(nrv);
 
     std::string errorString = mJsepSession->GetLastError();
     CSFLogError(logTag, "%s: pc = %s, error = %s",
                 __FUNCTION__, mHandle.c_str(), errorString.c_str());
     pco->OnSetRemoteDescriptionError(error, ObString(errorString.c_str()), jrv);
   } else {
-    // Iterate over the JSEP transceivers that were just created
-    for (size_t i = originalTransceiverCount;
-         i < mJsepSession->GetTransceivers().size();
-         ++i) {
-      RefPtr<JsepTransceiver> jsepTransceiver =
-        mJsepSession->GetTransceivers()[i];
+    if (sdpType == mozilla::kJsepSdpOffer &&
+        mSignalingState == PCImplSignalingState::SignalingHaveRemoteOffer &&
+        mMedia->GetIceRestartState() ==
+          PeerConnectionMedia::ICE_RESTART_PROVISIONAL) {
+      // An answer made for the earlier offer had begun to restart ICE
+      RollbackIceRestart();
+    }
 
-      if (jsepTransceiver->GetMediaType() ==
+    // Iterate over the JSEP transceivers that were just created
+    std::vector<RefPtr<JsepTransceiver>> after(mJsepSession->GetTransceivers());
+    for (const RefPtr<JsepTransceiver>& jsepTransceiver : after) {
+      if (std::count(before.begin(), before.end(), jsepTransceiver) ||
+          jsepTransceiver->GetMediaType() ==
           SdpMediaSection::MediaType::kApplication) {
         continue;
       }
@@ -2117,11 +2131,8 @@ PeerConnectionImpl::SetRemoteDescription(int32_t action, const char* aSDP)
 
     UpdateSignalingState(sdpType == mozilla::kJsepSdpRollback);
 
-    // This needs to be done before we fire ontrack events
-    pco->SyncTransceivers(jrv);
-
-    FireOnTrackEvents(pco);
-
+    // (which brings the transceivers of JS up to date and fires what there is
+    // to say of tracks that came and went)
     pco->OnSetRemoteDescriptionSuccess(jrv);
   }
 
@@ -2184,13 +2195,10 @@ PeerConnectionImpl::GetStats(MediaStreamTrack *aSelector) {
 }
 
 NS_IMETHODIMP
-PeerConnectionImpl::AddIceCandidate(const char* aCandidate, const char* aMid, unsigned short aLevel) {
+PeerConnectionImpl::AddIceCandidate(const char* aCandidate, const char* aMid,
+                                    const char* aUfrag,
+                                    const dom::Nullable<unsigned short>& aLevel) {
   PC_AUTO_ENTER_API_CALL(true);
-
-  if (mForceIceTcp && std::string::npos != std::string(aCandidate).find(" UDP ")) {
-    CSFLogError(logTag, "Blocking remote UDP candidate: %s", aCandidate);
-    return NS_OK;
-  }
 
   JSErrorResult rv;
   RefPtr<PeerConnectionObserver> pco = do_QueryObjectReferent(mPCObserver);
@@ -2198,18 +2206,31 @@ PeerConnectionImpl::AddIceCandidate(const char* aCandidate, const char* aMid, un
     return NS_OK;
   }
 
+  if (mForceIceTcp && std::string::npos != std::string(aCandidate).find(" UDP ")) {
+    CSFLogError(logTag, "Blocking remote UDP candidate: %s", aCandidate);
+    pco->OnAddIceCandidateSuccess(rv);
+    return NS_OK;
+  }
+
   STAMP_TIMECARD(mTimeCard, "Add Ice Candidate");
 
   CSFLogDebug(logTag, "AddIceCandidate: %s", aCandidate);
 
-  nsresult res = mJsepSession->AddRemoteIceCandidate(aCandidate, aMid, aLevel);
+  Maybe<uint16_t> level;
+  if (!aLevel.IsNull()) {
+    level = Some(static_cast<uint16_t>(aLevel.Value()));
+  }
+  nsresult res = mJsepSession->AddRemoteIceCandidate(aCandidate, aMid, aUfrag,
+                                                     &level);
 
   if (NS_SUCCEEDED(res)) {
     // We do not bother PCMedia about this before offer/answer concludes.
     // Once offer/answer concludes, PCMedia will extract these candidates from
     // the remote SDP.
-    if (mSignalingState == PCImplSignalingState::SignalingStable) {
-      mMedia->AddIceCandidate(aCandidate, aMid, aLevel);
+    // (The end of them is nothing the transport waits for.)
+    if (mSignalingState == PCImplSignalingState::SignalingStable &&
+        *aCandidate && level.isSome()) {
+      mMedia->AddIceCandidate(aCandidate, aMid, *level);
     }
     pco->OnAddIceCandidateSuccess(rv);
   } else {
@@ -2229,10 +2250,10 @@ PeerConnectionImpl::AddIceCandidate(const char* aCandidate, const char* aMid, un
     std::string errorString = mJsepSession->GetLastError();
 
     CSFLogError(logTag, "Failed to incorporate remote candidate into SDP:"
-                        " res = %u, candidate = %s, level = %u, error = %s",
+                        " res = %u, candidate = %s, level = %d, error = %s",
                         static_cast<unsigned>(res),
                         aCandidate,
-                        static_cast<unsigned>(aLevel),
+                        aLevel.IsNull() ? -1 : static_cast<int>(aLevel.Value()),
                         errorString.c_str());
 
     pco->OnAddIceCandidateError(error, ObString(errorString.c_str()), rv);

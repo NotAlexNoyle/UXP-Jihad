@@ -17,8 +17,7 @@ enum RTCRtpTransceiverDirection {
 dictionary RTCRtpTransceiverInit {
     RTCRtpTransceiverDirection         direction = "sendrecv";
     sequence<MediaStream>              streams = [];
-    // TODO: bug 1396918
-    // sequence<RTCRtpEncodingParameters> sendEncodings;
+    sequence<RTCRtpEncodingParameters> sendEncodings = [];
 };
 
 [Pref="media.peerconnection.enabled",
@@ -59,8 +58,9 @@ interface RTCRtpTransceiver {
     void unsetMid();
     [ChromeOnly]
     void setStopped();
+    // Made by a remote description that was taken back
     [ChromeOnly]
-    void remove();
+    attribute boolean shouldRemove;
 
     [ChromeOnly]
     DOMString getKind();

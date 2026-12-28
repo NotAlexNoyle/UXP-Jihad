@@ -125,7 +125,9 @@ public:
 NS_IMPL_ISUPPORTS(DataChannelShutdown, nsIObserver);
 
 BufferedMsg::BufferedMsg(struct sctp_sendv_spa &spa, const char *data,
-                         size_t length) : mLength(length)
+                         size_t length, uint32_t aCount)
+  : mLength(length)
+  , mCount(aCount)
 {
   mSpa = new sctp_sendv_spa;
   *mSpa = spa;
@@ -137,7 +139,7 @@ BufferedMsg::BufferedMsg(struct sctp_sendv_spa &spa, const char *data,
 BufferedMsg::~BufferedMsg()
 {
   delete mSpa;
-  delete mData;
+  delete[] mData;
 }
 
 static int
@@ -208,6 +210,13 @@ debug_printf(const char *format, ...)
 DataChannelConnection::DataChannelConnection(DataConnectionListener *listener) :
    mLock("netwerk::sctp::DataChannelConnection")
 {
+  mAllocateEven = false;
+  mRoleIsKnown = false;
+  mNextToSend = 0;
+  mQueuedBytes = 0;
+  mConnectedFlow = nullptr;
+  mRemoteMaxIsKnown = false;
+  mRemoteMax = 0;
   mState = CLOSED;
   mSocket = nullptr;
   mMasterSocket = nullptr;
@@ -499,6 +508,20 @@ DataChannelConnection::SetEvenOdd()
       mTransportFlow->GetLayer(TransportLayerDtls::ID()));
   MOZ_ASSERT(dtls);  // DTLS is mandatory
   mAllocateEven = (dtls->role() == TransportLayerDtls::CLIENT);
+  mRoleIsKnown = true;
+}
+
+void
+DataChannelConnection::SetRole(bool aIsClient)
+{
+  ASSERT_WEBRTC(NS_IsMainThread());
+  MutexAutoLock lock(mLock);
+  if (mRoleIsKnown) {
+    return;
+  }
+  mAllocateEven = aIsClient;
+  mRoleIsKnown = true;
+  AssignStreams();
 }
 
 bool
@@ -509,22 +532,43 @@ DataChannelConnection::ConnectViaTransportFlow(TransportFlow *aFlow, uint16_t lo
   NS_PRECONDITION(mMasterSocket, "SCTP wasn't initialized before ConnectViaTransportFlow!");
   NS_ENSURE_TRUE(aFlow, false);
 
-  mTransportFlow = aFlow;
-  mLocalPort = localport;
-  mRemotePort = remoteport;
-  mState = CONNECTING;
+  // We are asked at the end of every negotiation. What is connected stays so:
+  // to begin anew would leave each further channel waiting for a connection
+  // that is there already.
+  if (mConnectedFlow == aFlow) {
+    return true;
+  }
+  if (!mConnectedFlow) {
+    mLocalPort = localport;
+    mRemotePort = remoteport;
+    MutexAutoLock lock(mLock);
+    mState = CONNECTING;
+  }
+  mConnectedFlow = aFlow;
 
   RUN_ON_THREAD(mSTS, WrapRunnable(RefPtr<DataChannelConnection>(this),
-                                   &DataChannelConnection::SetSignals),
+                                   &DataChannelConnection::SetSignals,
+                                   RefPtr<TransportFlow>(aFlow)),
                 NS_DISPATCH_NORMAL);
   return true;
 }
 
 void
-DataChannelConnection::SetSignals()
+DataChannelConnection::SetSignals(RefPtr<TransportFlow> aFlow)
 {
   ASSERT_WEBRTC(IsSTSThread());
-  ASSERT_WEBRTC(mTransportFlow);
+  ASSERT_WEBRTC(aFlow);
+  {
+    MutexAutoLock lock(mLock);
+    if (!mMasterSocket) {
+      return; // destroyed meanwhile
+    }
+    if (mTransportFlow) {
+      // The association goes on over another flow.
+      disconnect_all();
+    }
+    mTransportFlow = aFlow;
+  }
   LOG(("Setting transport signals, state: %d", mTransportFlow->state()));
   mTransportFlow->SignalPacketReceived.connect(this, &DataChannelConnection::SctpDtlsInput);
   // SignalStateChange() doesn't call you with the initial state
@@ -543,6 +587,8 @@ DataChannelConnection::CompleteConnect(TransportFlow *flow, TransportLayer::Stat
   // notify us in that way
   if (state != TransportLayer::TS_OPEN || !mMasterSocket)
     return;
+  if (mState != CONNECTING)
+    return; // a second flow, or closed meanwhile
 
   struct sockaddr_conn addr;
   memset(&addr, 0, sizeof(addr));
@@ -619,6 +665,9 @@ DataChannelConnection::ProcessQueuedOpens()
   // (may) be held by the DOMDataChannel, unless it's been GC'd.  No other
   // references should exist.
 
+  // While all of them stand there, so that none gets the number of another
+  AssignStreams();
+
   // Can't copy nsDeque's.  Move into temp array since any that fail will
   // go back to mPending
   nsDeque temp;
@@ -633,8 +682,14 @@ DataChannelConnection::ProcessQueuedOpens()
     if (channel->mFlags & DATA_CHANNEL_FLAGS_FINISH_OPEN) {
       LOG(("Processing queued open for %p (%u)", channel.get(), channel->mStream));
       channel->mFlags &= ~DATA_CHANNEL_FLAGS_FINISH_OPEN;
-      // OpenFinish returns a reference itself, so we need to take it can Release it
-      channel = OpenFinish(channel.forget()); // may reset the flag and re-push
+      // OpenFinish returns a reference itself; it may reset the flag and re-push
+      RefPtr<DataChannel> opened = OpenFinish(do_AddRef(channel.get()));
+      if (!opened) {
+        // The page has had it since it asked.
+        channel->SendOrQueue(do_AddRef(new DataChannelOnMessageAvailable(
+                               DataChannelOnMessageAvailable::ON_CHANNEL_CLOSED,
+                               this, channel)));
+      }
     } else {
       NS_ASSERTION(false, "How did a DataChannel get queued without the FINISH_OPEN flag?");
     }
@@ -871,7 +926,7 @@ DataChannelConnection::FindFreeStream()
     limit = MAX_NUM_STREAMS;
 
   for (i = (mAllocateEven ? 0 : 1); i < limit; i += 2) {
-    if (!mStreams[i]) {
+    if (!mStreams[i] && !IsStreamPending(i)) {
       // Verify it's not still in the process of closing
       for (j = 0; j < mStreamsResetting.Length(); ++j) {
         if (mStreamsResetting[j] == i) {
@@ -886,6 +941,51 @@ DataChannelConnection::FindFreeStream()
     return INVALID_STREAM;
   }
   return i;
+}
+
+bool
+DataChannelConnection::IsStreamPending(uint16_t aStream)
+{
+  mLock.AssertCurrentThreadOwns();
+  for (size_t i = 0; i < mPending.GetSize(); ++i) {
+    if (static_cast<DataChannel*>(mPending.ObjectAt(i))->mStream == aStream) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Numbers for the channels that wait for the connection. Those there are no
+// streams for yet get theirs later.
+void
+DataChannelConnection::AssignStreams()
+{
+  mLock.AssertCurrentThreadOwns();
+  for (size_t i = 0; i < mPending.GetSize(); ++i) {
+    auto *channel = static_cast<DataChannel*>(mPending.ObjectAt(i));
+    if (channel->mStream == INVALID_STREAM) {
+      uint16_t stream = FindFreeStream();
+      if (stream == INVALID_STREAM) {
+        return;
+      }
+      channel->SetStream(stream);
+    }
+  }
+}
+
+void
+DataChannelConnection::RemovePending(DataChannel *aChannel)
+{
+  mLock.AssertCurrentThreadOwns();
+  for (size_t left = mPending.GetSize(); left; --left) {
+    auto *channel = static_cast<DataChannel*>(mPending.PopFront());
+    if (channel == aChannel) {
+      // The one who asks holds it too.
+      channel->Release();
+    } else {
+      mPending.Push(channel);
+    }
+  }
 }
 
 bool
@@ -1023,19 +1123,20 @@ DataChannelConnection::SendOpenRequestMessage(const nsACString& label,
 bool
 DataChannelConnection::SendDeferredMessages()
 {
-  uint32_t i;
   RefPtr<DataChannel> channel; // we may null out the refs to this
   bool still_blocked = false;
+  bool resets = false;
 
   // This may block while something is modifying channels, but should not block for IO
   mLock.AssertCurrentThreadOwns();
 
-  // XXX For total fairness, on a still_blocked we'd start next time at the
-  // same index.  Sorry, not going to bother for now.
-  for (i = 0; i < mStreams.Length(); ++i) {
-    channel = mStreams[i];
-    if (!channel)
+  const uint32_t count = mStreams.Length();
+  const uint32_t first = mNextToSend < count ? mNextToSend : 0;
+  for (uint32_t n = 0; n < count && !still_blocked; ++n) {
+    const uint32_t i = (first + n) % count;
+    if (!mStreams[i])
       continue;
+    channel = mStreams[i];
 
     // Only one of these should be set....
     if (channel->mFlags & DATA_CHANNEL_FLAGS_SEND_REQ) {
@@ -1046,7 +1147,6 @@ DataChannelConnection::SendDeferredMessages()
         channel->mFlags &= ~DATA_CHANNEL_FLAGS_SEND_REQ;
 
         channel->mState = OPEN;
-        channel->mReady = true;
         LOG(("%s: sending ON_CHANNEL_OPEN for %p", __FUNCTION__, channel.get()));
         NS_DispatchToMainThread(do_AddRef(new DataChannelOnMessageAvailable(
                                   DataChannelOnMessageAvailable::ON_CHANNEL_OPEN, this,
@@ -1056,19 +1156,15 @@ DataChannelConnection::SendDeferredMessages()
           still_blocked = true;
         } else {
           // Close the channel, inform the user
-          mStreams[channel->mStream] = nullptr;
-          channel->mState = CLOSED;
           // Don't need to reset; we didn't open it
-          NS_DispatchToMainThread(do_AddRef(new DataChannelOnMessageAvailable(
-                                    DataChannelOnMessageAvailable::ON_CHANNEL_CLOSED, this,
-                                    channel)));
+          mStreams[i] = nullptr;
+          channel->StreamClosedLocked();
+          continue;
         }
       }
     }
-    if (still_blocked)
-      break;
 
-    if (channel->mFlags & DATA_CHANNEL_FLAGS_SEND_ACK) {
+    if (!still_blocked && (channel->mFlags & DATA_CHANNEL_FLAGS_SEND_ACK)) {
       if (SendOpenAckMessage(channel->mStream)) {
         channel->mFlags &= ~DATA_CHANNEL_FLAGS_SEND_ACK;
       } else {
@@ -1081,78 +1177,59 @@ DataChannelConnection::SendDeferredMessages()
         }
       }
     }
-    if (still_blocked)
-      break;
 
-    if (channel->mFlags & DATA_CHANNEL_FLAGS_SEND_DATA) {
-      bool failed_send = false;
-      int32_t result;
+    if (!still_blocked && (channel->mFlags & DATA_CHANNEL_FLAGS_SEND_DATA)) {
+      uint32_t sent = 0;
+      size_t done = 0;
 
-      if (channel->mState == CLOSED || channel->mState == CLOSING) {
-        channel->mBufferedData.Clear();
-      }
-
-      uint32_t buffered_amount = channel->GetBufferedAmountLocked();
-      uint32_t threshold = channel->GetBufferedAmountLowThreshold();
-      bool was_over_threshold = buffered_amount >= threshold;
-
-      while (!channel->mBufferedData.IsEmpty() &&
-             !failed_send) {
-        struct sctp_sendv_spa *spa = channel->mBufferedData[0]->mSpa;
-        const char *data           = channel->mBufferedData[0]->mData;
-        size_t len                 = channel->mBufferedData[0]->mLength;
-
+      for (; done < channel->mBufferedData.Length(); ++done) {
+        BufferedMsg *message = channel->mBufferedData[done];
         // SCTP will return EMSGSIZE if the message is bigger than the buffer
         // size (or EAGAIN if there isn't space)
-        if ((result = usrsctp_sendv(mSocket, data, len,
-                                    nullptr, 0,
-                                    (void *)spa, (socklen_t)sizeof(struct sctp_sendv_spa),
-                                    SCTP_SENDV_SPA,
-                                    0)) < 0) {
-          if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            // leave queued for resend
-            failed_send = true;
-            LOG(("queue full again when resending %d bytes (%d)", len, result));
-          } else {
-            LOG(("error %d re-sending string", errno));
-            failed_send = true;
-          }
-        } else {
-          LOG(("Resent buffer of %d bytes (%d)", len, result));
-          // In theory this could underflow if >4GB was buffered and re
-          // truncated in GetBufferedAmount(), but this won't cause any problems.
-          buffered_amount -= channel->mBufferedData[0]->mLength;
-          channel->mBufferedData.RemoveElementAt(0);
-          // can never fire with default threshold of 0
-          if (was_over_threshold && buffered_amount < threshold) {
-            LOG(("%s: sending BUFFER_LOW_THRESHOLD for %s/%s: %u", __FUNCTION__,
-                 channel->mLabel.get(), channel->mProtocol.get(), channel->mStream));
-            NS_DispatchToMainThread(do_AddRef(new DataChannelOnMessageAvailable(
-                                                DataChannelOnMessageAvailable::BUFFER_LOW_THRESHOLD,
-                                                this, channel)));
-            was_over_threshold = false;
-          }
-          if (buffered_amount == 0) {
-            // buffered-to-not-buffered transition; tell the DOM code in case this makes it
-            // available for GC
-            LOG(("%s: sending NO_LONGER_BUFFERED for %s/%s: %u", __FUNCTION__,
-                 channel->mLabel.get(), channel->mProtocol.get(), channel->mStream));
-            NS_DispatchToMainThread(do_AddRef(new DataChannelOnMessageAvailable(
-                                                DataChannelOnMessageAvailable::NO_LONGER_BUFFERED,
-                                                this, channel)));
-          }
+        if (usrsctp_sendv(mSocket, message->mData, message->mLength,
+                          nullptr, 0,
+                          (void *)message->mSpa, (socklen_t)sizeof(struct sctp_sendv_spa),
+                          SCTP_SENDV_SPA,
+                          0) < 0) {
+          // left queued: for want of space, or the connection is about to go
+          LOG(("error %d when resending %u bytes", errno, (unsigned) message->mLength));
+          still_blocked = true;
+          break;
+        }
+        LOG(("Resent buffer of %u bytes", (unsigned) message->mLength));
+        sent += message->mCount;
+      }
+      channel->mBufferedData.RemoveElementsAt(0, done);
+      SayBytesSent(channel, sent);
+
+      if (channel->mBufferedData.IsEmpty()) {
+        channel->mFlags &= ~DATA_CHANNEL_FLAGS_SEND_DATA;
+        if (channel->mFlags & DATA_CHANNEL_FLAGS_RESET_WHEN_SENT) {
+          // It was closed with these on their way.
+          channel->mFlags &= ~DATA_CHANNEL_FLAGS_RESET_WHEN_SENT;
+          ResetOutgoingStream(channel->mStream);
+          resets = true;
         }
       }
-      if (channel->mBufferedData.IsEmpty())
-        channel->mFlags &= ~DATA_CHANNEL_FLAGS_SEND_DATA;
-      else
-        still_blocked = true;
     }
-    if (still_blocked)
-      break;
+    // Next time the ones after this have their turn first.
+    mNextToSend = still_blocked ? i + 1 : first;
   }
 
+  if (resets) {
+    SendOutgoingStreamReset();
+  }
   return still_blocked;
+}
+
+void
+DataChannelConnection::SayBytesSent(DataChannel *aChannel, uint32_t aCount)
+{
+  if (aCount) {
+    NS_DispatchToMainThread(do_AddRef(new DataChannelOnMessageAvailable(
+                              DataChannelOnMessageAvailable::ON_BYTES_SENT,
+                              this, aChannel, static_cast<int32_t>(aCount))));
+  }
 }
 
 void
@@ -1233,7 +1310,7 @@ DataChannelConnection::HandleOpenRequestMessage(const struct rtcweb_datachannel_
                             protocol,
                             prPolicy, prValue,
                             flags,
-                            nullptr, nullptr);
+                            nullptr, nullptr, true);
   mStreams[stream] = channel;
 
   channel->mState = DataChannel::WAITING_TO_OPEN;
@@ -1276,6 +1353,7 @@ DataChannelConnection::DeliverQueuedData(uint16_t stream)
       HandleDataMessage(mQueuedData[i]->mPpid,
                         mQueuedData[i]->mData, mQueuedData[i]->mLength,
                         mQueuedData[i]->mStream);
+      mQueuedBytes -= mQueuedData[i]->mLength;
       mQueuedData.RemoveElementAt(i);
       continue; // don't bump index since we removed the element
     }
@@ -1334,82 +1412,83 @@ DataChannelConnection::HandleDataMessage(uint32_t ppid,
 
     // Since this is rare and non-performance, keep a single list of queued
     // data messages to deliver once the channel opens.
+    // The other side could go on for ever with a stream nobody opens.
+    if (mQueuedBytes + length > DATA_CHANNEL_MAX_EARLY_BYTES ||
+        mQueuedData.Length() >= DATA_CHANNEL_MAX_EARLY_MESSAGES) {
+      LOG(("Too much data without a channel, stream %u", stream));
+      return;
+    }
     LOG(("Queuing data for stream %u, length %u", stream, length));
     // Copies data
     mQueuedData.AppendElement(new QueuedDataMessage(stream, ppid, data, length));
+    mQueuedBytes += length;
     return;
   }
 
   // XXX should this be a simple if, no warnings/debugbreaks?
   NS_ENSURE_TRUE_VOID(channel->mState != CLOSED);
 
-  {
-    nsAutoCString recvData(buffer, length); // copies (<64) or allocates
-    bool is_binary = true;
-
-    if (ppid == DATA_CHANNEL_PPID_DOMSTRING ||
-        ppid == DATA_CHANNEL_PPID_DOMSTRING_LAST) {
+  bool is_binary = true;
+  bool is_whole = true;
+  switch (ppid) {
+    case DATA_CHANNEL_PPID_DOMSTRING:
+      is_whole = false;
+      [[fallthrough]];
+    case DATA_CHANNEL_PPID_DOMSTRING_LAST:
       is_binary = false;
-    }
-    if (is_binary != channel->mIsRecvBinary && !channel->mRecvBuffer.IsEmpty()) {
-      NS_WARNING("DataChannel message aborted by fragment type change!");
-      channel->mRecvBuffer.Truncate(0);
-    }
-    channel->mIsRecvBinary = is_binary;
-
-    switch (ppid) {
-      case DATA_CHANNEL_PPID_DOMSTRING:
-      case DATA_CHANNEL_PPID_BINARY:
-        channel->mRecvBuffer += recvData;
-        LOG(("DataChannel: Partial %s message of length %lu (total %u) on channel id %u",
-             is_binary ? "binary" : "string", length, channel->mRecvBuffer.Length(),
-             channel->mStream));
-        return; // Not ready to notify application
-
-      case DATA_CHANNEL_PPID_DOMSTRING_LAST:
-        LOG(("DataChannel: String message received of length %lu on channel %u",
-             length, channel->mStream));
-        if (!channel->mRecvBuffer.IsEmpty()) {
-          channel->mRecvBuffer += recvData;
-          LOG(("%s: sending ON_DATA (string fragmented) for %p", __FUNCTION__, channel));
-          channel->SendOrQueue(new DataChannelOnMessageAvailable(
-                                 DataChannelOnMessageAvailable::ON_DATA, this,
-                                 channel, channel->mRecvBuffer, -1));
-          channel->mRecvBuffer.Truncate(0);
-          return;
-        }
-        // else send using recvData normally
-        length = -1; // Flag for DOMString
-
-        // WebSockets checks IsUTF8() here; we can try to deliver it
-        break;
-
-      case DATA_CHANNEL_PPID_BINARY_LAST:
-        LOG(("DataChannel: Received binary message of length %lu on channel id %u",
-             length, channel->mStream));
-        if (!channel->mRecvBuffer.IsEmpty()) {
-          channel->mRecvBuffer += recvData;
-          LOG(("%s: sending ON_DATA (binary fragmented) for %p", __FUNCTION__, channel));
-          channel->SendOrQueue(new DataChannelOnMessageAvailable(
-                                 DataChannelOnMessageAvailable::ON_DATA, this,
-                                 channel, channel->mRecvBuffer,
-                                 channel->mRecvBuffer.Length()));
-          channel->mRecvBuffer.Truncate(0);
-          return;
-        }
-        // else send using recvData normally
-        break;
-
-      default:
-        NS_ERROR("Unknown data PPID");
-        return;
-    }
-    /* Notify onmessage */
-    LOG(("%s: sending ON_DATA for %p", __FUNCTION__, channel));
-    channel->SendOrQueue(new DataChannelOnMessageAvailable(
-                           DataChannelOnMessageAvailable::ON_DATA, this,
-                           channel, recvData, length));
+      break;
+    case DATA_CHANNEL_PPID_DOMSTRING_EMPTY:
+      is_binary = false;
+      [[fallthrough]];
+    case DATA_CHANNEL_PPID_BINARY_EMPTY:
+      length = 0; // its one byte means nothing
+      break;
+    case DATA_CHANNEL_PPID_BINARY:
+      is_whole = false;
+      break;
+    case DATA_CHANNEL_PPID_BINARY_LAST:
+      break;
+    default:
+      NS_ERROR("Unknown data PPID");
+      return;
   }
+
+  if (is_binary != channel->mIsRecvBinary && !channel->mRecvBuffer.IsEmpty()) {
+    NS_WARNING("DataChannel message aborted by fragment type change!");
+    channel->mRecvBuffer.Truncate(0);
+  }
+  channel->mIsRecvBinary = is_binary;
+
+  if (!is_whole || !channel->mRecvBuffer.IsEmpty()) {
+    if (!channel->mRecvBuffer.Append(buffer, length, fallible)) {
+      LOG(("No memory for a message on channel %u", channel->mStream));
+      channel->mRecvBuffer.Truncate(0);
+      CloseInt(channel);
+      return;
+    }
+    LOG(("DataChannel: %s part of length %u (total %u) on channel id %u",
+         is_whole ? "last" : "a", (unsigned) length,
+         channel->mRecvBuffer.Length(), channel->mStream));
+    if (!is_whole) {
+      return; // Not ready to notify application
+    }
+  }
+
+  LOG(("DataChannel: %s message received on channel %u",
+       is_binary ? "binary" : "string", channel->mStream));
+  nsCString message;
+  if (channel->mRecvBuffer.IsEmpty()) {
+    message.Assign(buffer, length);
+  } else {
+    // The buffer is shared, not copied.
+    message = channel->mRecvBuffer;
+    channel->mRecvBuffer = EmptyCString();
+  }
+  // mLen < 0 is the flag for a DOMString
+  channel->SendOrQueue(do_AddRef(new DataChannelOnMessageAvailable(
+                         DataChannelOnMessageAvailable::ON_DATA, this,
+                         channel, message,
+                         is_binary ? static_cast<int32_t>(message.Length()) : -1)));
 }
 
 // Called with mLock locked!
@@ -1446,8 +1525,10 @@ DataChannelConnection::HandleMessage(const void *buffer, size_t length, uint32_t
       break;
     case DATA_CHANNEL_PPID_DOMSTRING:
     case DATA_CHANNEL_PPID_DOMSTRING_LAST:
+    case DATA_CHANNEL_PPID_DOMSTRING_EMPTY:
     case DATA_CHANNEL_PPID_BINARY:
     case DATA_CHANNEL_PPID_BINARY_LAST:
+    case DATA_CHANNEL_PPID_BINARY_EMPTY:
       HandleDataMessage(ppid, buffer, length, stream);
       break;
     default:
@@ -1757,11 +1838,20 @@ DataChannelConnection::HandleStreamResetEvent(const struct sctp_stream_reset_eve
                         channel->mState == DataChannel::CLOSING ||
                         channel->mState == DataChannel::CONNECTING ||
                         channel->mState == DataChannel::WAITING_TO_OPEN);
-          if (channel->mState == DataChannel::OPEN ||
-              channel->mState == DataChannel::WAITING_TO_OPEN) {
+          if (channel->mState != DataChannel::CLOSING ||
+              (channel->mFlags & DATA_CHANNEL_FLAGS_RESET_WHEN_SENT)) {
             // Mark the stream for reset (the reset is sent below)
             ResetOutgoingStream(channel->mStream);
           }
+          if (channel->mState != DataChannel::CLOSING) {
+            channel->SendOrQueue(do_AddRef(new DataChannelOnMessageAvailable(
+                                   DataChannelOnMessageAvailable::ON_CHANNEL_CLOSING,
+                                   this, channel)));
+          }
+          // The other side takes nothing more.
+          channel->mBufferedData.Clear();
+          channel->mFlags &= ~(DATA_CHANNEL_FLAGS_SEND_DATA |
+                               DATA_CHANNEL_FLAGS_RESET_WHEN_SENT);
           mStreams[channel->mStream] = nullptr;
 
           LOG(("Disconnected DataChannel %p from connection %p",
@@ -1858,7 +1948,7 @@ DataChannelConnection::HandleStreamChangeEvent(const struct sctp_stream_change_e
       } else {
         stream = FindFreeStream();
         if (stream != INVALID_STREAM) {
-          channel->mStream = stream;
+          channel->SetStream(stream);
           mStreams[stream] = channel;
           channel->mFlags |= DATA_CHANNEL_FLAGS_SEND_REQ;
           // Note: we're locked, so there's no danger of a race with the
@@ -1945,7 +2035,14 @@ DataChannelConnection::ReceiveCallback(struct socket* sock, void *data, size_t d
     if (flags & MSG_NOTIFICATION) {
       HandleNotification(static_cast<union sctp_notification *>(data), datalen);
     } else {
-      HandleMessage(data, datalen, ntohl(rcv.rcv_ppid), rcv.rcv_sid);
+      uint32_t ppid = ntohl(rcv.rcv_ppid);
+      if (!(flags & MSG_EOR)) {
+        // The stack hands over a long message in parts.
+        ppid = ppid == DATA_CHANNEL_PPID_BINARY_LAST ? DATA_CHANNEL_PPID_BINARY :
+               ppid == DATA_CHANNEL_PPID_DOMSTRING_LAST ? DATA_CHANNEL_PPID_DOMSTRING :
+               ppid;
+      }
+      HandleMessage(data, datalen, ppid, rcv.rcv_sid);
     }
     if (locked) {
       mLock.Unlock();
@@ -1990,11 +2087,16 @@ DataChannelConnection::Open(const nsACString& label, const nsACString& protocol,
     return nullptr;
   }
 
-  // Don't look past currently-negotiated streams
-  if (aStream != INVALID_STREAM && aStream < mStreams.Length() && mStreams[aStream]) {
+  MutexAutoLock lock(mLock); // OpenFinish assumes this
+
+  if (aStream == INVALID_STREAM) {
+    if (mRoleIsKnown) {
+      // It stays without a number when there are not enough streams yet.
+      aStream = FindFreeStream();
+    }
+  } else if (mStreams.SafeElementAt(aStream) || IsStreamPending(aStream)) {
+    // The caller tells the page.
     LOG(("ERROR: external negotiation of already-open channel %u", aStream));
-    // XXX How do we indicate this up to the application?  Probably the
-    // caller's job, but we may need to return an error code.
     return nullptr;
   }
 
@@ -2003,14 +2105,13 @@ DataChannelConnection::Open(const nsACString& label, const nsACString& protocol,
                                                 aStream,
                                                 DataChannel::CONNECTING,
                                                 label, protocol,
-                                                type, prValue,
+                                                prPolicy, prValue,
                                                 flags,
-                                                aListener, aContext));
+                                                aListener, aContext, false));
   if (aExternalNegotiated) {
     channel->mFlags |= DATA_CHANNEL_FLAGS_EXTERNAL_NEGOTIATED;
   }
 
-  MutexAutoLock lock(mLock); // OpenFinish assumes this
   return OpenFinish(channel.forget());
 }
 
@@ -2053,6 +2154,8 @@ DataChannelConnection::OpenFinish(already_AddRefed<DataChannel>&& aChannel)
   if (mState == OPEN) {
     if (stream == INVALID_STREAM) {
       stream = FindFreeStream(); // may be INVALID_STREAM if we need more
+    } else if (stream >= MAX_NUM_STREAMS) {
+      goto request_error_cleanup;
     }
     if (stream == INVALID_STREAM || stream >= mStreams.Length()) {
       // RequestMoreStreams() limits to MAX_NUM_STREAMS -- allocate extra streams
@@ -2067,12 +2170,12 @@ DataChannelConnection::OpenFinish(already_AddRefed<DataChannel>&& aChannel)
     }
   } else {
     // not OPEN
-    if (stream != INVALID_STREAM && stream >= mStreams.Length() &&
+    if (stream < MAX_NUM_STREAMS && stream >= mStreams.Length() &&
         mState == CLOSED) {
       // Update number of streams for init message
       struct sctp_initmsg initmsg;
       socklen_t len = sizeof(initmsg);
-      int32_t total_needed = stream+16;
+      int32_t total_needed = std::min<int32_t>(stream+16, MAX_NUM_STREAMS);
 
       memset(&initmsg, 0, sizeof(initmsg));
       if (usrsctp_getsockopt(mMasterSocket, IPPROTO_SCTP, SCTP_INITMSG, &initmsg, &len) < 0) {
@@ -2113,16 +2216,16 @@ DataChannelConnection::OpenFinish(already_AddRefed<DataChannel>&& aChannel)
   MOZ_ASSERT(stream != INVALID_STREAM);
   // just allocated (& OPEN), or externally negotiated
   mStreams[stream] = channel; // holds a reference
-  channel->mStream = stream;
+  channel->SetStream(stream);
 
 #ifdef TEST_QUEUED_DATA
   // It's painful to write a test for this...
   channel->mState = OPEN;
-  channel->mReady = true;
-  SendMsgInternal(channel, "Help me!", 8, DATA_CHANNEL_PPID_DOMSTRING_LAST);
+  SendMsgInternal(channel, "Help me!", 8, 8, DATA_CHANNEL_PPID_DOMSTRING_LAST);
 #endif
 
-  if (channel->mFlags & DATA_CHANNEL_FLAGS_OUT_OF_ORDER_ALLOWED) {
+  if ((channel->mFlags & DATA_CHANNEL_FLAGS_OUT_OF_ORDER_ALLOWED) &&
+      !(channel->mFlags & DATA_CHANNEL_FLAGS_EXTERNAL_NEGOTIATED)) {
     // Don't send unordered until this gets cleared
     channel->mFlags |= DATA_CHANNEL_FLAGS_WAITING_ACK;
   }
@@ -2159,12 +2262,15 @@ DataChannelConnection::OpenFinish(already_AddRefed<DataChannel>&& aChannel)
   }
   // Either externally negotiated or we sent Open
   channel->mState = OPEN;
-  channel->mReady = true;
   // FIX?  Move into DOMDataChannel?  I don't think we can send it yet here
   LOG(("%s: sending ON_CHANNEL_OPEN for %p", __FUNCTION__, channel.get()));
   NS_DispatchToMainThread(do_AddRef(new DataChannelOnMessageAvailable(
                             DataChannelOnMessageAvailable::ON_CHANNEL_OPEN, this,
                             channel)));
+  if (channel->mFlags & DATA_CHANNEL_FLAGS_EXTERNAL_NEGOTIATED) {
+    // The other side may have opened its half and sent before us.
+    DeliverQueuedData(stream);
+  }
 
   return channel.forget();
 
@@ -2186,14 +2292,16 @@ request_error_cleanup:
 
 int32_t
 DataChannelConnection::SendMsgInternal(DataChannel *channel, const char *data,
-                                       size_t length, uint32_t ppid)
+                                       size_t length, uint32_t aCount,
+                                       uint32_t ppid)
 {
   uint16_t flags;
   struct sctp_sendv_spa spa;
-  int32_t result;
 
-  NS_ENSURE_TRUE(channel->mState == OPEN || channel->mState == CONNECTING, 0);
-  NS_WARNING_ASSERTION(length > 0, "Length is 0?!");
+  // Held for a whole message. It also keeps the callback for free space (on
+  // another thread) from coming between a full buffer and our queueing for it.
+  mLock.AssertCurrentThreadOwns();
+  MOZ_ASSERT(length > 0);
 
   // To avoid problems where an in-order OPEN is lost and an
   // out-of-order data message "beats" it, require data to be in-order
@@ -2225,213 +2333,145 @@ DataChannelConnection::SendMsgInternal(DataChannel *channel, const char *data,
 
   // SCTP will return EMSGSIZE if the message is bigger than the buffer
   // size (or EAGAIN if there isn't space)
-
-  // Avoid a race between buffer-full-failure (where we have to add the
-  // packet to the buffered-data queue) and the buffer-now-only-half-full
-  // callback, which happens on a different thread.  Otherwise we might
-  // fail here, then before we add it to the queue get the half-full
-  // callback, find nothing to do, then on this thread add it to the
-  // queue - which would sit there.  Also, if we later send more data, it
-  // would arrive ahead of the buffered message, but if the buffer ever
-  // got to 1/2 full, the message would get sent - but at a semi-random
-  // time, after other data it was supposed to be in front of.
-
-  // Must lock before empty check for similar reasons!
-  MutexAutoLock lock(mLock);
   if (channel->mBufferedData.IsEmpty()) {
-    result = usrsctp_sendv(mSocket, data, length,
-                           nullptr, 0,
-                           (void *)&spa, (socklen_t)sizeof(struct sctp_sendv_spa),
-                           SCTP_SENDV_SPA, 0);
-    LOG(("Sent buffer (len=%u), result=%d", length, result));
-  } else {
-    // Fake EAGAIN if we're already buffering data
-    result = -1;
-    errno = EAGAIN;
-  }
-  if (result < 0) {
-    if (errno == EAGAIN || errno == EWOULDBLOCK) {
-
-      // queue data for resend!  And queue any further data for the stream until it is...
-      auto *buffered = new BufferedMsg(spa, data, length); // infallible malloc
-      channel->mBufferedData.AppendElement(buffered); // owned by mBufferedData array
-      channel->mFlags |= DATA_CHANNEL_FLAGS_SEND_DATA;
-      LOG(("Queued %u buffers (len=%u)", channel->mBufferedData.Length(), length));
-      return 0;
+    int32_t result = usrsctp_sendv(mSocket, data, length,
+                                   nullptr, 0,
+                                   (void *)&spa, (socklen_t)sizeof(struct sctp_sendv_spa),
+                                   SCTP_SENDV_SPA, 0);
+    LOG(("Sent buffer (len=%u), result=%d", (unsigned) length, result));
+    if (result >= 0) {
+      return 1;
     }
-    LOG(("error %d sending string", errno));
-  }
-  return result;
-}
-
-// Handles fragmenting binary messages
-int32_t
-DataChannelConnection::SendBinary(DataChannel *channel, const char *data,
-                                  size_t len,
-                                  uint32_t ppid_partial, uint32_t ppid_final)
-{
-  // Since there's a limit on network buffer size and no limits on message
-  // size, and we don't want to use EOR mode (multiple writes for a
-  // message, but all other streams are blocked until you finish sending
-  // this message), we need to add application-level fragmentation of large
-  // messages.  On a reliable channel, these can be simply rebuilt into a
-  // large message.  On an unreliable channel, we can't and don't know how
-  // long to wait, and there are no retransmissions, and no easy way to
-  // tell the user "this part is missing", so on unreliable channels we
-  // need to return an error if sending more bytes than the network buffers
-  // can hold, and perhaps a lower number.
-
-  // We *really* don't want to do this from main thread! - and SendMsgInternal
-  // avoids blocking.
-  // This MUST be reliable and in-order for the reassembly to work
-  if (len > DATA_CHANNEL_MAX_BINARY_FRAGMENT &&
-      channel->mPrPolicy == DATA_CHANNEL_RELIABLE &&
-      !(channel->mFlags & DATA_CHANNEL_FLAGS_OUT_OF_ORDER_ALLOWED)) {
-    int32_t sent=0;
-    uint32_t origlen = len;
-    LOG(("Sending binary message length %u in chunks", len));
-    // XXX check flags for out-of-order, or force in-order for large binary messages
-    while (len > 0) {
-      size_t sendlen = std::min<size_t>(len, DATA_CHANNEL_MAX_BINARY_FRAGMENT);
-      uint32_t ppid;
-      len -= sendlen;
-      ppid = len > 0 ? ppid_partial : ppid_final;
-      LOG(("Send chunk of %u bytes, ppid %u", sendlen, ppid));
-      // Note that these might end up being deferred and queued.
-      sent += SendMsgInternal(channel, data, sendlen, ppid);
-      data += sendlen;
-    }
-    LOG(("Sent %d buffers for %u bytes, %d sent immediately, %d buffers queued",
-         (origlen+DATA_CHANNEL_MAX_BINARY_FRAGMENT-1)/DATA_CHANNEL_MAX_BINARY_FRAGMENT,
-         origlen, sent,
-         channel->mBufferedData.Length()));
-    return sent;
-  }
-  NS_WARNING_ASSERTION(len <= DATA_CHANNEL_MAX_BINARY_FRAGMENT,
-                       "Sending too-large data on unreliable channel!");
-
-  // This will fail if the message is too large (default 256K)
-  return SendMsgInternal(channel, data, len, ppid_final);
-}
-
-class ReadBlobRunnable : public Runnable {
-public:
-  ReadBlobRunnable(DataChannelConnection* aConnection, uint16_t aStream,
-    nsIInputStream* aBlob) :
-    mConnection(aConnection),
-    mStream(aStream),
-    mBlob(aBlob)
-  {}
-
-  NS_IMETHOD Run() override {
-    // ReadBlob() is responsible to releasing the reference
-    DataChannelConnection *self = mConnection;
-    self->ReadBlob(mConnection.forget(), mStream, mBlob);
-    return NS_OK;
-  }
-
-private:
-  // Make sure the Connection doesn't die while there are jobs outstanding.
-  // Let it die (if released by PeerConnectionImpl while we're running)
-  // when we send our runnable back to MainThread.  Then ~DataChannelConnection
-  // can send the IOThread to MainThread to die in a runnable, avoiding
-  // unsafe event loop recursion.  Evil.
-  RefPtr<DataChannelConnection> mConnection;
-  uint16_t mStream;
-  // Use RefCount for preventing the object is deleted when SendBlob returns.
-  RefPtr<nsIInputStream> mBlob;
-};
-
-int32_t
-DataChannelConnection::SendBlob(uint16_t stream, nsIInputStream *aBlob)
-{
-  DataChannel *channel = mStreams[stream];
-  NS_ENSURE_TRUE(channel, 0);
-  // Spawn a thread to send the data
-  if (!mInternalIOThread) {
-    nsresult res = NS_NewThread(getter_AddRefs(mInternalIOThread));
-    if (NS_FAILED(res)) {
+    if (errno != EAGAIN && errno != EWOULDBLOCK) {
+      LOG(("error %d sending", errno));
       return -1;
     }
   }
 
-  mInternalIOThread->Dispatch(do_AddRef(new ReadBlobRunnable(this, stream, aBlob)), NS_DISPATCH_NORMAL);
+  // Queue it, and all that follows it, until there is space.
+  channel->mBufferedData.AppendElement(
+    new BufferedMsg(spa, data, length, aCount)); // infallible malloc
+  channel->mFlags |= DATA_CHANNEL_FLAGS_SEND_DATA;
+  LOG(("Queued %u buffers (len=%u)", channel->mBufferedData.Length(), (unsigned) length));
   return 0;
 }
 
-class DataChannelBlobSendRunnable : public Runnable
+bool
+DataChannelConnection::SendMessage(DataChannel *aChannel,
+                                   const nsACString &aMsg, bool aIsBinary)
 {
-public:
-  DataChannelBlobSendRunnable(already_AddRefed<DataChannelConnection>& aConnection,
-                              uint16_t aStream)
-    : mConnection(aConnection)
-    , mStream(aStream) {}
+  ASSERT_WEBRTC(NS_IsMainThread());
+  // We really could allow this from other threads, so long as we deal with
+  // asynchronosity issues with channels closing, in particular access to
+  // mStreams, and issues with the association closing (access to mSocket).
 
-  ~DataChannelBlobSendRunnable() override
-  {
-    if (!NS_IsMainThread() && mConnection) {
-      MOZ_ASSERT(false);
-      // explicitly leak the connection if destroyed off mainthread
-      Unused << mConnection.forget().take();
-    }
+  const char *data = aMsg.BeginReading();
+  uint32_t left = aMsg.Length();
+
+  MutexAutoLock lock(mLock);
+  if (aChannel->mState == DataChannel::CLOSED ||
+      aChannel->mState == DataChannel::CLOSING) {
+    // Closed from the other side and the page does not know yet: lost like
+    // what was on its way.
+    return true;
+  }
+  if (!mSocket || aChannel->mStream == INVALID_STREAM) {
+    return false;
+  }
+  LOG(("Sending %s to stream %u: %u bytes", aIsBinary ? "binary" : "string",
+       aChannel->mStream, left));
+
+  if (!left) {
+    return SendMsgInternal(aChannel, "", 1, 0,
+                           aIsBinary ? DATA_CHANNEL_PPID_BINARY_EMPTY
+                                     : DATA_CHANNEL_PPID_DOMSTRING_EMPTY) >= 0;
   }
 
-  NS_IMETHOD Run() override
-  {
-    ASSERT_WEBRTC(NS_IsMainThread());
+  // One message is one message of SCTP where the other side said that it
+  // knows long ones. Others (and Mozilla's old engines) take it in parts, and
+  // so do we send what does not fit into the stack's buffer. Only a reliable
+  // and ordered channel can put parts together again.
+  uint32_t piece = left;
+  const uint32_t whole = mRemoteMaxIsKnown ? WEBRTC_DATACHANNEL_MAX_MESSAGE_SIZE_LOCAL
+                                           : DATA_CHANNEL_MAX_BINARY_FRAGMENT;
+  if (left > whole && aChannel->mPrPolicy == SCTP_PR_SCTP_NONE &&
+      !(aChannel->mFlags & DATA_CHANNEL_FLAGS_OUT_OF_ORDER_ALLOWED)) {
+    piece = DATA_CHANNEL_MAX_BINARY_FRAGMENT;
+  }
 
-    mConnection->SendBinaryMsg(mStream, mData);
-    mConnection = nullptr;
+  uint32_t sent = 0;
+  while (left) {
+    const uint32_t length = std::min(left, piece);
+    left -= length;
+    const uint32_t ppid =
+      left ? (aIsBinary ? DATA_CHANNEL_PPID_BINARY : DATA_CHANNEL_PPID_DOMSTRING)
+           : (aIsBinary ? DATA_CHANNEL_PPID_BINARY_LAST : DATA_CHANNEL_PPID_DOMSTRING_LAST);
+    const int32_t result = SendMsgInternal(aChannel, data, length, length, ppid);
+    if (result < 0) {
+      return false;
+    }
+    if (result) {
+      sent += length;
+    }
+    data += length;
+  }
+  SayBytesSent(aChannel, sent);
+  return true;
+}
+
+// Reads a blob on a thread for it, then goes back to the main thread
+class ReadBlobRunnable : public Runnable {
+public:
+  ReadBlobRunnable(DataChannel* aChannel, OutgoingMsg* aMessage,
+                   nsIInputStream* aBlob)
+    : mChannel(aChannel)
+    , mMessage(aMessage)
+    , mBlob(aBlob)
+    , mSucceeded(false)
+  {}
+
+  NS_IMETHOD Run() override {
+    if (NS_IsMainThread()) {
+      mChannel->BlobRead(mMessage, mSucceeded);
+      // Whichever thread lets go of us last, the channel (and with it the
+      // connection) is let go of here.
+      mChannel = nullptr;
+      return NS_OK;
+    }
+    uint64_t length;
+    mSucceeded = NS_SUCCEEDED(mBlob->Available(&length)) &&
+                 NS_SUCCEEDED(NS_ReadInputStreamToString(mBlob, mMessage->mData,
+                                                         length));
+    mBlob->Close();
+    mBlob = nullptr;
+    if (NS_FAILED(NS_DispatchToMainThread(this))) {
+      // Shutting down: rather leaked than let go of on this thread
+      Unused << mChannel.forget().take();
+    }
     return NS_OK;
   }
 
-  // explicitly public so we can avoid allocating twice and copying
-  nsCString mData;
-
 private:
-  // Note: we can be destroyed off the target thread, so be careful not to let this
-  // get Released()ed on the temp thread!
-  RefPtr<DataChannelConnection> mConnection;
-  uint16_t mStream;
+  RefPtr<DataChannel> mChannel;
+  RefPtr<OutgoingMsg> mMessage;
+  nsCOMPtr<nsIInputStream> mBlob;
+  bool mSucceeded;
 };
 
-void
-DataChannelConnection::ReadBlob(already_AddRefed<DataChannelConnection> aThis,
-                                uint16_t aStream, nsIInputStream* aBlob)
+nsresult
+DataChannelConnection::ReadBlob(DataChannel *aChannel, OutgoingMsg *aMessage,
+                                nsIInputStream *aBlob)
 {
-  // NOTE: 'aThis' has been forgotten by the caller to avoid releasing
-  // it off mainthread; if PeerConnectionImpl has released then we want
-  // ~DataChannelConnection() to run on MainThread
-
-  // XXX to do this safely, we must enqueue these atomically onto the
-  // output socket.  We need a sender thread(s?) to enqueue data into the
-  // socket and to avoid main-thread IO that might block.  Even on a
-  // background thread, we may not want to block on one stream's data.
-  // I.e. run non-blocking and service multiple channels.
-
-  // For now as a hack, send as a single blast of queued packets which may
-  // be deferred until buffer space is available.
-  uint64_t len;
-  nsCOMPtr<nsIThread> mainThread;
-  NS_GetMainThread(getter_AddRefs(mainThread));
-
-  // Must not let Dispatching it cause the DataChannelConnection to get
-  // released on the wrong thread.  Using WrapRunnable(RefPtr<DataChannelConnection>(aThis),...
-  // will occasionally cause aThis to get released on this thread.  Also, an explicit Runnable
-  // lets us avoid copying the blob data an extra time.
-  RefPtr<DataChannelBlobSendRunnable> runnable = new DataChannelBlobSendRunnable(aThis,
-                                                                                   aStream);
-  // avoid copying the blob data by passing the mData from the runnable
-  if (NS_FAILED(aBlob->Available(&len)) ||
-      NS_FAILED(NS_ReadInputStreamToString(aBlob, runnable->mData, len))) {
-    // Bug 966602:  Doesn't return an error to the caller via onerror.
-    // We must release DataChannelConnection on MainThread to avoid issues (bug 876167)
-    // aThis is now owned by the runnable; release it there
-    NS_ProxyRelease(mainThread, runnable.forget());
-    return;
+  ASSERT_WEBRTC(NS_IsMainThread());
+  if (!mInternalIOThread) {
+    nsresult rv = NS_NewThread(getter_AddRefs(mInternalIOThread));
+    if (NS_FAILED(rv)) {
+      return rv;
+    }
   }
-  aBlob->Close();
-  NS_DispatchToMainThread(runnable, NS_DISPATCH_NORMAL);
+  return mInternalIOThread->Dispatch(
+    do_AddRef(new ReadBlobRunnable(aChannel, aMessage, aBlob)),
+    NS_DISPATCH_NORMAL);
 }
 
 void
@@ -2443,31 +2483,6 @@ DataChannelConnection::GetStreamIds(std::vector<uint16_t>* aStreamList)
       aStreamList->push_back(mStreams[i]->mStream);
     }
   }
-}
-
-int32_t
-DataChannelConnection::SendMsgCommon(uint16_t stream, const nsACString &aMsg,
-                                     bool isBinary)
-{
-  ASSERT_WEBRTC(NS_IsMainThread());
-  // We really could allow this from other threads, so long as we deal with
-  // asynchronosity issues with channels closing, in particular access to
-  // mStreams, and issues with the association closing (access to mSocket).
-
-  const char *data = aMsg.BeginReading();
-  uint32_t len     = aMsg.Length();
-  DataChannel *channel;
-
-  LOG(("Sending %sto stream %u: %u bytes", isBinary ? "binary " : "", stream, len));
-  // XXX if we want more efficiency, translate flags once at open time
-  channel = mStreams[stream];
-  NS_ENSURE_TRUE(channel, 0);
-
-  if (isBinary)
-    return SendBinary(channel, data, len,
-                      DATA_CHANNEL_PPID_BINARY, DATA_CHANNEL_PPID_BINARY_LAST);
-  return SendBinary(channel, data, len,
-                    DATA_CHANNEL_PPID_DOMSTRING, DATA_CHANNEL_PPID_DOMSTRING_LAST);
 }
 
 void
@@ -2489,67 +2504,84 @@ DataChannelConnection::CloseInt(DataChannel *aChannel)
   LOG(("Connection %p/Channel %p: Closing stream %u",
        channel->mConnection.get(), channel.get(), channel->mStream));
   // re-test since it may have closed before the lock was grabbed
-  if (aChannel->mState == CLOSED || aChannel->mState == CLOSING) {
-    LOG(("Channel already closing/closed (%u)", aChannel->mState));
-    if (mState == CLOSED && channel->mStream != INVALID_STREAM) {
-      // called from CloseAll()
-      // we're not going to hang around waiting any more
-      mStreams[channel->mStream] = nullptr;
-    }
+  if (channel->mState == CLOSED) {
+    LOG(("Channel already closed"));
     return;
   }
-  aChannel->mBufferedData.Clear();
-  if (channel->mStream != INVALID_STREAM) {
-    ResetOutgoingStream(channel->mStream);
-    if (mState == CLOSED) { // called from CloseAll()
-      // Let resets accumulate then send all at once in CloseAll()
-      // we're not going to hang around waiting
-      mStreams[channel->mStream] = nullptr;
-    } else {
-      SendOutgoingStreamReset();
-    }
-  }
-  aChannel->mState = CLOSING;
-  if (mState == CLOSED) {
-    // we're not going to hang around waiting
+
+  if (channel->mFlags & DATA_CHANNEL_FLAGS_FINISH_OPEN) {
+    // It never came to a stream of its own, and must not get one now.
+    channel->mFlags &= ~DATA_CHANNEL_FLAGS_FINISH_OPEN;
+    RemovePending(channel);
     channel->StreamClosedLocked();
+    return;
   }
-  // At this point when we leave here, the object is a zombie held alive only by the DOM object
+
+  const bool all = mState == CLOSED; // called from CloseAll()
+  const bool ours = channel->mStream != INVALID_STREAM &&
+                    FindChannelByStream(channel->mStream) == channel;
+  if (all || !ours || (channel->mFlags & DATA_CHANNEL_FLAGS_SEND_REQ)) {
+    // We're not going to hang around waiting, or there is nothing to wait for.
+    channel->mBufferedData.Clear();
+    if (ours) {
+      if (all && channel->mState != CLOSING) {
+        // Resets accumulate and are sent all at once in CloseAll().
+        ResetOutgoingStream(channel->mStream);
+      }
+      mStreams[channel->mStream] = nullptr;
+    }
+    channel->StreamClosedLocked();
+    return;
+  }
+
+  if (channel->mState == CLOSING) {
+    LOG(("Channel already closing"));
+    return;
+  }
+  channel->mState = CLOSING;
+  if (channel->mBufferedData.IsEmpty()) {
+    // The stack itself sends what it has before the reset.
+    ResetOutgoingStream(channel->mStream);
+    SendOutgoingStreamReset();
+  } else {
+    channel->mFlags |= DATA_CHANNEL_FLAGS_RESET_WHEN_SENT;
+  }
+  // The answer to the reset closes it.
 }
 
 void DataChannelConnection::CloseAll()
 {
   LOG(("Closing all channels (connection %p)", (void*) this));
-  // Don't need to lock here
+  ASSERT_WEBRTC(NS_IsMainThread());
 
+  MutexAutoLock lock(mLock);
   // Make sure no more channels will be opened
-  {
-    MutexAutoLock lock(mLock);
-    mState = CLOSED;
-  }
+  mState = CLOSED;
 
   // Close current channels
   // If there are runnables, they hold a strong ref and keep the channel
   // and/or connection alive (even if in a CLOSED state)
   bool closed_some = false;
+  RefPtr<DataChannel> channel;
   for (uint32_t i = 0; i < mStreams.Length(); ++i) {
     if (mStreams[i]) {
-      mStreams[i]->Close();
+      channel = mStreams[i];
+      channel->mPageState = CLOSED;
+      CloseInt(channel);
       closed_some = true;
     }
   }
 
   // Clean up any pending opens for channels
-  RefPtr<DataChannel> channel;
   while (nullptr != (channel = dont_AddRef(static_cast<DataChannel *>(mPending.PopFront())))) {
     LOG(("closing pending channel %p, stream %u", channel.get(), channel->mStream));
-    channel->Close(); // also releases the ref on each iteration
+    channel->mPageState = CLOSED;
+    CloseInt(channel); // also releases the ref on each iteration
     closed_some = true;
   }
   // It's more efficient to let the Resets queue in shutdown and then
   // SendOutgoingStreamReset() here.
   if (closed_some) {
-    MutexAutoLock lock(mLock);
     SendOutgoingStreamReset();
   }
 }
@@ -2565,10 +2597,187 @@ DataChannel::~DataChannel()
 void
 DataChannel::Close()
 {
+  ASSERT_WEBRTC(NS_IsMainThread());
+  if (mPageState == CLOSING || mPageState == CLOSED) {
+    return;
+  }
+  mPageState = CLOSING;
+  if (!mOutgoing.IsEmpty()) {
+    // What the page sent before still goes out.
+    mCloseWhenSent = true;
+    return;
+  }
   if (mConnection) {
     // ensure we don't get deleted
     RefPtr<DataChannelConnection> connection(mConnection);
     connection->Close(this);
+  }
+}
+
+bool
+DataChannel::IsReliable() const
+{
+  return mPrPolicy == SCTP_PR_SCTP_NONE;
+}
+
+int32_t
+DataChannel::GetMaxPacketLifeTime() const
+{
+  return mPrPolicy == SCTP_PR_SCTP_TTL ?
+    static_cast<int32_t>(std::min<uint32_t>(mPrValue, UINT16_MAX)) : -1;
+}
+
+int32_t
+DataChannel::GetMaxRetransmits() const
+{
+  return mPrPolicy == SCTP_PR_SCTP_RTX ?
+    static_cast<int32_t>(std::min<uint32_t>(mPrValue, UINT16_MAX)) : -1;
+}
+
+nsresult
+DataChannel::SendMsg(const nsACString &aMsg, bool aIsBinary)
+{
+  ASSERT_WEBRTC(NS_IsMainThread());
+  const uint32_t length = aMsg.Length();
+
+  if (mPageState != OPEN || !mConnection) {
+    return NS_ERROR_DOM_INVALID_STATE_ERR;
+  }
+  // One long message is taken, more on top of a full queue is not.
+  if (mBufferedAmount &&
+      uint64_t(mBufferedAmount) + length > DATA_CHANNEL_MAX_BUFFERED) {
+    return NS_ERROR_DOM_OPERATION_ERR;
+  }
+
+  if (mOutgoing.IsEmpty()) {
+    if (!mConnection->SendMessage(this, aMsg, aIsBinary)) {
+      return NS_ERROR_DOM_OPERATION_ERR;
+    }
+  } else {
+    RefPtr<OutgoingMsg> message = new OutgoingMsg(length, aIsBinary, true);
+    if (!message->mData.Assign(aMsg, fallible)) {
+      return NS_ERROR_DOM_OPERATION_ERR;
+    }
+    mOutgoing.AppendElement(message);
+  }
+  mBufferedAmount += length;
+  return NS_OK;
+}
+
+nsresult
+DataChannel::SendBlob(nsIInputStream *aBlob, uint32_t aLength)
+{
+  ASSERT_WEBRTC(NS_IsMainThread());
+
+  if (mPageState != OPEN || !mConnection) {
+    return NS_ERROR_DOM_INVALID_STATE_ERR;
+  }
+  if (mBufferedAmount &&
+      uint64_t(mBufferedAmount) + aLength > DATA_CHANNEL_MAX_BUFFERED) {
+    return NS_ERROR_DOM_OPERATION_ERR;
+  }
+
+  RefPtr<OutgoingMsg> message = new OutgoingMsg(aLength, true, false);
+  if (NS_FAILED(mConnection->ReadBlob(this, message, aBlob))) {
+    return NS_ERROR_DOM_OPERATION_ERR;
+  }
+  mOutgoing.AppendElement(message);
+  mBufferedAmount += aLength;
+  return NS_OK;
+}
+
+void
+DataChannel::BlobRead(OutgoingMsg *aMessage, bool aSucceeded)
+{
+  ASSERT_WEBRTC(NS_IsMainThread());
+  if (mPageState == CLOSED || !mConnection) {
+    mOutgoing.Clear();
+    return;
+  }
+  if (!aSucceeded) {
+    // To go on without it would be to lose a message of a reliable channel.
+    LOG(("%p: a blob could not be read, closing", this));
+    mOutgoing.Clear();
+    if (mCloseWhenSent) {
+      mCloseWhenSent = false;
+      mPageState = OPEN;
+    }
+    Close();
+    return;
+  }
+  aMessage->mIsReady = true;
+  FlushOutgoing();
+}
+
+void
+DataChannel::FlushOutgoing()
+{
+  // ensure we don't get deleted
+  RefPtr<DataChannelConnection> connection(mConnection);
+  size_t done = 0;
+  for (; done < mOutgoing.Length() && mOutgoing[done]->mIsReady; ++done) {
+    OutgoingMsg* message = mOutgoing[done];
+    // A blob is counted as long as it said it was, and leaves as it was read.
+    mBufferedAmount += message->mData.Length();
+    mBufferedAmount -= std::min(mBufferedAmount, message->mLength);
+    if (!connection->SendMessage(this, message->mData, message->mIsBinary)) {
+      mBufferedAmount -= std::min(mBufferedAmount, message->mData.Length());
+    }
+  }
+  mOutgoing.RemoveElementsAt(0, done);
+
+  if (mOutgoing.IsEmpty() && mCloseWhenSent) {
+    mCloseWhenSent = false;
+    connection->Close(this);
+  }
+}
+
+bool
+DataChannel::Opened()
+{
+  ASSERT_WEBRTC(NS_IsMainThread());
+  if (mPageState == CONNECTING) {
+    mPageState = OPEN;
+  }
+  return mPageState == OPEN;
+}
+
+bool
+DataChannel::Closing()
+{
+  ASSERT_WEBRTC(NS_IsMainThread());
+  if (mPageState != CONNECTING && mPageState != OPEN) {
+    return false; // the page itself closed it
+  }
+  mPageState = CLOSING;
+  return true;
+}
+
+void
+DataChannel::Closed()
+{
+  ASSERT_WEBRTC(NS_IsMainThread());
+  mPageState = CLOSED;
+  mOutgoing.Clear();
+}
+
+void
+DataChannel::BytesSent(uint32_t aCount)
+{
+  ASSERT_WEBRTC(NS_IsMainThread());
+  const bool wasAbove = mBufferedAmount > mBufferedThreshold;
+  mBufferedAmount -= std::min(mBufferedAmount, aCount);
+
+  MutexAutoLock lock(mListenerLock);
+  if (!mListener) {
+    return;
+  }
+  if (!mBufferedAmount) {
+    // tell the DOM code in case this makes it available for GC
+    mListener->NotBuffered(mContext);
+  }
+  if (wasAbove && mBufferedAmount <= mBufferedThreshold) {
+    mListener->OnBufferLow(mContext);
   }
 }
 
@@ -2584,9 +2793,10 @@ DataChannel::StreamClosedLocked()
                 !mConnection->FindChannelByStream(mStream));
   mStream = INVALID_STREAM;
   mState = CLOSED;
-  NS_DispatchToMainThread(do_AddRef(new DataChannelOnMessageAvailable(
-                                      DataChannelOnMessageAvailable::ON_CHANNEL_CLOSED,
-                                      mConnection, this)));
+  // Not before the page was given the channel, and what came on it
+  SendOrQueue(do_AddRef(new DataChannelOnMessageAvailable(
+                          DataChannelOnMessageAvailable::ON_CHANNEL_CLOSED,
+                          mConnection, this)));
   // We leave mConnection live until the DOM releases us, to avoid races
 }
 
@@ -2605,53 +2815,36 @@ DataChannel::SetListener(DataChannelListener *aListener, nsISupports *aContext)
   mListener = aListener;
 }
 
-// May be called from another (i.e. Main) thread!
+// The page was given a channel the other side opened.
 void
 DataChannel::AppReady()
 {
-  ENSURE_DATACONNECTION;
+  ASSERT_WEBRTC(NS_IsMainThread());
+  if (!mConnection) {
+    return;
+  }
 
   MutexAutoLock lock(mConnection->mLock);
+  if (mReady) {
+    return;
+  }
 
   mReady = true;
   if (mState == WAITING_TO_OPEN) {
     mState = OPEN;
-    NS_DispatchToMainThread(do_AddRef(new DataChannelOnMessageAvailable(
-                              DataChannelOnMessageAvailable::ON_CHANNEL_OPEN, mConnection,
-                              this)));
-    for (uint32_t i = 0; i < mQueuedMessages.Length(); ++i) {
-      nsCOMPtr<nsIRunnable> runnable = mQueuedMessages[i];
-      MOZ_ASSERT(runnable);
-      NS_DispatchToMainThread(runnable);
-    }
-  } else {
-    NS_ASSERTION(mQueuedMessages.IsEmpty(), "Shouldn't have queued messages if not WAITING_TO_OPEN");
+  }
+  NS_DispatchToMainThread(do_AddRef(new DataChannelOnMessageAvailable(
+                            DataChannelOnMessageAvailable::ON_CHANNEL_OPEN, mConnection,
+                            this)));
+  for (uint32_t i = 0; i < mQueuedMessages.Length(); ++i) {
+    nsCOMPtr<nsIRunnable> runnable = mQueuedMessages[i];
+    MOZ_ASSERT(runnable);
+    NS_DispatchToMainThread(runnable);
   }
   mQueuedMessages.Clear();
   mQueuedMessages.Compact();
   // We never use it again...  We could even allocate the array in the odd
   // cases we need it.
-}
-
-uint32_t
-DataChannel::GetBufferedAmountLocked() const
-{
-  size_t buffered = 0;
-
-  for (auto& buffer : mBufferedData) {
-    buffered += buffer->mLength;
-  }
-  // XXX Note: per Michael Tuexen, there's no way to currently get the buffered
-  // amount from the SCTP stack for a single stream.  It is on their to-do
-  // list, and once we import a stack with support for that, we'll need to
-  // add it to what we buffer.  Also we'll need to ask for notification of a per-
-  // stream buffer-low event and merge that into the handling of buffer-low
-  // (the equivalent to TCP_NOTSENT_LOWAT on TCP sockets)
-
-  if (buffered > UINT32_MAX) { // paranoia - >4GB buffered is very very unlikely
-    buffered = UINT32_MAX;
-  }
-  return buffered;
 }
 
 uint32_t
@@ -2669,14 +2862,90 @@ DataChannel::SetBufferedAmountLowThreshold(uint32_t aThreshold)
 
 // Called with mLock locked!
 void
-DataChannel::SendOrQueue(DataChannelOnMessageAvailable *aMessage)
+DataChannel::SendOrQueue(already_AddRefed<DataChannelOnMessageAvailable> aMessage)
 {
-  if (!mReady &&
-      (mState == CONNECTING || mState == WAITING_TO_OPEN)) {
-    mQueuedMessages.AppendElement(aMessage);
+  mConnection->mLock.AssertCurrentThreadOwns();
+  RefPtr<DataChannelOnMessageAvailable> message(aMessage);
+  if (!mReady) {
+    mQueuedMessages.AppendElement(message);
   } else {
-    NS_DispatchToMainThread(aMessage);
+    NS_DispatchToMainThread(message.forget());
   }
+}
+
+NS_IMETHODIMP
+DataChannelOnMessageAvailable::Run()
+{
+  MOZ_ASSERT(NS_IsMainThread());
+
+  // Note: calling the listeners can indirectly cause the listeners to be
+  // made available for GC (by removing event listeners), especially for
+  // OnChannelClosed().  We hold a ref to the Channel and the listener
+  // while calling this.
+  switch (mType) {
+    case ON_BYTES_SENT:
+      mChannel->BytesSent(mLen);
+      break;
+    case ON_DATA:
+    case ON_CHANNEL_OPEN:
+    case ON_CHANNEL_CLOSING:
+    case ON_CHANNEL_CLOSED:
+      {
+        // The state changes even if nobody listens.
+        if (mType == ON_CHANNEL_CLOSED) {
+          mChannel->Closed();
+        } else if ((mType == ON_CHANNEL_OPEN && !mChannel->Opened()) ||
+                   (mType == ON_CHANNEL_CLOSING && !mChannel->Closing()) ||
+                   (mType == ON_DATA &&
+                    mChannel->GetReadyState() != DataChannel::OPEN)) {
+          break;
+        }
+
+        MutexAutoLock lock(mChannel->mListenerLock);
+        if (!mChannel->mListener) {
+          DATACHANNEL_LOG(("DataChannelOnMessageAvailable (%d) with null Listener!",mType));
+          return NS_OK;
+        }
+
+        switch (mType) {
+          case ON_DATA:
+            if (mLen < 0) {
+              mChannel->mListener->OnMessageAvailable(mChannel->mContext, mData);
+            } else {
+              mChannel->mListener->OnBinaryMessageAvailable(mChannel->mContext, mData);
+            }
+            break;
+          case ON_CHANNEL_OPEN:
+            mChannel->mListener->OnChannelConnected(mChannel->mContext);
+            break;
+          case ON_CHANNEL_CLOSING:
+            mChannel->mListener->OnChannelClosing(mChannel->mContext);
+            break;
+          case ON_CHANNEL_CLOSED:
+            mChannel->mListener->OnChannelClosed(mChannel->mContext);
+            break;
+        }
+        break;
+      }
+    case ON_DISCONNECTED:
+      // If we've disconnected, make sure we close all the streams - from mainthread!
+      mConnection->CloseAll();
+      break;
+    case ON_CHANNEL_CREATED:
+      // WeakPtr - only used/modified/nulled from MainThread so we can use a WeakPtr here
+      if (!mConnection->mListener) {
+        DATACHANNEL_LOG(("DataChannelOnMessageAvailable (%d) with null Listener",mType));
+        // Nobody will: what waits for the page holds the channel.
+        mChannel->AppReady();
+        break;
+      }
+      // important to give it an already_AddRefed pointer!
+      mConnection->mListener->NotifyDataChannel(mChannel.forget());
+      break;
+    case ON_CONNECTION:
+      break;
+  }
+  return NS_OK;
 }
 
 } // namespace mozilla

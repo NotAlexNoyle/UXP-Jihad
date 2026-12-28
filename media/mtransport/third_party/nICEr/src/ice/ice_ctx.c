@@ -130,6 +130,7 @@ int nr_ice_ctx_set_stun_servers(nr_ice_ctx *ctx,nr_ice_stun_server *servers,int 
 
     if(ctx->stun_servers){
       RFREE(ctx->stun_servers);
+      ctx->stun_servers=0;
       ctx->stun_server_ct=0;
     }
 
@@ -151,7 +152,15 @@ int nr_ice_ctx_set_turn_servers(nr_ice_ctx *ctx,nr_ice_turn_server *servers,int 
     int _status;
 
     if(ctx->turn_servers){
+      int i;
+
+      /* (what ToNicerTurnStruct or the copy below made for this list) */
+      for(i=0;i<ctx->turn_server_ct;i++){
+        RFREE(ctx->turn_servers[i].username);
+        r_data_destroy(&ctx->turn_servers[i].password);
+      }
       RFREE(ctx->turn_servers);
+      ctx->turn_servers=0;
       ctx->turn_server_ct=0;
     }
 

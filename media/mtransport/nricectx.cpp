@@ -746,9 +746,6 @@ nsresult NrIceCtx::SetPolicy(Policy policy) {
 
 nsresult NrIceCtx::SetStunServers(const std::vector<NrIceStunServer>&
                                   stun_servers) {
-  if (stun_servers.empty())
-    return NS_OK;
-
   auto servers = MakeUnique<nr_ice_stun_server[]>(stun_servers.size());
 
   for (size_t i=0; i < stun_servers.size(); ++i) {
@@ -772,9 +769,6 @@ nsresult NrIceCtx::SetStunServers(const std::vector<NrIceStunServer>&
 // Could we do a template or something?
 nsresult NrIceCtx::SetTurnServers(const std::vector<NrIceTurnServer>&
                                   turn_servers) {
-  if (turn_servers.empty())
-    return NS_OK;
-
   auto servers = MakeUnique<nr_ice_turn_server[]>(turn_servers.size());
 
   for (size_t i=0; i < turn_servers.size(); ++i) {
@@ -790,8 +784,6 @@ nsresult NrIceCtx::SetTurnServers(const std::vector<NrIceTurnServer>&
     MOZ_MTLOG(ML_ERROR, "Couldn't set TURN server for '" << name_ << "'");
     return NS_ERROR_FAILURE;
   }
-
-  // TODO(ekr@rtfm.com): This leaks the username/password. Need to free that.
 
   return NS_OK;
 }

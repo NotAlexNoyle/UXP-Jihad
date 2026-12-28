@@ -58,13 +58,16 @@ public:
   {
   public:
     virtual void PrincipalChanged() = 0;
+    // The source has (no) media to give for now
+    virtual void MutedChanged(bool aMuted) {}
   };
 
   MediaStreamTrackSource(nsIPrincipal* aPrincipal,
                          const nsString& aLabel)
     : mPrincipal(aPrincipal),
       mLabel(aLabel),
-      mStopped(false)
+      mStopped(false),
+      mMuted(false)
   {
     MOZ_COUNT_CTOR(MediaStreamTrackSource);
   }
@@ -138,6 +141,14 @@ public:
   virtual void Stop() = 0;
 
   /**
+   * A source that is muted has no media to give, for a reason of its own: a
+   * track of the far side of a call before anything has come, say. Every
+   * live track of it fires "mute" or "unmute" when that changes.
+   */
+  bool Muted() const { return mMuted; }
+  void SetMuted(bool aMuted);
+
+  /**
    * Called by each MediaStreamTrack clone on initialization.
    */
   void RegisterSink(Sink* aSink)
@@ -192,6 +203,8 @@ protected:
   // True if all MediaStreamTrack users have unregistered from this source and
   // Stop() has been called.
   bool mStopped;
+
+  bool mMuted;
 };
 
 /**
@@ -296,6 +309,13 @@ public:
 
   IMPL_EVENT_HANDLER(ended)
 
+  bool Muted() const { return mMuted; }
+  void SetSourceMuted(bool aMuted) { GetSource().SetMuted(aMuted); }
+  EventHandlerNonNull* GetOnmute();
+  void SetOnmute(EventHandlerNonNull* aCallback);
+  EventHandlerNonNull* GetOnunmute();
+  void SetOnunmute(EventHandlerNonNull* aCallback);
+
   /**
    * Convenience (and legacy) method for when ready state is "ended".
    */
@@ -359,6 +379,7 @@ public:
 
   // Implementation of MediaStreamTrackSource::Sink
   void PrincipalChanged() override;
+  void MutedChanged(bool aMuted) override;
 
   /**
    * Add a PrincipalChangeObserver to this track.
@@ -472,6 +493,7 @@ protected:
   nsString mID;
   MediaStreamTrackState mReadyState;
   bool mEnabled;
+  bool mMuted;
   dom::MediaTrackConstraints mConstraints;
 };
 

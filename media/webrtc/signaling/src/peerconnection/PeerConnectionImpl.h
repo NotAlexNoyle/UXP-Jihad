@@ -13,6 +13,7 @@
 
 #include "prlock.h"
 #include "mozilla/RefPtr.h"
+#include "mozilla/dom/Nullable.h"
 #include "nsWeakPtr.h"
 #include "nsAutoPtr.h"
 #include "nsIWeakReferenceUtils.h" // for the definition of nsWeakPtr
@@ -262,7 +263,9 @@ public:
     kInvalidSessionDescription        = 5,
     kIncompatibleSessionDescription   = 6,
     kIncompatibleMediaStreamTrack     = 8,
-    kInternalError                    = 9
+    kInternalError                    = 9,
+    kInvalidModification              = 10,
+    kInvalidAccess                    = 11
   };
 
   NS_DECL_THREADSAFE_ISUPPORTS
@@ -384,7 +387,6 @@ public:
     rv = SetLocalDescription(aAction, NS_ConvertUTF16toUTF8(aSDP).get());
   }
 
-  void FireOnTrackEvents(RefPtr<PeerConnectionObserver>& aPco);
 
   NS_IMETHODIMP SetRemoteDescription (int32_t aAction, const char* aSDP);
 
@@ -399,15 +401,26 @@ public:
     rv = GetStats(aSelector);
   }
 
+  // (the section by its mid or, without one, by its index; neither: all)
   NS_IMETHODIMP AddIceCandidate(const char* aCandidate, const char* aMid,
-                                unsigned short aLevel);
+                                const char* aUfrag,
+                                const dom::Nullable<unsigned short>& aLevel);
 
   void AddIceCandidate(const nsAString& aCandidate, const nsAString& aMid,
-                       unsigned short aLevel, ErrorResult &rv)
+                       const nsAString& aUfrag,
+                       const dom::Nullable<unsigned short>& aLevel,
+                       ErrorResult &rv)
   {
     rv = AddIceCandidate(NS_ConvertUTF16toUTF8(aCandidate).get(),
-                         NS_ConvertUTF16toUTF8(aMid).get(), aLevel);
+                         NS_ConvertUTF16toUTF8(aMid).get(),
+                         NS_ConvertUTF16toUTF8(aUfrag).get(), aLevel);
   }
+
+#ifndef MOZILLA_EXTERNAL_LINKAGE
+  // Servers and policy for what is gathered from now on
+  void SetConfiguration(const RTCConfiguration& aConfiguration,
+                        ErrorResult& rv);
+#endif
 
   NS_IMETHODIMP CloseStreams();
 

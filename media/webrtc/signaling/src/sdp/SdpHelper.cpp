@@ -13,6 +13,7 @@
 #include "prprf.h"
 
 #include <string.h>
+#include <algorithm>
 #include <set>
 
 namespace mozilla {
@@ -290,13 +291,25 @@ SdpHelper::GetMidFromLevel(const Sdp& sdp,
 nsresult
 SdpHelper::AddCandidateToSdp(Sdp* sdp,
                              const std::string& candidateUntrimmed,
-                             const std::string& mid,
-                             uint16_t level)
+                             uint16_t level,
+                             const std::string& ufrag)
 {
 
   if (level >= sdp->GetMediaSectionCount()) {
     SDP_SET_ERROR("Index " << level << " out of range");
     return NS_ERROR_INVALID_ARG;
+  }
+
+  SdpMediaSection* msection = &(sdp->GetMediaSection(level));
+  if (!HasUfrag(*msection, ufrag)) {
+    SDP_SET_ERROR("Unknown ufrag (" << ufrag << ")");
+    return NS_ERROR_INVALID_ARG;
+  }
+
+  if (candidateUntrimmed.empty()) {
+    msection->GetAttributeList().SetAttribute(
+        new SdpFlagAttribute(SdpAttribute::kEndOfCandidatesAttribute));
+    return NS_OK;
   }
 
   // Trim off '[a=]candidate:'
@@ -308,33 +321,6 @@ SdpHelper::AddCandidateToSdp(Sdp* sdp,
   ++begin;
 
   std::string candidate = candidateUntrimmed.substr(begin);
-
-  // https://tools.ietf.org/html/draft-ietf-rtcweb-jsep-11#section-3.4.2.1
-  // Implementations receiving an ICE Candidate object MUST use the MID if
-  // present, or the m= line index, if not (as it could have come from a
-  // non-JSEP endpoint). (bug 1095793)
-  SdpMediaSection* msection = 0;
-  if (!mid.empty()) {
-    // FindMsectionByMid could return nullptr
-    msection = FindMsectionByMid(*sdp, mid);
-
-    // Check to make sure mid matches what we'd get by
-    // looking up the m= line using the level. (mjf)
-    std::string checkMid;
-    nsresult rv = GetMidFromLevel(*sdp, level, &checkMid);
-    if (NS_FAILED(rv)) {
-      return rv;
-    }
-    if (mid != checkMid) {
-      SDP_SET_ERROR("Mismatch between mid and level - \"" << mid
-                     << "\" is not the mid for level " << level
-                     << "; \"" << checkMid << "\" is");
-      return NS_ERROR_INVALID_ARG;
-    }
-  }
-  if (!msection) {
-    msection = &(sdp->GetMediaSection(level));
-  }
 
   SdpAttributeList& attrList = msection->GetAttributeList();
 
@@ -353,6 +339,61 @@ SdpHelper::AddCandidateToSdp(Sdp* sdp,
   attrList.SetAttribute(candidates.release());
 
   return NS_OK;
+}
+
+bool
+SdpHelper::HasUfrag(const SdpMediaSection& msection,
+                    const std::string& ufrag) const
+{
+  const SdpAttributeList& attrs(msection.GetAttributeList());
+  return ufrag.empty() ||
+         (attrs.HasAttribute(SdpAttribute::kIceUfragAttribute, true) &&
+          attrs.GetIceUfrag() == ufrag);
+}
+
+void
+SdpHelper::InheritBundledTransport(Sdp* sdp)
+{
+  std::vector<SdpGroupAttributeList::Group> bundleGroups;
+  GetBundleGroups(*sdp, &bundleGroups);
+
+  for (const SdpGroupAttributeList::Group& group : bundleGroups) {
+    const SdpMediaSection* master =
+      group.tags.empty() ? nullptr : FindMsectionByMid(*sdp, group.tags[0]);
+    if (!master || MsectionIsDisabled(*master)) {
+      continue; // (GetBundledMids has the words for these)
+    }
+    const SdpAttributeList& from(master->GetAttributeList());
+
+    for (const std::string& mid : group.tags) {
+      SdpMediaSection* msection = FindMsectionByMid(*sdp, mid);
+      if (!msection || msection == master || MsectionIsDisabled(*msection)) {
+        continue;
+      }
+      SdpAttributeList& to(msection->GetAttributeList());
+      auto lacks = [&](SdpAttribute::AttributeType type) {
+        return !to.HasAttribute(type, true) && from.HasAttribute(type, true);
+      };
+      if (lacks(SdpAttribute::kIceUfragAttribute) &&
+          !to.HasAttribute(SdpAttribute::kIcePwdAttribute, true) &&
+          from.HasAttribute(SdpAttribute::kIcePwdAttribute, true)) {
+        to.SetAttribute(new SdpStringAttribute(SdpAttribute::kIceUfragAttribute,
+                                               from.GetIceUfrag()));
+        to.SetAttribute(new SdpStringAttribute(SdpAttribute::kIcePwdAttribute,
+                                               from.GetIcePwd()));
+      }
+      if (lacks(SdpAttribute::kFingerprintAttribute)) {
+        to.SetAttribute(new SdpFingerprintAttributeList(from.GetFingerprint()));
+      }
+      if (lacks(SdpAttribute::kSetupAttribute)) {
+        to.SetAttribute(new SdpSetupAttribute(from.GetSetup().mRole));
+      }
+      if (lacks(SdpAttribute::kRtcpMuxAttribute) &&
+          HasRtcp(msection->GetProtocol())) {
+        to.SetAttribute(new SdpFlagAttribute(SdpAttribute::kRtcpMuxAttribute));
+      }
+    }
+  }
 }
 
 void
@@ -457,60 +498,28 @@ SdpHelper::GetIdsFromMsid(const Sdp& sdp,
                           std::vector<std::string>* streamIds,
                           std::string* trackId)
 {
-  if (!sdp.GetAttributeList().HasAttribute(
-        SdpAttribute::kMsidSemanticAttribute)) {
-    return NS_ERROR_NOT_AVAILABLE;
-  }
-
-  auto& msidSemantics = sdp.GetAttributeList().GetMsidSemantic().mMsidSemantics;
+  // (As Mozilla had it later: whatever a=msid-semantic says or whether it is
+  // there, and no quarrel over the ids of tracks, which nobody needs.)
   std::vector<SdpMsidAttributeList::Msid> allMsids;
   nsresult rv = GetMsids(msection, &allMsids);
   NS_ENSURE_SUCCESS(rv, rv);
 
-  bool allMsidsAreWebrtc = false;
-  std::set<std::string> webrtcMsids;
-
-  for (auto i = msidSemantics.begin(); i != msidSemantics.end(); ++i) {
-    if (i->semantic == "WMS") {
-      for (auto j = i->msids.begin(); j != i->msids.end(); ++j) {
-        if (*j == "*") {
-          allMsidsAreWebrtc = true;
-        } else {
-          webrtcMsids.insert(*j);
-        }
-      }
-      break;
-    }
-  }
-
-  bool found = false;
-
-  for (auto i = allMsids.begin(); i != allMsids.end(); ++i) {
-    if (allMsidsAreWebrtc || webrtcMsids.count(i->identifier)) {
-      if (i->appdata.empty()) {
-        SDP_SET_ERROR("Invalid webrtc msid at level " << msection.GetLevel()
-                       << ": Missing track id.");
-        return NS_ERROR_INVALID_ARG;
-      }
-      if (!found) {
-        *trackId = i->appdata;
-        streamIds->clear();
-        found = true;
-      } else if ((*trackId != i->appdata)) {
-        SDP_SET_ERROR("Found multiple different webrtc track ids in m-section "
-                       << msection.GetLevel() << ". The behavior here is "
-                       "undefined.");
-        return NS_ERROR_INVALID_ARG;
-      }
-      // "-" means no stream, see draft-ietf-mmusic-msid
-      if (i->identifier != "-") {
-        streamIds->push_back(i->identifier);
-      }
-    }
-  }
-
-  if (!found) {
+  if (allMsids.empty()) {
     return NS_ERROR_NOT_AVAILABLE;
+  }
+
+  streamIds->clear();
+  bool named = false;
+  for (const auto& msid : allMsids) {
+    if (!named && !msid.appdata.empty()) {
+      *trackId = msid.appdata;
+      named = true;
+    }
+    // "-" means no stream, see draft-ietf-mmusic-msid
+    if (msid.identifier != "-" &&
+        !std::count(streamIds->begin(), streamIds->end(), msid.identifier)) {
+      streamIds->push_back(msid.identifier);
+    }
   }
 
   return NS_OK;

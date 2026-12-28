@@ -14,7 +14,11 @@ class RemoteTrackSource : public dom::MediaStreamTrackSource
 {
 public:
   explicit RemoteTrackSource(nsIPrincipal* aPrincipal, const nsString& aLabel)
-    : dom::MediaStreamTrackSource(aPrincipal, aLabel) {}
+    : dom::MediaStreamTrackSource(aPrincipal, aLabel)
+  {
+    // Spec says remote tracks start out muted.
+    mMuted = true;
+  }
 
   dom::MediaSourceEnum GetMediaSource() const override
   {

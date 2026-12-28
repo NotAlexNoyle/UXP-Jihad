@@ -77,6 +77,10 @@ class PeerConnectionMedia : public sigslot::has_slots<> {
   nsresult Init(const std::vector<NrIceStunServer>& stun_servers,
                 const std::vector<NrIceTurnServer>& turn_servers,
                 NrIceCtx::Policy policy);
+  // What the next gathering goes by; what is found already stays.
+  void SetIceServers(const std::vector<NrIceStunServer>& stun_servers,
+                     const std::vector<NrIceTurnServer>& turn_servers,
+                     NrIceCtx::Policy policy);
   // WARNING: This destroys the object!
   void SelfDestruct();
 
@@ -275,6 +279,10 @@ class PeerConnectionMedia : public sigslot::has_slots<> {
   bool PageMayKnowAddresses() const;
 
   void ConnectSignals(NrIceCtx *aCtx, NrIceCtx *aOldCtx=nullptr);
+
+  void SetIceServers_s(const std::vector<NrIceStunServer>& stun_servers,
+                       const std::vector<NrIceTurnServer>& turn_servers,
+                       NrIceCtx::Policy policy);
 
   // Process a trickle ICE candidate.
   void AddIceCandidate_s(const std::string& aCandidate, const std::string& aMid,

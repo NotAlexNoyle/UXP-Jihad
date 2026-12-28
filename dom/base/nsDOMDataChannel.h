@@ -9,6 +9,7 @@
 #include "mozilla/Attributes.h"
 #include "mozilla/DOMEventTargetHelper.h"
 #include "mozilla/dom/DataChannelBinding.h"
+#include "mozilla/dom/Nullable.h"
 #include "mozilla/dom/TypedArray.h"
 #include "mozilla/net/DataChannelListener.h"
 #include "nsIDOMDataChannel.h"
@@ -61,6 +62,8 @@ public:
   void SetBufferedAmountLowThreshold(uint32_t aThreshold);
   IMPL_EVENT_HANDLER(open)
   IMPL_EVENT_HANDLER(error)
+  mozilla::dom::EventHandlerNonNull* GetOnclosing();
+  void SetOnclosing(mozilla::dom::EventHandlerNonNull* aCallback);
   IMPL_EVENT_HANDLER(close)
   // Uses XPIDL Close.
   IMPL_EVENT_HANDLER(message)
@@ -83,7 +86,10 @@ public:
 
   // Uses XPIDL GetProtocol.
   bool Ordered() const;
-  uint16_t Id() const;
+  mozilla::dom::Nullable<uint16_t> GetMaxPacketLifeTime() const;
+  mozilla::dom::Nullable<uint16_t> GetMaxRetransmits() const;
+  bool Negotiated() const;
+  mozilla::dom::Nullable<uint16_t> GetId() const;
 
   nsresult
   DoOnMessageAvailable(const nsACString& aMessage, bool aBinary);
@@ -98,6 +104,9 @@ public:
 
   virtual nsresult
   OnChannelConnected(nsISupports* aContext) override;
+
+  virtual nsresult
+  OnChannelClosing(nsISupports* aContext) override;
 
   virtual nsresult
   OnChannelClosed(nsISupports* aContext) override;
@@ -125,6 +134,8 @@ protected:
 private:
   void Send(nsIInputStream* aMsgStream, const nsACString& aMsgString,
             uint32_t aMsgLength, bool aIsBinary, mozilla::ErrorResult& aRv);
+  void SendBuffer(const uint8_t* aData, uint32_t aLength,
+                  mozilla::ErrorResult& aRv);
 
   // to keep us alive while we have listeners
   RefPtr<nsDOMDataChannel> mSelfRef;

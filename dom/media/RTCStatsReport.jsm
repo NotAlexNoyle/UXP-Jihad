@@ -8,7 +8,7 @@ this.EXPORTED_SYMBOLS = ["convertToRTCStatsReport"];
 
 function convertToRTCStatsReport(dict) {
   function appendStats(stats, report) {
-    stats.forEach(function(stat) {
+    (stats || []).forEach(function(stat) {
         report[stat.id] = stat;
       });
   }
@@ -22,6 +22,9 @@ function convertToRTCStatsReport(dict) {
   appendStats(dict.iceCandidatePairStats, report);
   appendStats(dict.iceCandidateStats, report);
   appendStats(dict.codecStats, report);
+  // The connection itself
+  report["peer-connection"] = { id: "peer-connection", type: "peer-connection",
+                                timestamp: Date.now() };
   return report;
 }
 

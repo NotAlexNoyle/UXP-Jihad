@@ -49,14 +49,14 @@ enum RTCPeerConnectionState {
 
 dictionary RTCDataChannelInit {
   boolean        ordered = true;
+  [EnforceRange]
   unsigned short maxPacketLifeTime;
+  [EnforceRange]
   unsigned short maxRetransmits;
-  DOMString      protocol = "";
+  USVString      protocol = "";
   boolean        negotiated = false;
+  [EnforceRange]
   unsigned short id;
-
-  // These are deprecated due to renaming in the spec, but still supported for Fx53
-  unsigned short maxRetransmitTime;
 };
 
 dictionary RTCOfferAnswerOptions {
@@ -67,8 +67,8 @@ dictionary RTCAnswerOptions : RTCOfferAnswerOptions {
 };
 
 dictionary RTCOfferOptions : RTCOfferAnswerOptions {
-  long    offerToReceiveVideo;
-  long    offerToReceiveAudio;
+  boolean offerToReceiveVideo;
+  boolean offerToReceiveAudio;
   boolean iceRestart = false;
 };
 
@@ -112,6 +112,7 @@ interface RTCPeerConnection : EventTarget  {
   attribute DOMString id;
 
   RTCConfiguration      getConfiguration ();
+  void                  setConfiguration (optional RTCConfiguration configuration);
   [UnsafeInPrerendering, Deprecated="RTCPeerConnectionGetStreams"]
   sequence<MediaStream> getLocalStreams ();
   [UnsafeInPrerendering, Deprecated="RTCPeerConnectionGetStreams"]
@@ -151,7 +152,7 @@ interface RTCPeerConnection : EventTarget  {
   Promise<RTCStatsReport> getStats (optional MediaStreamTrack? selector);
 
   // Data channel.
-  RTCDataChannel createDataChannel (DOMString label,
+  RTCDataChannel createDataChannel (USVString label,
                                     optional RTCDataChannelInit dataChannelDict);
   attribute EventHandler ondatachannel;
 };

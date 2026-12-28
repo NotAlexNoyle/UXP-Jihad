@@ -242,29 +242,38 @@ class RTCIceCandidate {
                           address: null, protocol: null, port: null,
                           type: null, tcpType: null, relatedAddress: null,
                           relatedPort: null }, dict);
-    // RFC 8839 5.1: the line's parts, in their order
-    let m = /^(?:a=)?candidate:(\S+) (\d+) (\w+) (\d+) (\S+) (\d+) typ (\w+)(.*)$/
+    // RFC 8839 5.1 and RFC 6544 4.5: the line's parts, in their order. One
+    // that does not keep to them says nothing here.
+    let m = new RegExp("^candidate:([A-Za-z0-9+/]{1,32}) ([0-9]{1,3}) (udp|tcp) " +
+                       "([0-9]{1,10}) (\\S+) ([0-9]{1,5}) " +
+                       "typ (host|srflx|prflx|relay)" +
+                       "(?: raddr (\\S+) rport ([0-9]{1,5}))?" +
+                       "(?: tcptype (active|passive|so))?(?: \\S+ \\S+)*$", "i")
             .exec(dict.candidate);
-    if (!m || !["host", "srflx", "prflx", "relay"].includes(m[7]) ||
-        !["udp", "tcp"].includes(m[3].toLowerCase())) {
+    if (!m) {
       return;
     }
-    let more = name => {
-      let found = new RegExp(" " + name + " (\\S+)").exec(m[8]);
-      return found && found[1];
-    };
-    this.foundation = m[1];
-    this.component = { 1: "rtp", 2: "rtcp" }[m[2]] || null;
-    this.protocol = m[3].toLowerCase();
-    this.priority = Number(m[4]);
-    this.address = m[5];
-    this.port = Number(m[6]);
-    this.type = m[7];
-    this.relatedAddress = more("raddr");
-    this.relatedPort = more("rport") && Number(more("rport"));
-    let tcp = more("tcptype");
-    this.tcpType = ["active", "passive", "so"].includes(tcp) ? tcp : null;
-    this.usernameFragment = dict.usernameFragment || more("ufrag");
+    let [, foundation, component, protocol, priority, address, port, type,
+         relatedAddress, relatedPort, tcpType] = m;
+    [protocol, type] = [protocol.toLowerCase(), type.toLowerCase()];
+    if (component < 1 || component > 256 || priority < 1 ||
+        priority > 0x7FFFFFFF || port > 65535 || relatedPort > 65535 ||
+        (type != "host" && !relatedAddress) ||
+        (protocol == "tcp" && type != "relay" && !tcpType)) {
+      return;
+    }
+    Object.assign(this, {
+      foundation,
+      component: { 1: "rtp", 2: "rtcp" }[component] || null,
+      protocol,
+      priority: Number(priority),
+      address,
+      port: Number(port),
+      type,
+      relatedAddress: relatedAddress || null,
+      relatedPort: relatedPort ? Number(relatedPort) : null,
+      tcpType: protocol == "tcp" && tcpType ? tcpType.toLowerCase() : null
+    });
   }
 
   toJSON() {
@@ -389,13 +398,21 @@ setupPrototype(RTCStatsReport, {
 class RTCPeerConnection {
   constructor() {
     this._receiveStreams = new Map();
+    // Used to fire onaddstream, remove when we don't do that anymore.
+    this._newStreams = [];
     this._transceivers = [];
 
     this._pc = null;
     this._closed = false;
 
-    this._localType = null;
-    this._remoteType = null;
+    // What waits for its turn, the running one first
+    this._operations = [];
+    this._updateNegotiationNeededOnEmptyChain = false;
+    this._statsChain = Promise.resolve();
+
+    // Whether the current descriptions were made by an offer of ours
+    this._weOffered = false;
+    this._descriptions = {};
     // http://rtcweb-wg.github.io/jsep/#rfc.section.4.1.9
     // canTrickle == null means unknown; when a remote description is received it
     // is set to true or false based on the presence of the "trickle" ice-option
@@ -407,6 +424,8 @@ class RTCPeerConnection {
 
     // restartIce(): the credentials an offer is to replace
     this._ufragsToReplace = [];
+    // The same for new servers or another policy, which ask for no offer
+    this._ufragsToRenew = [];
 
     this._hasStunServer = this._hasTurnServer = false;
     this._iceGatheredRelayCandidates = false;
@@ -423,36 +442,12 @@ class RTCPeerConnection {
   __init(rtcConfig) {
     this._winID = this._win.QueryInterface(Ci.nsIInterfaceRequestor)
     .getInterface(Ci.nsIDOMWindowUtils).currentInnerWindowID;
-    // TODO: Update this code once we support pc.setConfiguration, to track
-    // setting from content independently from pref (Bug 1181768).
-    if (rtcConfig.iceTransportPolicy == "all" &&
-        Services.prefs.getBoolPref("media.peerconnection.ice.relay_only")) {
-      rtcConfig.iceTransportPolicy = "relay";
-    }
-    this._config = Object.assign({}, rtcConfig);
-
-    if (!rtcConfig.iceServers ||
-        !Services.prefs.getBoolPref("media.peerconnection.use_document_iceservers")) {
-      try {
-         rtcConfig.iceServers =
-           JSON.parse(Services.prefs.getCharPref("media.peerconnection.default_iceservers") || "[]");
-      } catch (e) {
-        this.logWarning(
-            "Ignoring invalid media.peerconnection.default_iceservers in about:config");
-        rtcConfig.iceServers = [];
-      }
-      try {
-        this._mustValidateRTCConfiguration(rtcConfig,
-            "Ignoring invalid media.peerconnection.default_iceservers in about:config");
-      } catch (e) {
-        this.logWarning(e.message);
-        rtcConfig.iceServers = [];
-      }
-    } else {
-      // This gets executed in the typical case when iceServers
-      // are passed in through the web page.
-      this._mustValidateRTCConfiguration(rtcConfig,
+    this._config = this._readConfiguration(rtcConfig,
         "RTCPeerConnection constructor passed invalid RTCConfiguration");
+    if (this._config.certificates.some(c => c.expires <= Date.now())) {
+      throw new this._win.DOMException(
+          "Unable to create RTCPeerConnection with an expired certificate",
+          "InvalidAccessError");
     }
     var principal = Cu.getWebIDLCallerPrincipal();
     this._isChrome = Services.scriptSecurityManager.isSystemPrincipal(principal);
@@ -480,8 +475,6 @@ class RTCPeerConnection {
     this.makeGetterSetterEH("onidpvalidationerror");
 
     this._pc = new this._win.PeerConnectionImpl();
-    this._operationsChain = this._win.Promise.resolve();
-
     this.__DOM_IMPL__._innerObject = this;
     this._observer = new this._win.PeerConnectionObserver(this.__DOM_IMPL__);
 
@@ -497,10 +490,11 @@ class RTCPeerConnection {
     // Add a reference to the PeerConnection to global list (before init).
     _globalPCList.addPC(this);
 
-    this._impl.initialize(this._observer, this._win, rtcConfig,
+    this._impl.initialize(this._observer, this._win,
+                          this._configurationInUse(this._config),
                           Services.tm.currentThread);
 
-    this._certificateReady = this._initCertificate(rtcConfig.certificates);
+    this._certificateReady = this._initCertificate(this._config.certificates[0]);
     this._initIdp();
     _globalPCList.notifyLifecycleObservers(this, "initialized");
   }
@@ -515,25 +509,54 @@ class RTCPeerConnection {
   }
 
   getConfiguration() {
-    return this._config;
+    // (the page may do with it what it likes)
+    return Object.assign({}, this._config, {
+      iceServers: this._config.iceServers.map(
+        server => Object.assign({}, server, { urls: [...server.urls] })),
+      certificates: [...this._config.certificates]
+    });
   }
 
-  async _initCertificate(certificates = []) {
-    let certificate;
-    if (certificates.length > 1) {
-      throw new this._win.DOMException(
-        "RTCPeerConnection does not currently support multiple certificates",
-        "NotSupportedError");
+  // https://w3c.github.io/webrtc-pc/#dom-rtcpeerconnection-setconfiguration
+  setConfiguration(rtcConfig) {
+    this._checkClosed();
+    let old = this._config;
+    let config = this._readConfiguration(rtcConfig,
+        "setConfiguration passed invalid RTCConfiguration");
+    let refuse = name => {
+      throw new this._win.DOMException(name + " cannot be changed any more",
+                                       "InvalidModificationError");
+    };
+    if (rtcConfig.peerIdentity && config.peerIdentity != old.peerIdentity) {
+      refuse("peerIdentity");
     }
-    if (certificates.length) {
-      certificate = certificates.find(c => c.expires > Date.now());
-      if (!certificate) {
-        throw new this._win.DOMException(
-          "Unable to create RTCPeerConnection with an expired certificate",
-          "InvalidParameterError");
-      }
+    if (rtcConfig.certificates &&
+        (config.certificates.length != old.certificates.length ||
+         config.certificates.some((c, i) => c != old.certificates[i]))) {
+      refuse("certificates");
     }
+    if (config.bundlePolicy != old.bundlePolicy) {
+      refuse("bundlePolicy");
+    }
+    if (config.iceCandidatePoolSize != old.iceCandidatePoolSize &&
+        this.localDescription) {
+      refuse("iceCandidatePoolSize");
+    }
+    [config.peerIdentity, config.certificates] =
+      [old.peerIdentity, old.certificates];
 
+    this._impl.setConfiguration(this._configurationInUse(config));
+    this._config = config;
+    // JSEP 4.1.18: what is gathered already stays; the next offer gathers anew
+    let gathersBy = c => JSON.stringify([c.iceServers, c.iceTransportPolicy]);
+    if (gathersBy(config) != gathersBy(old)) {
+      this._ufragsToRenew = this._localUfrags();
+    }
+  }
+
+  // Of several certificates the first is used, as the specification leaves it
+  // to the browser.
+  async _initCertificate(certificate) {
     if (!certificate) {
       certificate = await this._win.RTCPeerConnection.generateCertificate({
         name: "ECDSA", namedCurve: "P-256"
@@ -559,23 +582,34 @@ class RTCPeerConnection {
     this._remoteIdp = new PeerConnectionIdp(this._win, idpTimeout);
   }
 
-  // Add a function to the internal operations chain.
-
-  async _chain(func) {
-    let p = (async () => {
-      await this._operationsChain;
-      // Don't _checkClosed() inside the chain, because it throws, and spec
-      // behavior is to NOT reject outstanding promises on close. This is what
-      // happens most of the time anyways, as the c++ code stops calling us once
-      // closed, hanging the chain. However, c++ may already have queued tasks
-      // on us, so if we're one of those then sit back.
-      if (this._closed) {
-        return null;
-      }
-      return func();
-    })();
-    // don't propagate errors in the operations chain (this is a fork of p).
-    this._operationsChain = p.catch(() => {});
+  // https://w3c.github.io/webrtc-pc/#dfn-chain (as later Mozilla has it):
+  // an async function that runs now if nothing waits before it.
+  _chain(operation) {
+    let resolveP, rejectP;
+    const p = new Promise((r, e) => {
+      resolveP = r;
+      rejectP = e;
+    });
+    this._operations.push(() => {
+      operation().then(resolveP, rejectP);
+      const doNextOperation = () => {
+        // Spec behavior is to NOT settle outstanding promises on close.
+        if (this._closed) {
+          return;
+        }
+        this._operations.shift();
+        if (this._operations.length) {
+          this._operations[0]();
+        } else if (this._updateNegotiationNeededOnEmptyChain) {
+          this._updateNegotiationNeededOnEmptyChain = false;
+          this.updateNegotiationNeeded();
+        }
+      };
+      p.then(doNextOperation, doNextOperation);
+    });
+    if (this._operations.length == 1) {
+      this._operations[0]();
+    }
     return p;
   }
 
@@ -655,83 +689,116 @@ class RTCPeerConnection {
    *                   { urls: ["turn:turn1.x.org", "turn:turn2.x.org"],
    *                     username:"jib", credential:"mypass"} ] }
    *
-   * This function normalizes the structure of the input for rtcConfig.iceServers for us,
-   * so we test well-formed stun/turn urls before passing along to C++.
+   * This checks it and answers one of our own with everything in it, as the
+   * page may ask for it back.
    *   msg - Error message to detail which array-entry failed, if any.
    */
-  _mustValidateRTCConfiguration({ iceServers }, msg) {
-
-    // Normalize iceServers input
-    iceServers.forEach(server => {
-      if (typeof server.urls === "string") {
-        server.urls = [server.urls];
-      } else if (!server.urls && server.url) {
-        // TODO: Remove support for legacy iceServer.url eventually (Bug 1116766)
-        server.urls = [server.url];
-        this.logWarning("RTCIceServer.url is deprecated! Use urls instead.");
-      }
-    });
-
-    let ios = Cc["@mozilla.org/network/io-service;1"].getService(Ci.nsIIOService);
-
-    let nicerNewURI = uriStr => {
-      try {
-        return ios.newURI(uriStr, null, null);
-      } catch (e) {
-        if (e.result == Cr.NS_ERROR_MALFORMED_URI) {
-          throw new this._win.DOMException(msg + " - malformed URI: " + uriStr,
-                                           "SyntaxError");
-        }
-        throw e;
-      }
+  _readConfiguration({ iceServers = [], iceTransportPolicy, bundlePolicy,
+                       iceCandidatePoolSize, peerIdentity,
+                       certificates = [] }, msg) {
+    return {
+      iceServers: iceServers.map(server => this._readIceServer(server, msg)),
+      iceTransportPolicy,
+      bundlePolicy,
+      rtcpMuxPolicy: "require",
+      iceCandidatePoolSize,
+      peerIdentity,
+      certificates: [...certificates]
     };
+  }
 
-    var stunServers = 0;
-
-    iceServers.forEach(({ urls, username, credential, credentialType }) => {
-      if (!urls) {
-        throw new this._win.DOMException(msg + " - missing urls", "InvalidAccessError");
+  _readIceServer({ urls, url, username, credential, credentialType }, msg) {
+    if (urls === undefined && url !== undefined) {
+      // TODO: Remove support for legacy iceServer.url eventually (Bug 1116766)
+      urls = url;
+      this.logWarning("RTCIceServer.url is deprecated! Use urls instead.");
+    }
+    if (urls === undefined) {
+      throw new this._win.TypeError(msg + " - missing urls");
+    }
+    let refuse = (why, name) => {
+      throw new this._win.DOMException(msg + " - " + why, name);
+    };
+    urls = typeof urls == "string" ? [urls] : [...urls];
+    if (!urls.length) {
+      refuse("empty urls", "SyntaxError");
+    }
+    for (let text of urls) {
+      // RFC 7064 and 7065. Theirs are no URLs with "//", a path or a user.
+      let m = new RegExp("^(stuns?|turns?):" +
+                         "(?:\\[[0-9a-f:.]+\\]|[^\\s:/?#@\\\\\\[\\]]+)" +
+                         "(?::([0-9]{1,5}))?(\\?transport=(?:udp|tcp))?$", "i")
+              .exec(text);
+      let isTurn = m && m[1].toLowerCase().startsWith("turn");
+      if (!m || m[2] > 65535 || (m[3] && !isTurn)) {
+        refuse("malformed URI: " + text, "SyntaxError");
       }
-      urls.map(url => nicerNewURI(url)).forEach(({ scheme, spec }) => {
-        if (scheme in { turn: 1, turns: 1 }) {
-          if (username == undefined) {
-            throw new this._win.DOMException(msg + " - missing username: " + spec,
-                                             "InvalidAccessError");
-          }
-          if (username.length > 512) {
-            throw new this._win.DOMException(msg +
-                                             " - username longer then 512 bytes: "
-                                             + username, "InvalidAccessError");
-          }
-          if (credential == undefined) {
-            throw new this._win.DOMException(msg + " - missing credential: " + spec,
-                                             "InvalidAccessError");
-          }
-          if (credentialType != "password") {
-            this.logWarning("RTCConfiguration TURN credentialType \"" +
-                            credentialType +
-                            "\" is not yet implemented. Treating as password." +
-                            " https://bugzil.la/1247616");
-          }
-          this._hasTurnServer = true;
-          stunServers += 1;
-        } else if (scheme in { stun: 1, stuns: 1 }) {
-          this._hasStunServer = true;
-          stunServers += 1;
-        } else {
-          throw new this._win.DOMException(msg + " - improper scheme: " + scheme,
-                                           "SyntaxError");
+      if (isTurn) {
+        if (username === undefined) {
+          refuse("missing username: " + text, "InvalidAccessError");
         }
-        if (scheme in { stuns: 1 }) {
-          this.logWarning(scheme.toUpperCase() + " is not yet supported.");
+        // RFC 8489 14.3
+        if (this._byteLength(username) > 509) {
+          refuse("username longer than 509 bytes: " + username,
+                 "InvalidAccessError");
         }
-        if (stunServers >= 5) {
-          this.logError("Using five or more STUN/TURN servers causes problems");
-        } else if (stunServers > 2) {
-          this.logWarning("Using more than two STUN/TURN servers slows down discovery");
+        if (!credential) {
+          refuse("missing credential: " + text, "InvalidAccessError");
         }
-      });
-    });
+      }
+      if (m[1].toLowerCase() == "stuns") {
+        this.logWarning("STUNS is not yet supported.");
+      }
+    }
+    if (credentialType != "password") {
+      this.logWarning("RTCConfiguration TURN credentialType \"" +
+                      credentialType +
+                      "\" is not yet implemented. Treating as password." +
+                      " https://bugzil.la/1247616");
+    }
+    let server = { urls };
+    if (username !== undefined) {
+      server.username = username;
+    }
+    if (credential !== undefined) {
+      Object.assign(server, { credential, credentialType });
+    }
+    return server;
+  }
+
+  // What the C++ side is to work by: the page's configuration and our settings
+  _configurationInUse(config) {
+    config = Object.assign({}, config);
+    if (Services.prefs.getBoolPref("media.peerconnection.ice.relay_only")) {
+      config.iceTransportPolicy = "relay";
+    }
+    if (!config.iceServers.length ||
+        !Services.prefs.getBoolPref("media.peerconnection.use_document_iceservers")) {
+      let msg = "Ignoring invalid media.peerconnection.default_iceservers in about:config";
+      try {
+        config.iceServers = JSON.parse(
+            Services.prefs.getCharPref("media.peerconnection.default_iceservers") || "[]")
+          .map(server => this._readIceServer(
+            Object.assign({ credentialType: "password" }, server), msg));
+      } catch (e) {
+        this.logWarning(msg);
+        config.iceServers = [];
+      }
+    }
+    let all = [].concat(...config.iceServers.map(server => server.urls));
+    this._hasTurnServer = all.some(url => /^turn/i.test(url));
+    this._hasStunServer = all.some(url => /^stun/i.test(url));
+    if (all.length >= 5) {
+      this.logWarning("Using five or more STUN/TURN servers causes problems");
+    } else if (all.length > 2) {
+      this.logWarning("Using more than two STUN/TURN servers slows down discovery");
+    }
+    return config;
+  }
+
+  _byteLength(text) {
+    return text.length * 3 < 65536 && /^[\u0000-\u007f]*$/.test(text)
+      ? text.length : unescape(encodeURIComponent(text)).length;
   }
 
   // Ideally, this should be of the form _checkState(state),
@@ -822,10 +889,6 @@ class RTCPeerConnection {
       options = optionsOrOnSucc;
     }
 
-    // Spec language implies that this needs to happen as if it were called
-    // before createOffer, so we do this as early as possible.
-    this._ensureTransceiversForOfferToReceive(options);
-
     // This entry-point handles both new and legacy call sig. Decipher which one
     if (onSuccess) {
       return this._legacy(onSuccess, onErr, () => this._createOffer(options));
@@ -849,54 +912,63 @@ class RTCPeerConnection {
   }
 
   // Handles offerToReceiveAudio/Video
-  _ensureTransceiversForOfferToReceive(options) {
-    if (options.offerToReceiveVideo) {
-      this._ensureOfferToReceive("video");
+  _ensureTransceiversForOfferToReceive({ offerToReceiveAudio,
+                                         offerToReceiveVideo }) {
+    for (let [kind, wanted] of [["audio", offerToReceiveAudio],
+                                ["video", offerToReceiveVideo]]) {
+      if (wanted) {
+        this._ensureOfferToReceive(kind);
+      } else if (wanted === false) {
+        this._transceivers
+          .filter(t => t.getKind() == kind && !t.stopped)
+          .forEach(t => {
+            if (t.direction == "sendrecv") {
+              t.setDirectionInternal("sendonly");
+            } else if (t.direction == "recvonly") {
+              t.setDirectionInternal("inactive");
+            }
+          });
+      }
     }
+    this._syncTransceivers();
+  }
 
-    if (options.offerToReceiveVideo === false) {
-      this.logWarning("offerToReceiveVideo: false is ignored now. If you " +
-                      "want to disallow a recv track, use " +
-                      "RTCRtpTransceiver.direction");
-    }
-
-    if (options.offerToReceiveAudio) {
-      this._ensureOfferToReceive("audio");
-    }
-
-    if (options.offerToReceiveAudio === false) {
-      this.logWarning("offerToReceiveAudio: false is ignored now. If you " +
-                      "want to disallow a recv track, use " +
-                      "RTCRtpTransceiver.direction");
+  _checkState(what, ...states) {
+    if (!states.includes(this.signalingState)) {
+      throw new this._win.DOMException(
+          "Cannot " + what + " in " + this.signalingState, "InvalidStateError");
     }
   }
 
-  async _createOffer(options) {
+  _createOffer(options) {
     this._checkClosed();
     let origin = Cu.getWebIDLCallerPrincipal().origin;
+    this._ensureTransceiversForOfferToReceive(options);
     return this._chain(async () => Cu.cloneInto(
       { type: "offer", sdp: await this._offerSdp(options, origin) }, this._win));
   }
 
   // (within the chain)
   async _offerSdp(options, origin) {
-      let haveAssertion;
-      if (this._localIdp.enabled) {
-        haveAssertion = this._getIdentityAssertion(origin);
-      }
-      await this._getPermission();
-      await this._certificateReady;
-      let sdp = await new Promise((resolve, reject) => {
-        this._onCreateOfferSuccess = resolve;
-        this._onCreateOfferFailure = reject;
-        this._impl.createOffer(this._iceRestartPending()
-          ? Object.assign({}, options, { iceRestart: true }) : options);
-      });
-      if (haveAssertion) {
-        await haveAssertion;
-        sdp = this._localIdp.addIdentityAttribute(sdp);
-      }
-      return sdp;
+    this._checkState("create an offer", "stable", "have-local-offer");
+    let haveAssertion;
+    if (this._localIdp.enabled) {
+      haveAssertion = this._getIdentityAssertion(origin);
+    }
+    await this._getPermission();
+    await this._certificateReady;
+    let restart = this._ufragsToReplace.length || this._ufragsToRenew.length;
+    let sdp = await new Promise((resolve, reject) => {
+      this._onCreateOfferSuccess = resolve;
+      this._onCreateOfferFailure = reject;
+      this._impl.createOffer(restart
+        ? Object.assign({}, options, { iceRestart: true }) : options);
+    });
+    if (haveAssertion) {
+      await haveAssertion;
+      sdp = this._localIdp.addIdentityAttribute(sdp);
+    }
+    return sdp;
   }
 
   createAnswer(optionsOrOnSucc, onErr) {
@@ -907,7 +979,7 @@ class RTCPeerConnection {
     return this._async(() => this._createAnswer(optionsOrOnSucc));
   }
 
-  async _createAnswer(options) {
+  _createAnswer(options) {
     this._checkClosed();
     let origin = Cu.getWebIDLCallerPrincipal().origin;
     return this._chain(async () => Cu.cloneInto(
@@ -916,33 +988,23 @@ class RTCPeerConnection {
 
   // (within the chain)
   async _answerSdp(origin) {
-      // We give up line-numbers in errors by doing this here, but do all
-      // state-checks inside the chain, to support the legacy feature that
-      // callers don't have to wait for setRemoteDescription to finish.
-      if (!this.remoteDescription) {
-        throw new this._win.DOMException("setRemoteDescription not called",
-                                         "InvalidStateError");
-      }
-      if (this.remoteDescription.type != "offer") {
-        throw new this._win.DOMException("No outstanding offer",
-                                         "InvalidStateError");
-      }
-      let haveAssertion;
-      if (this._localIdp.enabled) {
-        haveAssertion = this._getIdentityAssertion(origin);
-      }
-      await this._getPermission();
-      await this._certificateReady;
-      let sdp = await new Promise((resolve, reject) => {
-        this._onCreateAnswerSuccess = resolve;
-        this._onCreateAnswerFailure = reject;
-        this._impl.createAnswer();
-      });
-      if (haveAssertion) {
-        await haveAssertion;
-        sdp = this._localIdp.addIdentityAttribute(sdp);
-      }
-      return sdp;
+    this._checkState("create an answer", "have-remote-offer");
+    let haveAssertion;
+    if (this._localIdp.enabled) {
+      haveAssertion = this._getIdentityAssertion(origin);
+    }
+    await this._getPermission();
+    await this._certificateReady;
+    let sdp = await new Promise((resolve, reject) => {
+      this._onCreateAnswerSuccess = resolve;
+      this._onCreateAnswerFailure = reject;
+      this._impl.createAnswer();
+    });
+    if (haveAssertion) {
+      await haveAssertion;
+      sdp = this._localIdp.addIdentityAttribute(sdp);
+    }
+    return sdp;
   }
 
   async _getPermission() {
@@ -968,110 +1030,145 @@ class RTCPeerConnection {
     return this._havePermission;
   }
 
-  _sanityCheckSdp(action, type, sdp) {
-    if (action === undefined) {
-      throw new this._win.DOMException(
-          "Invalid type " + type + " provided to setLocalDescription",
-          "InvalidParameterError");
-    }
-    if (action == Ci.IPeerConnection.kActionPRAnswer) {
-      throw new this._win.DOMException("pranswer not yet implemented",
-                                       "NotSupportedError");
-    }
-
-    if (!sdp && action != Ci.IPeerConnection.kActionRollback) {
-      throw new this._win.DOMException(
-          "Empty or null SDP provided to setLocalDescription",
-          "InvalidParameterError");
-    }
-
+  _sanityCheckSdp(sdp) {
     // The fippo butter finger filter AKA non-ASCII chars
     // Note: SDP allows non-ASCII character in the subject (who cares?)
     let pos = sdp.search(/[^\u0000-\u007f]/);
     if (pos != -1) {
       throw new this._win.DOMException(
           "SDP contains non ASCII characters at position " + pos,
-          "InvalidParameterError");
+          "OperationError");
     }
+    if (!sdp) {
+      throw new this._win.DOMException("Empty SDP", "OperationError");
+    }
+  }
+
+  _refusePranswer(type) {
+    if (type == "pranswer") {
+      throw new this._win.DOMException("pranswer not yet implemented",
+                                       "NotSupportedError");
+    }
+  }
+
+  // Hands a description to the C++ side, in a task of its own: what changes
+  // with it is told to the page by events, and none of them may come before
+  // the page's call has returned. (within the chain)
+  _applyDescription(side, type, sdp) {
+    return new Promise((resolve, reject) => {
+      this._queueTaskWithClosedCheck(() => {
+        let offered = this._weOffered;
+        if (type == "answer") {
+          this._weOffered = side == "Remote";
+        }
+        let failed = e => {
+          this._weOffered = offered;
+          reject(e);
+        };
+        this["_onSet" + side + "DescriptionSuccess"] = resolve;
+        this["_onSet" + side + "DescriptionFailure"] = failed;
+        try {
+          this._impl["set" + side + "Description"](this._actions[type], sdp);
+        } catch (e) {
+          failed(e);
+        }
+      });
+    });
+  }
+
+  // (within the chain, whose end looks at it anew)
+  _descriptionApplied(type) {
+    this._updateCanTrickle();
+    if (type == "answer") {
+      let now = this._ufrags(this.currentLocalDescription);
+      let inForce = list => list.some(ufrag => now.includes(ufrag)) ? list : [];
+      this._ufragsToReplace = inForce(this._ufragsToReplace);
+      this._ufragsToRenew = inForce(this._ufragsToRenew);
+    }
+    this._negotiationNeeded = false;
+    this.updateNegotiationNeeded();
   }
 
   setLocalDescription(desc, onSucc, onErr) {
     return this._auto(onSucc, onErr, () => this._setLocalDescription(desc));
   }
 
-  async _setLocalDescription({ type, sdp }) {
+  _setLocalDescription({ type, sdp }) {
+    this._refusePranswer(type);
     this._checkClosed();
     let origin = Cu.getWebIDLCallerPrincipal().origin;
-    if (type && sdp) {
-      this._sanityCheckSdp(this._actions[type], type, sdp);
-    }
 
     return this._chain(async () => {
-      await this._getPermission();
       // With no type said it is the one that fits, and with no description the
       // one made now.
       if (!type) {
-        type = ["stable", "have-local-offer", "have-remote-pranswer"]
-               .includes(this.signalingState) ? "offer" : "answer";
+        type = ["stable", "have-local-offer"].includes(this.signalingState)
+          ? "offer" : "answer";
       }
-      if (!sdp && type == "offer") {
-        sdp = await this._offerSdp({}, origin);
-      } else if (!sdp && type == "answer") {
-        sdp = await this._answerSdp(origin);
+      if (type == "offer") {
+        this._checkState("set a local offer", "stable", "have-local-offer");
+        sdp = sdp || await this._offerSdp({}, origin);
+      } else if (type == "answer") {
+        this._checkState("set a local answer", "have-remote-offer");
+        sdp = sdp || await this._answerSdp(origin);
+      } else {
+        this._checkState("roll back a local offer", "have-local-offer");
+        sdp = "";
       }
-      let action = this._actions[type];
-      this._sanityCheckSdp(action, type, sdp);
-      this._localType = type;
-      await new Promise((resolve, reject) => {
-        this._onSetLocalDescriptionSuccess = resolve;
-        this._onSetLocalDescriptionFailure = reject;
-        this._impl.setLocalDescription(action, sdp);
-      });
+      if (type != "rollback") {
+        this._sanityCheckSdp(sdp);
+      }
+      await this._getPermission();
+      await this._applyDescription("Local", type, sdp);
+      this._descriptionApplied(type);
     });
   }
 
   async _validateIdentity(sdp, origin) {
-    let expectedIdentity;
-
     // Only run a single identity verification at a time.  We have to do this to
     // avoid problems with the fact that identity validation doesn't block the
     // resolution of setRemoteDescription().
-    let p = (async () => {
-      try {
-        await this._lastIdentityValidation;
-        let msg = await this._remoteIdp.verifyIdentityFromSDP(sdp, origin);
-        expectedIdentity = this._impl.peerIdentity;
-        // If this pc has an identity already, then the identity in sdp must match
-        if (expectedIdentity && (!msg || msg.identity !== expectedIdentity)) {
-          this.close();
-          throw new this._win.DOMException(
-            "Peer Identity mismatch, expected: " + expectedIdentity,
-            "IncompatibleSessionDescriptionError");
-        }
-        if (msg) {
-          // Set new identity and generate an event.
-          this._impl.peerIdentity = msg.identity;
-          this._resolvePeerIdentity(Cu.cloneInto({
-            idp: this._remoteIdp.provider,
-            name: msg.identity
-          }, this._win));
-        }
-      } catch (e) {
-        this._rejectPeerIdentity(e);
-        // If we don't expect a specific peer identity, failure to get a valid
-        // peer identity is not a terminal state, so replace the promise to
-        // allow another attempt.
-        if (!this._impl.peerIdentity) {
-          this._resetPeerIdentityPromise();
-        }
-        throw e;
+    const validate = async () => {
+      await this._lastIdentityValidation;
+      const msg = await this._remoteIdp.verifyIdentityFromSDP(sdp, origin);
+      // If this pc has an identity already, then the identity in sdp must match
+      if (this._impl.peerIdentity &&
+          (!msg || msg.identity !== this._impl.peerIdentity)) {
+        throw new this._win.DOMException(
+          "Peer Identity mismatch, expected: " + this._impl.peerIdentity,
+          "OperationError");
       }
-    })();
-    this._lastIdentityValidation = p.catch(() => {});
+      if (msg) {
+        // Set new identity and generate an event.
+        this._impl.peerIdentity = msg.identity;
+        this._resolvePeerIdentity(Cu.cloneInto({
+          idp: this._remoteIdp.provider,
+          name: msg.identity
+        }, this._win));
+      }
+    };
+
+    const haveValidation = validate();
+
+    // Always eat errors on this chain
+    this._lastIdentityValidation = haveValidation.catch(() => {});
+
+    // If validation fails, we have some work to do. Fork it so it cannot
+    // interfere with the validation chain itself, even if the catch function
+    // throws.
+    haveValidation.catch(e => {
+      this._rejectPeerIdentity(e);
+      // If we don't expect a specific peer identity, failure to get a valid
+      // peer identity is not a terminal state, so replace the promise to
+      // allow another attempt.
+      if (!this._closed && !this._impl.peerIdentity) {
+        this._resetPeerIdentityPromise();
+      }
+    });
 
     // Only wait for IdP validation if we need identity matching
-    if (expectedIdentity) {
-      await p;
+    if (this._impl.peerIdentity) {
+      await haveValidation;
     }
   }
 
@@ -1079,41 +1176,60 @@ class RTCPeerConnection {
     return this._auto(onSucc, onErr, () => this._setRemoteDescription(desc));
   }
 
-  async _setRemoteDescription({ type, sdp }) {
+  // rtcpMuxPolicy is "require": sound and pictures come with their reports or
+  // not at all.
+  _checkRtcpMux(sdp) {
+    if (sdp.split(/^m=/m).slice(1)
+           .some(section => /^(audio|video) 0*[1-9]/.test(section) &&
+                            !/^a=rtcp-mux\s*$/m.test(section))) {
+      throw new this._win.DOMException(
+          "A media section of the far side has no a=rtcp-mux",
+          "InvalidAccessError");
+    }
+  }
+
+  _setRemoteDescription({ type, sdp }) {
+    this._refusePranswer(type);
     this._checkClosed();
-    this._remoteType = type;
-
-    let action = this._actions[type];
-
-    this._sanityCheckSdp(action, type, sdp);
-
     // Get caller's origin before hitting the promise chain
     let origin = Cu.getWebIDLCallerPrincipal().origin;
 
     return this._chain(async () => {
+      if (type == "offer") {
+        this._checkState("set a remote offer", "stable", "have-local-offer",
+                         "have-remote-offer");
+      } else if (type == "answer") {
+        this._checkState("set a remote answer", "have-local-offer");
+      } else {
+        this._checkState("roll back a remote offer", "have-remote-offer");
+        sdp = "";
+      }
+
       let haveSetRemote = (async () => {
         await this._getPermission();
         // The far side's offer goes before one of our own (JSEP: an implied rollback)
         if (type == "offer" && this.signalingState == "have-local-offer") {
-          await new Promise((resolve, reject) => {
-            this._onSetLocalDescriptionSuccess = resolve;
-            this._onSetLocalDescriptionFailure = reject;
-            this._impl.setLocalDescription(Ci.IPeerConnection.kActionRollback, "");
-          });
+          await this._applyDescription("Local", "rollback", "");
+          this._updateCanTrickle();
         }
-        await new Promise((resolve, reject) => {
-          this._onSetRemoteDescriptionSuccess = resolve;
-          this._onSetRemoteDescriptionFailure = reject;
-          this._impl.setRemoteDescription(action, sdp);
-        });
-        this._updateCanTrickle();
+        if (type != "rollback") {
+          this._sanityCheckSdp(sdp);
+          this._checkRtcpMux(sdp);
+        }
+        await this._applyDescription("Remote", type, sdp);
       })();
 
-      if (action != Ci.IPeerConnection.kActionRollback) {
+      if (type != "rollback") {
         // Do setRemoteDescription and identity validation in parallel
-        await this._validateIdentity(sdp, origin);
+        try {
+          await this._validateIdentity(sdp, origin);
+        } catch (e) {
+          haveSetRemote.catch(() => {});
+          throw e;
+        }
       }
       await haveSetRemote;
+      this._descriptionApplied(type);
     });
   }
 
@@ -1151,11 +1267,7 @@ class RTCPeerConnection {
       });
     };
 
-    let desc = null;
-    try {
-      // The getter for remoteDescription can throw if the pc is closed.
-      desc = this.remoteDescription;
-    } catch (e) {}
+    let desc = this.remoteDescription;
     if (!desc) {
       this._canTrickle = null;
       return;
@@ -1179,59 +1291,49 @@ class RTCPeerConnection {
     return ufrag && ufrag[1];
   }
 
+  _localUfrags() {
+    return [...this._ufrags(this.currentLocalDescription),
+            ...this._ufrags(this.pendingLocalDescription)];
+  }
+
   restartIce() {
     if (this._closed) {
       return;
     }
-    this._ufragsToReplace = [...this._ufrags(this.currentLocalDescription),
-                             ...this._ufrags(this.pendingLocalDescription)];
+    this._ufragsToReplace = this._localUfrags();
     this.updateNegotiationNeeded();
   }
 
-  _iceRestartPending() {
-    if (this._ufragsToReplace.length &&
-        !this._ufrags(this.currentLocalDescription)
-             .some(ufrag => this._ufragsToReplace.includes(ufrag))) {
-      this._ufragsToReplace = []; // what is agreed on has new ones
-    }
-    return this._ufragsToReplace.length > 0;
-  }
-
-  // The end of the far side's candidates (an empty one, or none) is taken in
-  // and changes nothing: the checks go on until one holds.
+  // An empty candidate, or none at all, is the end of the far side's: it goes
+  // into its description and changes nothing else, the checks go on until one
+  // holds. The C++ side finds the section it belongs to.
   addIceCandidate(cand, onSucc, onErr) {
-    return this._auto(onSucc, onErr, () => cand && this._addIceCandidate(cand));
+    return this._auto(onSucc, onErr, () => this._addIceCandidate(cand || {}));
   }
 
-  async _addIceCandidate({ candidate, sdpMid, sdpMLineIndex,
-                           usernameFragment }) {
+  _addIceCandidate({ candidate = "", sdpMid = null, sdpMLineIndex = null,
+                     usernameFragment = null }) {
     this._checkClosed();
     if (candidate && sdpMid === null && sdpMLineIndex === null) {
       throw new this._win.TypeError(
           "Invalid candidate (both sdpMid and sdpMLineIndex are null).");
     }
-    return this._chain(() => {
+    return this._chain(async () => {
       if (!this.remoteDescription) {
         throw new this._win.DOMException(
             "setRemoteDescription needs to called before addIceCandidate",
             "InvalidStateError");
       }
-      // One of an earlier way in, or of one not described yet
-      if (usernameFragment &&
-          ![this.currentRemoteDescription, this.pendingRemoteDescription]
-            .some(description => this._ufrags(description)
-                    .includes("a=ice-ufrag:" + usernameFragment))) {
-        throw new this._win.DOMException(
-            "The description of the far side has no such usernameFragment",
-            "OperationError");
+      if (candidate &&
+          !/^(a=)?candidate:\S+ \d+ \S+ \d+ \S+ \d+ typ \S+/i.test(candidate)) {
+        throw new this._win.DOMException("Invalid candidate: " + candidate,
+                                         "OperationError");
       }
-      if (!candidate) {
-        return null;
-      }
-      return new Promise((resolve, reject) => {
+      await new Promise((resolve, reject) => {
         this._onAddIceCandidateSuccess = resolve;
         this._onAddIceCandidateError = reject;
-        this._impl.addIceCandidate(candidate, sdpMid || "", sdpMLineIndex);
+        this._impl.addIceCandidate(candidate, sdpMid || "",
+                                   usernameFragment || "", sdpMLineIndex);
       });
     });
   }
@@ -1242,9 +1344,6 @@ class RTCPeerConnection {
 
   // Firefox 59 wanted one stream; the specification takes any number, none too.
   addTrack(track, ...streams) {
-    if (streams.some(stream => stream.currentTime === undefined)) {
-      throw new this._win.DOMException("invalid stream.", "InvalidParameterError");
-    }
     this._checkClosed();
 
     if (this._transceivers.some(
@@ -1290,7 +1389,7 @@ class RTCPeerConnection {
       this._transceivers.find(transceiver => transceiver.sender == sender);
 
     // If the transceiver was removed due to rollback, let it slide.
-    if (!transceiver || !sender.track) {
+    if (!transceiver || transceiver.stopped || !sender.track) {
       return;
     }
 
@@ -1306,6 +1405,21 @@ class RTCPeerConnection {
 
     transceiver.sync();
     this.updateNegotiationNeeded();
+  }
+
+  // What each picture (or sound) of a sender is to be like
+  _checkEncodings(encodings) {
+    let rids = new Set();
+    for (let { rid, scaleResolutionDownBy } of encodings) {
+      if (rid === undefined ? encodings.length > 1
+                            : !/^[A-Za-z0-9]{1,16}$/.test(rid) || rids.has(rid)) {
+        throw new this._win.TypeError("Missing, invalid or duplicate rid");
+      }
+      rids.add(rid);
+      if (scaleResolutionDownBy < 1.0) {
+        throw new this._win.RangeError("scaleResolutionDownBy must be >= 1.0");
+      }
+    }
   }
 
   _addTransceiverNoEvents(sendTrackOrKind, init) {
@@ -1344,6 +1458,8 @@ class RTCPeerConnection {
   }
 
   addTransceiver(sendTrackOrKind, init) {
+    this._checkClosed();
+    this._checkEncodings((init && init.sendEncodings) || []);
     let transceiver = this._addTransceiverNoEvents(sendTrackOrKind, init);
     this.updateNegotiationNeeded();
     return transceiver;
@@ -1353,38 +1469,81 @@ class RTCPeerConnection {
     this._transceivers.forEach(transceiver => transceiver.sync());
   }
 
+  // After a description: what the C++ side says of the transceivers. Those of
+  // an offer that was taken back go.
+  _takeOver() {
+    this._syncTransceivers();
+    this._transceivers = this._transceivers.filter(t => !t.shouldRemove);
+  }
+
+  // https://w3c.github.io/webrtc-pc/#dfn-update-the-negotiation-needed-flag
   updateNegotiationNeeded() {
-    if (this._closed || this.signalingState != "stable") {
+    if (this._operations.length) {
+      this._updateNegotiationNeededOnEmptyChain = true;
       return;
     }
-
-    let negotiationNeeded = this._iceRestartPending() ||
-                            this._impl.checkNegotiationNeeded();
-    if (!negotiationNeeded) {
-      this._negotiationNeeded = false;
-      return;
-    }
-
-    if (this._negotiationNeeded) {
-      return;
-    }
-
-    this._negotiationNeeded = true;
-
     this._queueTaskWithClosedCheck(() => {
-      if (this._negotiationNeeded) {
+      if (this._operations.length) {
+        this._updateNegotiationNeededOnEmptyChain = true;
+        return;
+      }
+      if (this.signalingState != "stable") {
+        return;
+      }
+      if (!this._ufragsToReplace.length &&
+          !this._impl.checkNegotiationNeeded()) {
+        this._negotiationNeeded = false;
+        return;
+      }
+      if (!this._negotiationNeeded) {
+        this._negotiationNeeded = true;
         this.dispatchEvent(new this._win.Event("negotiationneeded"));
       }
     });
+  }
+
+  // What a description of the far side means for the tracks we receive: their
+  // streams first, then what falls silent, then what is new.
+  _processTrackAdditionsAndRemovals() {
+    let postProcessing = {
+      updateStreamFunctions: [],
+      muteTracks: [],
+      trackEvents: []
+    };
+
+    for (let transceiver of this._transceivers) {
+      transceiver.receiver.processTrackAdditionsAndRemovals(transceiver,
+                                                            postProcessing);
+    }
+
+    for (let f of postProcessing.updateStreamFunctions) {
+      f();
+    }
+
+    for (let t of postProcessing.muteTracks) {
+      t.mutedChanged(true);
+    }
+
+    for (let ev of postProcessing.trackEvents) {
+      this.dispatchEvent(ev);
+    }
+  }
+
+  // TODO(Bug 1241291): Legacy event, remove eventually
+  _fireLegacyAddStreamEvents() {
+    let streams = this._newStreams;
+    this._newStreams = [];
+    for (let stream of streams) {
+      this.dispatchEvent(new this._win.MediaStreamEvent("addstream",
+                                                        { stream }));
+    }
   }
 
   _getOrCreateStream(id) {
     if (!this._receiveStreams.has(id)) {
       let stream = new this._win.MediaStream();
       stream.assignId(id);
-      // Legacy event, remove eventually
-      let ev = new this._win.MediaStreamEvent("addstream", { stream });
-      this.dispatchEvent(ev);
+      this._newStreams.push(stream);
       this._receiveStreams.set(id, stream);
     }
 
@@ -1400,7 +1559,6 @@ class RTCPeerConnection {
   }
 
   _replaceTrack(transceiverImpl, withTrack) {
-    this._checkClosed();
     this._impl.replaceTrackNoRenegotiation(transceiverImpl, withTrack);
   }
 
@@ -1408,16 +1566,26 @@ class RTCPeerConnection {
     if (this._closed) {
       return;
     }
+    if (!this._suppressEvents) {
+      // What was agreed on last can be read afterwards. (Without this the
+      // window may be gone already.)
+      let { currentLocalDescription, pendingLocalDescription,
+            currentRemoteDescription, pendingRemoteDescription } = this;
+      this._descriptions = { currentLocalDescription, pendingLocalDescription,
+                             currentRemoteDescription, pendingRemoteDescription };
+    }
     this._closed = true;
-    // The specification has this one change with no event.
-    this._connectionState = "closed";
-    this.changeIceConnectionState("closed");
+    // The specification has these change with no event.
+    this._connectionState = this._iceConnectionState = "closed";
+    _globalPCList.notifyLifecycleObservers(this, "iceconnectionstatechange");
+    if (!this._suppressEvents) {
+      this._transceivers.forEach(transceiver => transceiver.setStopped());
+    }
     this._localIdp.close();
     this._remoteIdp.close();
     this._impl.close();
     this._suppressEvents = true;
     delete this._pc;
-    delete this._observer;
   }
 
   getLocalStreams() {
@@ -1437,11 +1605,13 @@ class RTCPeerConnection {
   }
 
   getSenders() {
-    return this.getTransceivers().map(transceiver => transceiver.sender);
+    return this._transceivers.filter(transceiver => !transceiver.stopped)
+                             .map(transceiver => transceiver.sender);
   }
 
   getReceivers() {
-    return this.getTransceivers().map(transceiver => transceiver.receiver);
+    return this._transceivers.filter(transceiver => !transceiver.stopped)
+                             .map(transceiver => transceiver.receiver);
   }
 
   mozSelectSsrc(receiver, ssrcIndex) {
@@ -1452,58 +1622,46 @@ class RTCPeerConnection {
     return this._transceivers;
   }
 
-  get localDescription() {
-    this._checkClosed();
-    let sdp = this._impl.localDescription;
-    if (sdp.length == 0) {
-      return null;
+  // One object for as long as the description stays the same
+  _description(name, type) {
+    let last = this._descriptions[name] || null;
+    if (this._closed || !this._pc) {
+      return last;
     }
-    return new this._win.RTCSessionDescription({ type: this._localType, sdp });
+    let sdp = this._pc[name];
+    if (!sdp) {
+      last = null;
+    } else if (!last || last.sdp != sdp || last.type != type) {
+      last = new this._win.RTCSessionDescription({ type, sdp });
+    }
+    this._descriptions[name] = last;
+    return last;
+  }
+
+  get localDescription() {
+    return this.pendingLocalDescription || this.currentLocalDescription;
   }
 
   get currentLocalDescription() {
-    this._checkClosed();
-    let sdp = this._impl.currentLocalDescription;
-    if (sdp.length == 0) {
-      return null;
-    }
-    return new this._win.RTCSessionDescription({ type: this._localType, sdp });
+    return this._description("currentLocalDescription",
+                             this._weOffered ? "offer" : "answer");
   }
 
   get pendingLocalDescription() {
-    this._checkClosed();
-    let sdp = this._impl.pendingLocalDescription;
-    if (sdp.length == 0) {
-      return null;
-    }
-    return new this._win.RTCSessionDescription({ type: this._localType, sdp });
+    return this._description("pendingLocalDescription", "offer");
   }
 
   get remoteDescription() {
-    this._checkClosed();
-    let sdp = this._impl.remoteDescription;
-    if (sdp.length == 0) {
-      return null;
-    }
-    return new this._win.RTCSessionDescription({ type: this._remoteType, sdp });
+    return this.pendingRemoteDescription || this.currentRemoteDescription;
   }
 
   get currentRemoteDescription() {
-    this._checkClosed();
-    let sdp = this._impl.currentRemoteDescription;
-    if (sdp.length == 0) {
-      return null;
-    }
-    return new this._win.RTCSessionDescription({ type: this._remoteType, sdp });
+    return this._description("currentRemoteDescription",
+                             this._weOffered ? "answer" : "offer");
   }
 
   get pendingRemoteDescription() {
-    this._checkClosed();
-    let sdp = this._impl.pendingRemoteDescription;
-    if (sdp.length == 0) {
-      return null;
-    }
-    return new this._win.RTCSessionDescription({ type: this._remoteType, sdp });
+    return this._description("pendingRemoteDescription", "offer");
   }
 
   get peerIdentity() { return this._peerIdentity; }
@@ -1588,44 +1746,84 @@ class RTCPeerConnection {
   }
 
   async _getStats(selector, isLegacy) {
-    // getStats is allowed even in closed state.
-    return this._chain(() => new Promise((resolve, reject) => {
+    if (selector) {
+      let senders = this._transceivers.filter(t => t.sender.track == selector);
+      let receivers = this._transceivers.filter(t => t.receiver.track == selector);
+      if (senders.length + receivers.length != 1) {
+        throw new this._win.DOMException(
+            "The track belongs to no sender or receiver of this connection, " +
+            "or to several", "InvalidAccessError");
+      }
+    }
+    return this._queryStats(selector, isLegacy);
+  }
+
+  _statsReport(dict) {
+    let chromeobj = new RTCStatsReport(this._win, dict);
+    let webidlobj = this._win.RTCStatsReport._create(this._win, chromeobj);
+    chromeobj.makeStatsPublic(this._warnDeprecatedStatsCallbacksNullable &&
+                              this._warnDeprecatedStatsAccessNullable,
+                              this._onGetStatsIsLegacy);
+    return webidlobj;
+  }
+
+  // The C++ side answers one question at a time. (They are no operations of
+  // the chain, and a closed connection answers too.)
+  _queryStats(selector, isLegacy) {
+    let query = () => new Promise((resolve, reject) => {
       this._onGetStatsIsLegacy = isLegacy;
       this._onGetStatsSuccess = resolve;
       this._onGetStatsFailure = reject;
-      this._impl.getStats(selector);
-    }));
+      if (this._closed) {
+        resolve(this._statsReport({ pcid: "" }));
+      } else {
+        this._impl.getStats(selector);
+      }
+    });
+    if (this._closed) {
+      return query(); // one that was under way is never answered
+    }
+    let p = this._statsChain.then(query);
+    this._statsChain = p.catch(() => {});
+    return p;
   }
 
-  createDataChannel(label, {
-                      maxRetransmits, ordered, negotiated, id = 0xFFFF,
-                      maxRetransmitTime, maxPacketLifeTime = maxRetransmitTime,
-                      protocol
-                    } = {}) {
+  createDataChannel(label, { maxRetransmits, maxPacketLifeTime, ordered,
+                             negotiated, id, protocol } = {}) {
     this._checkClosed();
-
-    if (maxRetransmitTime !== undefined) {
-      this.logWarning("Use maxPacketLifeTime instead of deprecated maxRetransmitTime which will stop working soon in createDataChannel!");
-    }
+    let refuse = why => {
+      throw new this._win.TypeError("createDataChannel: " + why);
+    };
     if (maxPacketLifeTime !== undefined && maxRetransmits !== undefined) {
-      throw new this._win.DOMException(
-          "Both maxPacketLifeTime and maxRetransmits cannot be provided",
-          "InvalidParameterError");
+      refuse("both maxPacketLifeTime and maxRetransmits cannot be provided");
+    }
+    if (negotiated && (id === undefined || id == 0xFFFF)) {
+      refuse("a negotiated channel needs an id below 65535");
+    }
+    if (this._byteLength(label) > 0xFFFF || this._byteLength(protocol) > 0xFFFF) {
+      refuse("the label or the protocol is too long");
     }
     // Must determine the type where we still know if entries are undefined.
     let type;
-    if (maxPacketLifeTime) {
+    if (maxPacketLifeTime !== undefined) {
       type = Ci.IPeerConnection.kDataChannelPartialReliableTimed;
-    } else if (maxRetransmits) {
+    } else if (maxRetransmits !== undefined) {
       type = Ci.IPeerConnection.kDataChannelPartialReliableRexmit;
     } else {
       type = Ci.IPeerConnection.kDataChannelReliable;
     }
     // Synchronous since it doesn't block.
-    let dataChannel =
-      this._impl.createDataChannel(label, protocol, type, !ordered,
-                                   maxPacketLifeTime, maxRetransmits,
-                                   negotiated, id);
+    let dataChannel;
+    try {
+      dataChannel =
+        this._impl.createDataChannel(label, protocol, type, !ordered,
+                                     maxPacketLifeTime || 0, maxRetransmits || 0,
+                                     negotiated, negotiated ? id : 0xFFFF);
+    } catch (e) {
+      // (what the C++ side throws does not pass through to the page)
+      throw new this._win.DOMException("The id of the channel is in use",
+                                       "OperationError");
+    }
 
     // Spec says to only do this if this is the first DataChannel created,
     // but the c++ code that does the "is negotiation needed" checking will
@@ -1663,15 +1861,17 @@ class PeerConnectionObserver {
     // These strings must match those defined in the WebRTC spec.
     const reasonName = [
       "",
-      "InternalError",
-      "InvalidCandidateError",
-      "InvalidParameterError",
+      "OperationError",
+      "OperationError", // kInvalidCandidate
+      "OperationError",
       "InvalidStateError",
-      "InvalidSessionDescriptionError",
-      "IncompatibleSessionDescriptionError",
-      "InternalError",
-      "IncompatibleMediaStreamTrackError",
-      "InternalError"
+      "OperationError", // kInvalidSessionDescription
+      "OperationError", // kIncompatibleSessionDescription
+      "OperationError",
+      "OperationError",
+      "OperationError", // kInternalError
+      "InvalidModificationError",
+      "InvalidAccessError"
     ];
     let name = reasonName[Math.min(code, reasonName.length - 1)];
     return new this._dompc._win.DOMException(message, name);
@@ -1698,26 +1898,23 @@ class PeerConnectionObserver {
   }
 
   onSetLocalDescriptionSuccess() {
-    this._dompc._syncTransceivers();
-    this._negotiationNeeded = false;
-    this._dompc.updateNegotiationNeeded();
+    this._dompc._takeOver();
     this._dompc._onSetLocalDescriptionSuccess();
   }
 
   onSetRemoteDescriptionSuccess() {
-    this._dompc._syncTransceivers();
-    this._negotiationNeeded = false;
-    this._dompc.updateNegotiationNeeded();
-    this._dompc._onSetRemoteDescriptionSuccess();
+    let pc = this._dompc;
+    pc._takeOver();
+    pc._processTrackAdditionsAndRemovals();
+    pc._fireLegacyAddStreamEvents();
+    pc._onSetRemoteDescriptionSuccess();
   }
 
   onSetLocalDescriptionError(code, message) {
-    this._localType = null;
     this._dompc._onSetLocalDescriptionFailure(this.newError(message, code));
   }
 
   onSetRemoteDescriptionError(code, message) {
-    this._remoteType = null;
     this._dompc._onSetRemoteDescriptionFailure(this.newError(message, code));
   }
 
@@ -1817,8 +2014,12 @@ class PeerConnectionObserver {
   }
 
   onStateChange(state) {
+    if (this._dompc._closed) {
+      return; // none of these has an event then
+    }
     switch (state) {
       case "SignalingState":
+        this._dompc._takeOver();
         this.dispatchEvent(new this._win.Event("signalingstatechange"));
         break;
 
@@ -1841,60 +2042,11 @@ class PeerConnectionObserver {
   }
 
   onGetStatsSuccess(dict) {
-    let pc = this._dompc;
-    let chromeobj = new RTCStatsReport(pc._win, dict);
-    let webidlobj = pc._win.RTCStatsReport._create(pc._win, chromeobj);
-    chromeobj.makeStatsPublic(pc._warnDeprecatedStatsCallbacksNullable &&
-                              pc._warnDeprecatedStatsAccessNullable,
-                              pc._onGetStatsIsLegacy);
-    pc._onGetStatsSuccess(webidlobj);
+    this._dompc._onGetStatsSuccess(this._dompc._statsReport(dict));
   }
 
   onGetStatsError(code, message) {
     this._dompc._onGetStatsFailure(this.newError(message, code));
-  }
-
-  onRemoveStream(stream) {
-    this.dispatchEvent(new this._dompc._win.MediaStreamEvent("removestream",
-                                                             { stream }));
-  }
-
-  _getTransceiverWithRecvTrack(webrtcTrackId) {
-    return this._dompc.getTransceivers().find(
-        transceiver => transceiver.remoteTrackIdIs(webrtcTrackId));
-  }
-
-  onTrack(webrtcTrackId, streamIds) {
-    let pc = this._dompc;
-    let matchingTransceiver = this._getTransceiverWithRecvTrack(webrtcTrackId);
-
-    // Get or create MediaStreams, and add the new track to them.
-    let streams = streamIds.map(id => this._dompc._getOrCreateStream(id));
-
-    streams.forEach(stream => {
-      stream.addTrack(matchingTransceiver.receiver.track);
-      // Adding tracks from JS does not result in the stream getting
-      // onaddtrack, so we need to do that here. The mediacapture spec says
-      // this needs to be queued, also.
-      pc._queueTaskWithClosedCheck(() => {
-        stream.dispatchEvent(
-            new pc._win.MediaStreamTrackEvent(
-              "addtrack", { track: matchingTransceiver.receiver.track }));
-      });
-    });
-
-
-    let ev = new pc._win.RTCTrackEvent("track", {
-      receiver: matchingTransceiver.receiver,
-      track: matchingTransceiver.receiver.track,
-      streams,
-      transceiver: matchingTransceiver });
-    this.dispatchEvent(ev);
-
-    // Fire legacy event as well for a little bit.
-    ev = new pc._win.MediaStreamTrackEvent("addtrack",
-        { track: matchingTransceiver.receiver.track });
-    this.dispatchEvent(ev);
   }
 
   onTransceiverNeeded(kind, transceiverImpl) {
@@ -1909,6 +2061,9 @@ class PeerConnectionObserver {
   onDTMFToneChange(track, tone) {
     var pc = this._dompc;
     var sender = pc.getSenders().find(sender => sender.track == track);
+    if (!sender || !sender.dtmf) {
+      return;
+    }
     sender.dtmf.dispatchEvent(new pc._win.RTCDTMFToneChangeEvent("tonechange",
                                                                  { tone }));
   }
@@ -1970,9 +2125,18 @@ setupPrototype(RTCDTMFSender, {
 });
 
 class RTCRtpSender {
-  constructor(pc, transceiverImpl, transceiver, track, streams) {
-    let dtmf = pc._win.RTCDTMFSender._create(
-        pc._win, new RTCDTMFSender(this));
+  constructor(pc, transceiverImpl, transceiver, track, kind,
+              { streams = [], sendEncodings = [] }) {
+    let dtmf = kind == "audio"
+      ? pc._win.RTCDTMFSender._create(pc._win, new RTCDTMFSender(this)) : null;
+    let encodings = sendEncodings.map(
+      encoding => Object.assign({ active: true }, encoding));
+    if (!encodings.length) {
+      encodings = [{ active: true, scaleResolutionDownBy: 1.0 }];
+    } else if (kind == "audio" ||
+               !Services.prefs.getBoolPref("media.peerconnection.simulcast")) {
+      encodings.length = 1;
+    }
 
     Object.assign(this, {
       _pc: pc,
@@ -1982,29 +2146,27 @@ class RTCRtpSender {
       _streams: streams,
       // Firefox 59 had nothing here until setParameters; the specification
       // has one encoding from the start, and callers read it unguarded.
-      parameters: { encodings: [{ active: true, scaleResolutionDownBy: 1.0 }] },
+      parameters: { encodings },
       dtmf });
   }
 
   replaceTrack(withTrack) {
-    // async functions in here return a chrome promise, which is not something
-    // content can use. This wraps that promise in something content can use.
-    return this._pc._win.Promise.resolve(this._replaceTrack(withTrack));
+    return this._pc._async(() => {
+      if (withTrack && (withTrack.kind != this._transceiver.getKind())) {
+        throw new this._pc._win.TypeError(
+            "Cannot replaceTrack with a different kind!");
+      }
+      this._pc._checkClosed();
+      return this._pc._chain(() => this._replaceTrack(withTrack));
+    });
   }
 
+  // (within the chain)
   async _replaceTrack(withTrack) {
-    this._pc._checkClosed();
-
     if (this._transceiver.stopped) {
       throw new this._pc._win.DOMException(
           "Cannot call replaceTrack when transceiver is stopped",
           "InvalidStateError");
-    }
-
-    if (withTrack && (withTrack.kind != this._transceiver.getKind())) {
-      throw new this._pc._win.DOMException(
-          "Cannot replaceTrack with a different kind!",
-          "TypeError");
     }
 
     // Updates the track on the MediaPipeline; this is needed whether or not
@@ -2044,20 +2206,7 @@ class RTCRtpSender {
     }
 
     parameters.encodings = parameters.encodings || [];
-
-    parameters.encodings.reduce((uniqueRids, { rid, scaleResolutionDownBy }) => {
-      if (scaleResolutionDownBy < 1.0) {
-        throw new this._pc._win.RangeError("scaleResolutionDownBy must be >= 1.0");
-      }
-      if (!rid && parameters.encodings.length > 1) {
-        throw new this._pc._win.DOMException("Missing rid", "TypeError");
-      }
-      if (uniqueRids[rid]) {
-        throw new this._pc._win.DOMException("Duplicate rid", "TypeError");
-      }
-      uniqueRids[rid] = true;
-      return uniqueRids;
-    }, {});
+    this._pc._checkEncodings(parameters.encodings);
 
     // TODO(bug 1401592): transaction ids, timing changes
 
@@ -2093,7 +2242,8 @@ class RTCRtpSender {
 
   getStats() {
     return this._pc._async(
-      async () => this._pc._getStats(this.track));
+      async () => this.track ? this._pc._queryStats(this.track, false)
+                             : this._pc._statsReport({ pcid: "" }));
   }
 
   checkWasCreatedByPc(pc) {
@@ -2117,7 +2267,10 @@ class RTCRtpReceiver {
         {
           _pc: pc,
           _transceiverImpl: transceiverImpl,
-          track: transceiverImpl.getReceiveTrack()
+          track: transceiverImpl.getReceiveTrack(),
+          streamIds: [],
+          _remoteSetSendBit: false,
+          _ontrackFired: false
         });
   }
 
@@ -2125,7 +2278,70 @@ class RTCRtpReceiver {
   // that here.
   getStats() {
     return this._pc._async(
-      async () => this._pc.getStats(this.track));
+      async () => this._pc._queryStats(this.track, false));
+  }
+
+  // Used by _transceiverImpl.syncWithJS
+  setStreamIds(streamIds) {
+    this.streamIds = streamIds;
+  }
+
+  // Used by _transceiverImpl.syncWithJS
+  setRemoteSendBit(sendBit) {
+    this._remoteSetSendBit = sendBit;
+  }
+
+  // (as Firefox 60 has it)
+  processTrackAdditionsAndRemovals(transceiver,
+                                   { updateStreamFunctions, muteTracks,
+                                     trackEvents }) {
+    let win = this._pc._win;
+    let streamsWithTrack = this.streamIds
+      .map(id => this._pc._getOrCreateStream(id));
+
+    let streamsWithoutTrack = [...this._pc._receiveStreams.values()]
+      .filter(s => !streamsWithTrack.includes(s));
+
+    updateStreamFunctions.push(...streamsWithTrack.map(stream => () => {
+      if (!stream.getTracks().includes(this.track)) {
+        stream.addTrack(this.track);
+        // Adding tracks from JS does not result in the stream getting
+        // onaddtrack, so we need to do that here.
+        stream.dispatchEvent(
+            new win.MediaStreamTrackEvent("addtrack", { track: this.track }));
+      }
+    }));
+
+    updateStreamFunctions.push(...streamsWithoutTrack.map(stream => () => {
+      // Content JS might remove this track from the stream before this function fires (ugh)
+      if (stream.getTracks().includes(this.track)) {
+        stream.removeTrack(this.track);
+        // Removing tracks from JS does not result in the stream getting
+        // onremovetrack, so we need to do that here.
+        stream.dispatchEvent(
+            new win.MediaStreamTrackEvent("removetrack", { track: this.track }));
+      }
+    }));
+
+    if (!this._remoteSetSendBit) {
+      // remote used "recvonly" or "inactive"
+      this._ontrackFired = false;
+      if (!this.track.muted) {
+        muteTracks.push(this.track);
+      }
+    } else if (!this._ontrackFired) {
+      // remote used "sendrecv" or "sendonly", and we haven't fired ontrack
+      this._ontrackFired = true;
+      trackEvents.push(new win.RTCTrackEvent("track", {
+        receiver: this.__DOM_IMPL__,
+        track: this.track,
+        streams: streamsWithTrack,
+        transceiver }));
+
+      // Fire legacy event as well for a little bit.
+      trackEvents.push(new win.MediaStreamTrackEvent("addtrack",
+                                                     { track: this.track }));
+    }
   }
 }
 setupPrototype(RTCRtpReceiver, {
@@ -2138,9 +2354,9 @@ class RTCRtpTransceiver {
   constructor(pc, transceiverImpl, init, kind, sendTrack) {
     let receiver = pc._win.RTCRtpReceiver._create(
         pc._win, new RTCRtpReceiver(pc, transceiverImpl, kind));
-    let streams = (init && init.streams) || [];
     let sender = pc._win.RTCRtpSender._create(
-        pc._win, new RTCRtpSender(pc, transceiverImpl, this, sendTrack, streams));
+        pc._win, new RTCRtpSender(pc, transceiverImpl, this, sendTrack, kind,
+                                  init || {}));
 
     let direction = (init && init.direction) || "sendrecv";
     Object.assign(this,
@@ -2154,6 +2370,7 @@ class RTCRtpTransceiver {
           currentDirection: null,
           _remoteTrackId: null,
           addTrackMagic: false,
+          shouldRemove: false,
           _hasBeenUsedToSend: false,
           // the receiver starts out without a track, so record this here
           _kind: kind,
@@ -2187,11 +2404,11 @@ class RTCRtpTransceiver {
   }
 
   stop() {
+    this._pc._checkClosed();
+
     if (this.stopped) {
       return;
     }
-
-    this._pc._checkClosed();
 
     this.setStopped();
     this.sync();
@@ -2231,13 +2448,6 @@ class RTCRtpTransceiver {
   setStopped() {
     this.stopped = true;
     this.currentDirection = null;
-  }
-
-  remove() {
-    var index = this._pc._transceivers.indexOf(this.__DOM_IMPL__);
-    if (index != -1) {
-      this._pc._transceivers.splice(index, 1);
-    }
   }
 
   getKind() {

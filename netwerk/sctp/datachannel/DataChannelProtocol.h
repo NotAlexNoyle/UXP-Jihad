@@ -22,7 +22,9 @@
 // What goes into a=max-message-size. This data channel has no way of taking
 // a message in pieces of its own (Mozilla's bug 979417 is not here), so it
 // names the size every peer may assume when the attribute is missing.
-#define WEBRTC_DATACHANNEL_MAX_MESSAGE_SIZE_LOCAL 65536
+// What the SCTP stack takes in one piece on its way out. A longer message that
+// comes in is put together from what the stack hands over.
+#define WEBRTC_DATACHANNEL_MAX_MESSAGE_SIZE_LOCAL 262144
 #define WEBRTC_DATACHANNEL_MAX_MESSAGE_SIZE_REMOTE_DEFAULT 65536
 
 #define DATA_CHANNEL_PPID_CONTROL        50
@@ -30,6 +32,9 @@
 #define DATA_CHANNEL_PPID_BINARY_LAST    53
 #define DATA_CHANNEL_PPID_DOMSTRING      54
 #define DATA_CHANNEL_PPID_DOMSTRING_LAST 51
+// SCTP has no empty message: one byte that means nothing goes with these
+#define DATA_CHANNEL_PPID_DOMSTRING_EMPTY 56
+#define DATA_CHANNEL_PPID_BINARY_EMPTY   57
 
 #define DATA_CHANNEL_MAX_BINARY_FRAGMENT 0x4000
 
@@ -42,6 +47,14 @@
 #define DATA_CHANNEL_FLAGS_FINISH_RSP           0x00000040
 #define DATA_CHANNEL_FLAGS_EXTERNAL_NEGOTIATED  0x00000080
 #define DATA_CHANNEL_FLAGS_WAITING_ACK          0x00000100
+#define DATA_CHANNEL_FLAGS_RESET_WHEN_SENT      0x00000200
+
+// What a page may have waiting on one channel, as other browsers have it
+#define DATA_CHANNEL_MAX_BUFFERED (16 * 1024 * 1024)
+
+// What may come in on streams nobody opened yet
+#define DATA_CHANNEL_MAX_EARLY_BYTES (4 * 1024 * 1024)
+#define DATA_CHANNEL_MAX_EARLY_MESSAGES 1024
 
 #define INVALID_STREAM (0xFFFF)
 // max is 0xFFFF: Streams 0 to 0xFFFE = 0xFFFF streams

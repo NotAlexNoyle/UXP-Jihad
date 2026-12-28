@@ -958,6 +958,49 @@ PeerConnectionMedia::ConnectSignals(NrIceCtx *aCtx, NrIceCtx *aOldCtx)
 }
 
 void
+PeerConnectionMedia::SetIceServers(
+    const std::vector<NrIceStunServer>& stun_servers,
+    const std::vector<NrIceTurnServer>& turn_servers,
+    NrIceCtx::Policy policy)
+{
+  ASSERT_ON_THREAD(mMainThread);
+  std::vector<NrIceTurnServer> turn;
+#if !defined(MOZILLA_EXTERNAL_LINKAGE)
+  if (!Preferences::GetBool("media.peerconnection.turn.disable", false))
+#endif
+  {
+    turn = turn_servers;
+  }
+  RUN_ON_THREAD(GetSTSThread(),
+                WrapRunnable(
+                    RefPtr<PeerConnectionMedia>(this),
+                    &PeerConnectionMedia::SetIceServers_s,
+                    stun_servers,
+                    turn,
+                    policy),
+                NS_DISPATCH_NORMAL);
+}
+
+void
+PeerConnectionMedia::SetIceServers_s(
+    const std::vector<NrIceStunServer>& stun_servers,
+    const std::vector<NrIceTurnServer>& turn_servers,
+    NrIceCtx::Policy policy)
+{
+  ASSERT_ON_THREAD(mSTSThread);
+  if (!mIceCtxHdlr) {
+    return;
+  }
+  // (An ICE restart copies these from here.)
+  RefPtr<NrIceCtx> ctx = mIceCtxHdlr->ctx();
+  ctx->SetPolicy(policy);
+  if (NS_FAILED(ctx->SetStunServers(stun_servers)) ||
+      NS_FAILED(ctx->SetTurnServers(turn_servers))) {
+    CSFLogError(logTag, "%s: Failed to set servers", __FUNCTION__);
+  }
+}
+
+void
 PeerConnectionMedia::AddIceCandidate(const std::string& candidate,
                                      const std::string& mid,
                                      uint32_t aMLine) {

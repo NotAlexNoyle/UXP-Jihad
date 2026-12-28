@@ -16,4 +16,13 @@ interface RTCRtpReceiver {
 
   readonly attribute MediaStreamTrack track;
   Promise<RTCStatsReport> getStats();
+
+  // What the description of the far side says of this receiver
+  [ChromeOnly]
+  void setStreamIds(sequence<DOMString> streamIds);
+  [ChromeOnly]
+  void setRemoteSendBit(boolean sendBit);
+  [ChromeOnly]
+  void processTrackAdditionsAndRemovals(RTCRtpTransceiver transceiver,
+                                        object postProcessing);
 };

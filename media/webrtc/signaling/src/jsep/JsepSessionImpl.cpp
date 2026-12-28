@@ -4,7 +4,7 @@
 
 #include "signaling/src/jsep/JsepSessionImpl.h"
 
-#include <iterator>
+#include <algorithm>
 #include <string>
 #include <set>
 #include <bitset>
@@ -196,18 +196,6 @@ JsepSessionImpl::AddVideoRtpExtension(const std::string& extensionName,
   return AddRtpExtension(mVideoRtpExtensions, extensionName, direction);
 }
 
-std::vector<JsepTrack>
-JsepSessionImpl::GetRemoteTracksAdded() const
-{
-  return mRemoteTracksAdded;
-}
-
-std::vector<JsepTrack>
-JsepSessionImpl::GetRemoteTracksRemoved() const
-{
-  return mRemoteTracksRemoved;
-}
-
 nsresult
 JsepSessionImpl::CreateOfferMsection(const JsepOfferOptions& options,
                                      JsepTransceiver& transceiver,
@@ -351,17 +339,17 @@ JsepSessionImpl::GetRemoteIds(const Sdp& sdp,
   nsresult rv = mSdpHelper.GetIdsFromMsid(sdp, msection, streamIds, trackId);
   if (rv == NS_ERROR_NOT_AVAILABLE) {
     streamIds->push_back(mDefaultRemoteStreamId);
+    rv = NS_OK;
+  }
+  NS_ENSURE_SUCCESS(rv, rv);
 
-    // Generate random track ids.
-    if (!mUuidGen->Generate(trackId)) {
-      JSEP_SET_ERROR("Failed to generate UUID for JsepTrack");
-      return NS_ERROR_FAILURE;
-    }
-
-    return NS_OK;
+  // Generate random track ids.
+  if (trackId->empty() && !mUuidGen->Generate(trackId)) {
+    JSEP_SET_ERROR("Failed to generate UUID for JsepTrack");
+    return NS_ERROR_FAILURE;
   }
 
-  return rv;
+  return NS_OK;
 }
 
 nsresult
@@ -369,12 +357,13 @@ JsepSessionImpl::CreateOffer(const JsepOfferOptions& options,
                              std::string* offer)
 {
   mLastError.clear();
-  mLocalIceIsRestarting = options.mIceRestart.isSome() && *(options.mIceRestart);
 
-  if (mState != kJsepStateStable) {
+  if (mState != kJsepStateStable && mState != kJsepStateHaveLocalOffer) {
     JSEP_SET_ERROR("Cannot create offer in state " << GetStateStr(mState));
     return NS_ERROR_UNEXPECTED;
   }
+
+  mLocalIceIsRestarting = options.mIceRestart.isSome() && *(options.mIceRestart);
 
   UniquePtr<Sdp> sdp;
 
@@ -400,8 +389,29 @@ JsepSessionImpl::CreateOffer(const JsepOfferOptions& options,
     CopyPreviousMsid(*mCurrentLocalDescription, sdp.get());
   }
 
+  if (mState == kJsepStateHaveLocalOffer) {
+    // This one may take the place of the offer that is out: what was found for
+    // it so far is not found again, so it goes along.
+    size_t known = std::min(sdp->GetMediaSectionCount(),
+                            mPendingLocalDescription->GetMediaSectionCount());
+    for (size_t i = 0; i < known; ++i) {
+      SdpMediaSection& msection = sdp->GetMediaSection(i);
+      const SdpMediaSection& pending =
+        mPendingLocalDescription->GetMediaSection(i);
+      JsepTransceiver* transceiver(GetTransceiverForLevel(i));
+      if (transceiver &&
+          !mSdpHelper.MsectionIsDisabled(msection) &&
+          !mSdpHelper.MsectionIsDisabled(pending) &&
+          !mSdpHelper.IceCredentialsDiffer(msection, pending)) {
+        rv = mSdpHelper.CopyTransportParams(
+            transceiver->mTransport->mComponents, pending, &msection);
+        NS_ENSURE_SUCCESS(rv, rv);
+      }
+    }
+  }
+
   *offer = sdp->ToString();
-  mGeneratedLocalDescription = Move(sdp);
+  mGeneratedOffer = Move(sdp);
   ++mSessionVersion;
 
   return NS_OK;
@@ -532,7 +542,7 @@ JsepSessionImpl::CreateAnswer(const JsepAnswerOptions& options,
   }
 
   *answer = sdp->ToString();
-  mGeneratedLocalDescription = Move(sdp);
+  mGeneratedAnswer = Move(sdp);
   ++mSessionVersion;
 
   return NS_OK;
@@ -657,12 +667,12 @@ JsepSessionImpl::SetLocalDescription(JsepSdpType type, const std::string& sdp)
 
   switch (mState) {
     case kJsepStateStable:
+    case kJsepStateHaveLocalOffer: // (the new one takes the old one's place)
       if (type != kJsepSdpOffer) {
         JSEP_SET_ERROR("Cannot set local answer in state "
                        << GetStateStr(mState));
         return NS_ERROR_UNEXPECTED;
       }
-      mIsOfferer = true;
       break;
     case kJsepStateHaveRemoteOffer:
       if (type != kJsepSdpAnswer && type != kJsepSdpPranswer) {
@@ -682,10 +692,25 @@ JsepSessionImpl::SetLocalDescription(JsepSdpType type, const std::string& sdp)
   NS_ENSURE_SUCCESS(rv, rv);
 
   // Check that content hasn't done anything unsupported with the SDP
-  rv = ValidateLocalDescription(*parsed);
-  NS_ENSURE_SUCCESS(rv, rv);
+  rv = ValidateLocalDescription(*parsed, type);
+  NS_ENSURE_SUCCESS(rv, NS_ERROR_DOM_INVALID_MODIFICATION_ERR);
 
   if (type == kJsepSdpOffer) {
+    rv = ValidateOffer(*parsed);
+  } else {
+    rv = ValidateAnswer(*mPendingRemoteDescription, *parsed);
+  }
+  NS_ENSURE_SUCCESS(rv, NS_ERROR_DOM_INVALID_ACCESS_ERR);
+
+  if (type == kJsepSdpOffer) {
+    if (mState == kJsepStateHaveLocalOffer) {
+      // Rollback previous offer before applying the new one.
+      mPendingLocalDescription.reset();
+      SetState(kJsepStateStable);
+      RollbackLocalOffer();
+    }
+    mIsOfferer = true;
+
     // Save in case we need to rollback
     mOldTransceivers.clear();
     for (const auto& transceiver : mTransceivers) {
@@ -737,12 +762,8 @@ JsepSessionImpl::SetLocalDescriptionAnswer(JsepSdpType type,
   MOZ_ASSERT(mState == kJsepStateHaveRemoteOffer);
   mPendingLocalDescription = Move(answer);
 
-  nsresult rv = ValidateAnswer(*mPendingRemoteDescription,
-                               *mPendingLocalDescription);
-  NS_ENSURE_SUCCESS(rv, rv);
-
-  rv = HandleNegotiatedSession(mPendingLocalDescription,
-                               mPendingRemoteDescription);
+  nsresult rv = HandleNegotiatedSession(mPendingLocalDescription,
+                                        mPendingRemoteDescription);
   NS_ENSURE_SUCCESS(rv, rv);
 
   mCurrentRemoteDescription = Move(mPendingRemoteDescription);
@@ -778,6 +799,7 @@ JsepSessionImpl::SetRemoteDescription(JsepSdpType type, const std::string& sdp)
 
   switch (mState) {
     case kJsepStateStable:
+    case kJsepStateHaveRemoteOffer: // (the new one takes the old one's place)
       if (type != kJsepSdpOffer) {
         JSEP_SET_ERROR("Cannot set remote answer in state "
                        << GetStateStr(mState));
@@ -805,7 +827,14 @@ JsepSessionImpl::SetRemoteDescription(JsepSdpType type, const std::string& sdp)
   NS_ENSURE_SUCCESS(rv, rv);
 
   rv = ValidateRemoteDescription(*parsed);
-  NS_ENSURE_SUCCESS(rv, rv);
+  NS_ENSURE_SUCCESS(rv, NS_ERROR_DOM_INVALID_ACCESS_ERR);
+
+  if (type == kJsepSdpOffer) {
+    rv = ValidateOffer(*parsed);
+  } else {
+    rv = ValidateAnswer(*mPendingLocalDescription, *parsed);
+  }
+  NS_ENSURE_SUCCESS(rv, NS_ERROR_DOM_INVALID_ACCESS_ERR);
 
   bool iceLite =
       parsed->GetAttributeList().HasAttribute(SdpAttribute::kIceLiteAttribute);
@@ -838,11 +867,24 @@ JsepSessionImpl::SetRemoteDescription(JsepSdpType type, const std::string& sdp)
     iceOptions = parsed->GetAttributeList().GetIceOptions().mValues;
   }
 
-  // Save in case we need to rollback.
   if (type == kJsepSdpOffer) {
+    if (mState == kJsepStateHaveRemoteOffer) {
+      // Rollback previous offer before applying the new one.
+      mPendingRemoteDescription.reset();
+      SetState(kJsepStateStable);
+      RollbackRemoteOffer();
+    }
+
+    // Save in case we need to rollback.
     mOldTransceivers.clear();
     for (const auto& transceiver : mTransceivers) {
       mOldTransceivers.push_back(new JsepTransceiver(*transceiver));
+      if (transceiver->HasLevel() && !transceiver->IsNegotiated() &&
+          !transceiver->IsAssociated()) {
+        // We chose a level for this transceiver, but never negotiated it.
+        // Discard this state.
+        transceiver->ClearLevel();
+      }
     }
   }
 
@@ -944,7 +986,8 @@ JsepSessionImpl::HandleNegotiatedSession(const UniquePtr<Sdp>& local,
   }
   JsepTrack::SetUniquePayloadTypes(remoteTracks);
 
-  mGeneratedLocalDescription.reset();
+  mGeneratedOffer.reset();
+  mGeneratedAnswer.reset();
 
   mNegotiations++;
   return NS_OK;
@@ -1196,14 +1239,9 @@ JsepSessionImpl::ParseSdp(const std::string& sdp, UniquePtr<Sdp>* parsedp)
     return NS_ERROR_INVALID_ARG;
   }
 
+  mSdpHelper.InheritBundledTransport(parsed.get());
+
   // Verify that the JSEP rules for all SDP are followed
-  if (!parsed->GetMediaSectionCount()) {
-    JSEP_SET_ERROR("Description has no media sections");
-    return NS_ERROR_INVALID_ARG;
-  }
-
-  std::set<std::string> trackIds;
-
   for (size_t i = 0; i < parsed->GetMediaSectionCount(); ++i) {
     if (mSdpHelper.MsectionIsDisabled(parsed->GetMediaSection(i))) {
       // Disabled, let this stuff slide.
@@ -1215,17 +1253,17 @@ JsepSessionImpl::ParseSdp(const std::string& sdp, UniquePtr<Sdp>* parsedp)
 
     if (mediaAttrs.GetIceUfrag().empty()) {
       JSEP_SET_ERROR("Invalid description, no ice-ufrag attribute");
-      return NS_ERROR_INVALID_ARG;
+      return NS_ERROR_DOM_INVALID_ACCESS_ERR;
     }
 
     if (mediaAttrs.GetIcePwd().empty()) {
       JSEP_SET_ERROR("Invalid description, no ice-pwd attribute");
-      return NS_ERROR_INVALID_ARG;
+      return NS_ERROR_DOM_INVALID_ACCESS_ERR;
     }
 
     if (!mediaAttrs.HasAttribute(SdpAttribute::kFingerprintAttribute)) {
       JSEP_SET_ERROR("Invalid description, no fingerprint attribute");
-      return NS_ERROR_INVALID_ARG;
+      return NS_ERROR_DOM_INVALID_ACCESS_ERR;
     }
 
     const SdpFingerprintAttributeList& fingerprints(
@@ -1251,15 +1289,7 @@ JsepSessionImpl::ParseSdp(const std::string& sdp, UniquePtr<Sdp>* parsedp)
                                             &streamIds,
                                             &trackId);
 
-    if (NS_SUCCEEDED(rv)) {
-      if (trackIds.count(trackId)) {
-        JSEP_SET_ERROR("track id:" << trackId
-                       << " appears in more than one m-section at level " << i);
-        return NS_ERROR_INVALID_ARG;
-      }
-
-      trackIds.insert(trackId);
-    } else if (rv != NS_ERROR_NOT_AVAILABLE) {
+    if (NS_FAILED(rv) && rv != NS_ERROR_NOT_AVAILABLE) {
       // Error has already been set
       return rv;
     }
@@ -1298,9 +1328,6 @@ JsepSessionImpl::SetRemoteDescriptionOffer(UniquePtr<Sdp> offer)
 {
   MOZ_ASSERT(mState == kJsepStateStable);
 
-  nsresult rv = ValidateOffer(*offer);
-  NS_ENSURE_SUCCESS(rv, rv);
-
   mPendingRemoteDescription = Move(offer);
 
   SetState(kJsepStateHaveRemoteOffer);
@@ -1316,12 +1343,8 @@ JsepSessionImpl::SetRemoteDescriptionAnswer(JsepSdpType type,
 
   mPendingRemoteDescription = Move(answer);
 
-  nsresult rv = ValidateAnswer(*mPendingLocalDescription,
-                               *mPendingRemoteDescription);
-  NS_ENSURE_SUCCESS(rv, rv);
-
-  rv = HandleNegotiatedSession(mPendingLocalDescription,
-                               mPendingRemoteDescription);
+  nsresult rv = HandleNegotiatedSession(mPendingLocalDescription,
+                                        mPendingRemoteDescription);
   NS_ENSURE_SUCCESS(rv, rv);
 
   mCurrentRemoteDescription = Move(mPendingRemoteDescription);
@@ -1331,12 +1354,6 @@ JsepSessionImpl::SetRemoteDescriptionAnswer(JsepSdpType type,
 
   SetState(kJsepStateStable);
   return NS_OK;
-}
-
-static bool
-TrackIdCompare(const JsepTrack& t1, const JsepTrack& t2)
-{
-  return t1.GetTrackId() < t2.GetTrackId();
 }
 
 JsepTransceiver*
@@ -1418,9 +1435,6 @@ JsepSessionImpl::GetTransceiverForRemote(const SdpMediaSection& msection)
 nsresult
 JsepSessionImpl::UpdateTransceiversFromRemoteDescription(const Sdp& remote)
 {
-  std::vector<JsepTrack> oldRemoteTracks;
-  std::vector<JsepTrack> newRemoteTracks;
-
   // Iterate over the sdp, updating remote tracks as we go
   for (size_t i = 0; i < remote.GetMediaSectionCount(); ++i) {
     const SdpMediaSection& msection = remote.GetMediaSection(i);
@@ -1430,31 +1444,31 @@ JsepSessionImpl::UpdateTransceiversFromRemoteDescription(const Sdp& remote)
       return NS_ERROR_FAILURE;
     }
 
-    bool isRtp =
-      msection.GetMediaType() != SdpMediaSection::MediaType::kApplication;
-
-    if (isRtp && transceiver->mRecvTrack.GetActive()) {
-      oldRemoteTracks.push_back(transceiver->mRecvTrack);
-    }
-
     if (!mSdpHelper.MsectionIsDisabled(msection)) {
-      transceiver->Associate(msection.GetAttributeList().GetMid());
+      if (msection.GetAttributeList().HasAttribute(
+            SdpAttribute::kMidAttribute)) {
+        transceiver->Associate(msection.GetAttributeList().GetMid());
+      } else if (!transceiver->IsAssociated()) {
+        // The far side names no mid; we still need one.
+        transceiver->Associate(GetNewMid(remote, i));
+      }
     } else {
       transceiver->Disassociate();
+      transceiver->mRecvTrack.ClearRecvTrack();
       // This cannot be rolled back.
       transceiver->Stop();
       continue;
     }
 
-    if (!isRtp) {
+    if (msection.GetMediaType() == SdpMediaSection::MediaType::kApplication) {
       continue;
     }
 
     // Interop workaround for endpoints that don't support msid.
-    // If the receiver has no ids, set some initial values, one way or another.
-    if (msection.IsSending() && transceiver->mRecvTrack.GetTrackId().empty()) {
+    // A default stream for one that sends and says none.
+    if (msection.IsSending()) {
       std::vector<std::string> streamIds;
-      std::string trackId;
+      std::string trackId(transceiver->mRecvTrack.GetTrackId());
 
       nsresult rv = GetRemoteIds(remote, msection, &streamIds, &trackId);
       NS_ENSURE_SUCCESS(rv, rv);
@@ -1462,37 +1476,35 @@ JsepSessionImpl::UpdateTransceiversFromRemoteDescription(const Sdp& remote)
     }
 
     transceiver->mRecvTrack.UpdateRecvTrack(remote, msection);
-
-    if (msection.IsSending()) {
-      newRemoteTracks.push_back(transceiver->mRecvTrack);
-    }
   }
-
-  std::sort(oldRemoteTracks.begin(), oldRemoteTracks.end(), TrackIdCompare);
-  std::sort(newRemoteTracks.begin(), newRemoteTracks.end(), TrackIdCompare);
-
-  mRemoteTracksAdded.clear();
-  mRemoteTracksRemoved.clear();
-
-  std::set_difference(
-      oldRemoteTracks.begin(),
-      oldRemoteTracks.end(),
-      newRemoteTracks.begin(),
-      newRemoteTracks.end(),
-      std::inserter(mRemoteTracksRemoved, mRemoteTracksRemoved.begin()),
-      TrackIdCompare);
-
-  std::set_difference(
-      newRemoteTracks.begin(),
-      newRemoteTracks.end(),
-      oldRemoteTracks.begin(),
-      oldRemoteTracks.end(),
-      std::inserter(mRemoteTracksAdded, mRemoteTracksAdded.begin()),
-      TrackIdCompare);
 
   return NS_OK;
 }
 
+std::string
+JsepSessionImpl::GetNewMid(const Sdp& remote, size_t level)
+{
+  // As our own offers name them, unless the name is taken
+  std::set<std::string> taken;
+  for (const auto& transceiver : mTransceivers) {
+    if (transceiver->IsAssociated()) {
+      taken.insert(transceiver->GetMid());
+    }
+  }
+  for (size_t i = 0; i < remote.GetMediaSectionCount(); ++i) {
+    auto& attributes = remote.GetMediaSection(i).GetAttributeList();
+    if (attributes.HasAttribute(SdpAttribute::kMidAttribute)) {
+      taken.insert(attributes.GetMid());
+    }
+  }
+  std::string mid;
+  do {
+    std::ostringstream os;
+    os << "sdparta_" << level++;
+    mid = os.str();
+  } while (taken.count(mid));
+  return mid;
+}
 
 bool
 JsepSessionImpl::WasMsectionDisabledLastNegotiation(size_t level) const
@@ -1514,7 +1526,8 @@ JsepSessionImpl::FindUnassociatedTransceiver(
   for (RefPtr<JsepTransceiver>& transceiver : mTransceivers) {
     if (!transceiver->IsStopped() &&
         !transceiver->HasLevel() &&
-        (!magic || transceiver->HasAddTrackMagic()) &&
+        (!magic || transceiver->HasAddTrackMagic() ||
+         type == SdpMediaSection::kApplication) &&
         (transceiver->GetMediaType() == type)) {
       return transceiver.get();
     }
@@ -1529,13 +1542,14 @@ JsepSessionImpl::RollbackLocalOffer()
   for (size_t i = 0; i < mTransceivers.size(); ++i) {
     RefPtr<JsepTransceiver>& transceiver(mTransceivers[i]);
     if (i < mOldTransceivers.size()) {
-      transceiver->Rollback(*mOldTransceivers[i]);
+      transceiver->Rollback(*mOldTransceivers[i], false);
       continue;
     }
 
     RefPtr<JsepTransceiver> temp(
         new JsepTransceiver(transceiver->GetMediaType()));
-    transceiver->Rollback(*temp);
+    temp->mRecvTrack.PopulateCodecs(mSupportedCodecs.values);
+    transceiver->Rollback(*temp, false);
   }
 
   mOldTransceivers.clear();
@@ -1547,51 +1561,56 @@ JsepSessionImpl::RollbackRemoteOffer()
   for (size_t i = 0; i < mTransceivers.size(); ++i) {
     RefPtr<JsepTransceiver>& transceiver(mTransceivers[i]);
     if (i < mOldTransceivers.size()) {
-      transceiver->Rollback(*mOldTransceivers[i]);
+      transceiver->Rollback(*mOldTransceivers[i], true);
       continue;
     }
 
     // New transceiver!
-    if (!transceiver->HasAddTrackMagic() &&
-        transceiver->WasCreatedBySetRemote()) {
+    bool shouldRemove = !transceiver->HasAddTrackMagic() &&
+                        transceiver->WasCreatedBySetRemote();
+
+    // We rollback even for transceivers we will remove, just to ensure we end
+    // up at the starting state. (One that addTrack has "touched" lives on,
+    // unhooked from everything.)
+    RefPtr<JsepTransceiver> temp(
+        new JsepTransceiver(transceiver->GetMediaType()));
+    temp->mRecvTrack.PopulateCodecs(mSupportedCodecs.values);
+    transceiver->Rollback(*temp, true);
+
+    if (shouldRemove) {
       transceiver->Stop();
-      transceiver->Disassociate();
-      transceiver->ClearLevel();
       transceiver->SetRemoved();
       mTransceivers.erase(mTransceivers.begin() + i);
       --i;
-      continue;
     }
-
-    // Transceiver has been "touched" by addTrack; let it live, but unhook it
-    // from everything.
-    RefPtr<JsepTransceiver> temp(
-        new JsepTransceiver(transceiver->GetMediaType()));
-    transceiver->Rollback(*temp);
   }
 
   mOldTransceivers.clear();
-  std::swap(mRemoteTracksAdded, mRemoteTracksRemoved);
 }
 
 nsresult
-JsepSessionImpl::ValidateLocalDescription(const Sdp& description)
+JsepSessionImpl::ValidateLocalDescription(const Sdp& description,
+                                          JsepSdpType type)
 {
   // TODO(bug 1095226): Better checking.
-  if (!mGeneratedLocalDescription) {
+  // (one of each, as Mozilla had it later: an offer made before is still good
+  // after an answer was made)
+  const Sdp* generated = type == kJsepSdpOffer ? mGeneratedOffer.get()
+                                               : mGeneratedAnswer.get();
+  if (!generated) {
     JSEP_SET_ERROR("Calling SetLocal without first calling CreateOffer/Answer"
                    " is not supported.");
     return NS_ERROR_UNEXPECTED;
   }
 
   if (description.GetMediaSectionCount() !=
-      mGeneratedLocalDescription->GetMediaSectionCount()) {
+      generated->GetMediaSectionCount()) {
     JSEP_SET_ERROR("Changing the number of m-sections is not allowed");
     return NS_ERROR_INVALID_ARG;
   }
 
   for (size_t i = 0; i < description.GetMediaSectionCount(); ++i) {
-    auto& origMsection = mGeneratedLocalDescription->GetMediaSection(i);
+    auto& origMsection = generated->GetMediaSection(i);
     auto& finalMsection = description.GetMediaSection(i);
     if (origMsection.GetMediaType() != finalMsection.GetMediaType()) {
       JSEP_SET_ERROR("Changing the media-type of m-sections is not allowed");
@@ -2061,18 +2080,92 @@ JsepSessionImpl::SetState(JsepSignalingState state)
 nsresult
 JsepSessionImpl::AddRemoteIceCandidate(const std::string& candidate,
                                        const std::string& mid,
-                                       uint16_t level)
+                                       const std::string& ufrag,
+                                       Maybe<uint16_t>* level)
 {
   mLastError.clear();
 
-  mozilla::Sdp* sdp = GetParsedRemoteDescription(kJsepDescriptionPendingOrCurrent);
-
-  if (!sdp) {
+  // One counts for the description in force as well as for one that is not
+  // agreed on yet, wherever the section and its credentials are the same.
+  std::vector<mozilla::Sdp*> descriptions;
+  if (mCurrentRemoteDescription) {
+    descriptions.push_back(mCurrentRemoteDescription.get());
+  }
+  if (mPendingRemoteDescription) {
+    descriptions.push_back(mPendingRemoteDescription.get());
+  }
+  if (descriptions.empty()) {
     JSEP_SET_ERROR("Cannot add ICE candidate in state " << GetStateStr(mState));
     return NS_ERROR_UNEXPECTED;
   }
 
-  return mSdpHelper.AddCandidateToSdp(sdp, candidate, mid, level);
+  Maybe<uint16_t> asked(*level);
+  level->reset();
+
+  if (mid.empty() && asked.isNothing()) {
+    if (!candidate.empty()) {
+      JSEP_SET_ERROR("A candidate needs a mid or the index of its section");
+      return NS_ERROR_INVALID_ARG;
+    }
+    bool known = ufrag.empty();
+    for (mozilla::Sdp* sdp : descriptions) {
+      for (size_t i = 0; i < sdp->GetMediaSectionCount(); ++i) {
+        const SdpMediaSection& msection = sdp->GetMediaSection(i);
+        if (!mSdpHelper.MsectionIsDisabled(msection) &&
+            mSdpHelper.HasUfrag(msection, ufrag)) {
+          nsresult rv = mSdpHelper.AddCandidateToSdp(sdp, candidate, i, ufrag);
+          NS_ENSURE_SUCCESS(rv, rv);
+          known = true;
+        }
+      }
+    }
+    if (!known) {
+      JSEP_SET_ERROR("Unknown ufrag (" << ufrag << ")");
+      return NS_ERROR_INVALID_ARG;
+    }
+    return NS_OK;
+  }
+
+  // (JSEP 3.4.2.1: the mid where there is one, whatever the index says)
+  nsresult result = NS_ERROR_INVALID_ARG;
+  std::string error;
+  for (mozilla::Sdp* sdp : descriptions) {
+    Maybe<uint16_t> found;
+    if (mid.empty()) {
+      found = asked;
+    } else if (const SdpMediaSection* msection =
+                 mSdpHelper.FindMsectionByMid(
+                   *const_cast<const mozilla::Sdp*>(sdp), mid)) {
+      found = Some(static_cast<uint16_t>(msection->GetLevel()));
+    } else {
+      // The far side may name none; then it is one we gave.
+      for (const RefPtr<JsepTransceiver>& transceiver : mTransceivers) {
+        if (transceiver->IsAssociated() && transceiver->GetMid() == mid &&
+            transceiver->GetLevel() < sdp->GetMediaSectionCount() &&
+            !sdp->GetMediaSection(transceiver->GetLevel()).GetAttributeList()
+               .HasAttribute(SdpAttribute::kMidAttribute)) {
+          found = Some(static_cast<uint16_t>(transceiver->GetLevel()));
+        }
+      }
+    }
+    if (found.isNothing()) {
+      std::ostringstream os;
+      os << "No section has the mid \"" << mid << "\"";
+      error = os.str();
+      continue;
+    }
+    mLastError.clear();
+    nsresult rv = mSdpHelper.AddCandidateToSdp(sdp, candidate, *found, ufrag);
+    if (NS_SUCCEEDED(rv)) {
+      result = NS_OK;
+      *level = found;
+    } else {
+      error = mLastError;
+    }
+  }
+
+  mLastError = NS_SUCCEEDED(result) ? std::string() : error;
+  return result;
 }
 
 nsresult
@@ -2120,7 +2213,7 @@ JsepSessionImpl::AddLocalIceCandidate(const std::string& candidate,
 
   *skipped = false;
 
-  return mSdpHelper.AddCandidateToSdp(sdp, candidate, *mid, level);
+  return mSdpHelper.AddCandidateToSdp(sdp, candidate, level, std::string());
 }
 
 nsresult

@@ -64,10 +64,17 @@ interface PeerConnectionImpl  {
   /* As the ICE candidates roll in this one should be called each time
    * in order to keep the candidate list up-to-date for the next SDP-related
    * call PeerConnectionImpl does not parse ICE candidates, just sticks them
-   * into the SDP.
+   * into the SDP. The section is told by its mid or, where that is empty, by
+   * its index; an empty candidate is the end of them. A ufrag that is not
+   * empty has to be that section's.
    */
   [Throws]
-  void addIceCandidate(DOMString candidate, DOMString mid, unsigned short level);
+  void addIceCandidate(DOMString candidate, DOMString mid, DOMString ufrag,
+                       unsigned short? level);
+
+  /* Servers and transport policy for what is gathered from now on */
+  [Throws]
+  void setConfiguration(optional RTCConfiguration config);
 
   /* Puts the SIPCC engine back to 'kIdle', shuts down threads, deletes state */
   void close();

@@ -20,6 +20,7 @@
 #include "nsTArray.h"
 #include "nsDeque.h"
 #include "nsIInputStream.h"
+#include "mozilla/Atomics.h"
 #include "mozilla/Mutex.h"
 #include "DataChannelProtocol.h"
 #include "DataChannelListener.h"
@@ -54,13 +55,36 @@ class DataChannelOnMessageAvailable;
 class BufferedMsg
 {
 public:
+  // aCount: how many of the bytes are the page's
   BufferedMsg(struct sctp_sendv_spa &spa,const char *data,
-              size_t length);
+              size_t length, uint32_t aCount);
   ~BufferedMsg();
 
   struct sctp_sendv_spa *mSpa;
   const char *mData;
   size_t mLength;
+  uint32_t mCount;
+};
+
+// A message of the page that waits for a blob before it to be read, or is one
+class OutgoingMsg
+{
+public:
+  NS_INLINE_DECL_THREADSAFE_REFCOUNTING(OutgoingMsg)
+
+  OutgoingMsg(uint32_t aLength, bool aIsBinary, bool aIsReady)
+    : mLength(aLength)
+    , mIsBinary(aIsBinary)
+    , mIsReady(aIsReady)
+  {}
+
+  nsCString mData;
+  const uint32_t mLength; // as counted when the page sent it
+  const bool mIsBinary;
+  bool mIsReady; // main thread
+
+private:
+  ~OutgoingMsg() {}
 };
 
 // for queuing incoming data messages before the Open or
@@ -129,10 +153,26 @@ public:
 #ifdef SCTP_DTLS_SUPPORTED
   // Connect using a TransportFlow (DTLS) channel
   void SetEvenOdd();
+  // Main thread: once the descriptions say who is the client, the channels get
+  // their numbers.
+  void SetRole(bool aIsClient);
   bool ConnectViaTransportFlow(TransportFlow *aFlow, uint16_t localport, uint16_t remoteport);
   void CompleteConnect(TransportFlow *flow, TransportLayer::State state);
-  void SetSignals();
+  void SetSignals(RefPtr<TransportFlow> aFlow);
 #endif
+
+  // The longest message the other side takes, where it said so (0: any)
+  void SetRemoteMaxMessageSize(bool aIsKnown, uint32_t aSize)
+  {
+    MOZ_ASSERT(NS_IsMainThread());
+    mRemoteMaxIsKnown = aIsKnown;
+    mRemoteMax = aSize;
+  }
+  bool IsTooLong(uint32_t aLength) const
+  {
+    MOZ_ASSERT(NS_IsMainThread());
+    return mRemoteMaxIsKnown && mRemoteMax && aLength > mRemoteMax;
+  }
 
   typedef enum {
     RELIABLE=0,
@@ -154,15 +194,10 @@ public:
   void CloseInt(DataChannel *aChannel);
   void CloseAll();
 
-  int32_t SendMsg(uint16_t stream, const nsACString &aMsg)
-    {
-      return SendMsgCommon(stream, aMsg, false);
-    }
-  int32_t SendBinaryMsg(uint16_t stream, const nsACString &aMsg)
-    {
-      return SendMsgCommon(stream, aMsg, true);
-    }
-  int32_t SendBlob(uint16_t stream, nsIInputStream *aBlob);
+  // False when the message could not be taken
+  bool SendMessage(DataChannel *aChannel, const nsACString &aMsg, bool aIsBinary);
+  nsresult ReadBlob(DataChannel *aChannel, OutgoingMsg *aMessage,
+                    nsIInputStream *aBlob);
 
   // Called on data reception from the SCTP library
   // must(?) be public so my c->c++ trampoline can call it
@@ -180,8 +215,6 @@ public:
 
   friend class DataChannel;
   Mutex  mLock;
-
-  void ReadBlob(already_AddRefed<DataChannelConnection> aThis, uint16_t aStream, nsIInputStream* aBlob);
 
   void GetStreamIds(std::vector<uint16_t>* aStreamList);
 
@@ -204,17 +237,19 @@ private:
 #endif
   DataChannel* FindChannelByStream(uint16_t stream);
   uint16_t FindFreeStream();
+  bool IsStreamPending(uint16_t aStream);
+  void AssignStreams();
+  void RemovePending(DataChannel *aChannel);
   bool RequestMoreStreams(int32_t aNeeded = 16);
   int32_t SendControlMessage(void *msg, uint32_t len, uint16_t stream);
   int32_t SendOpenRequestMessage(const nsACString& label, const nsACString& protocol,
                                  uint16_t stream,
                                  bool unordered, uint16_t prPolicy, uint32_t prValue);
   int32_t SendOpenAckMessage(uint16_t stream);
+  // 1: with the stack, 0: queued, -1: lost
   int32_t SendMsgInternal(DataChannel *channel, const char *data,
-                          size_t length, uint32_t ppid);
-  int32_t SendBinary(DataChannel *channel, const char *data,
-                     size_t len, uint32_t ppid_partial, uint32_t ppid_final);
-  int32_t SendMsgCommon(uint16_t stream, const nsACString &aMsg, bool isBinary);
+                          size_t length, uint32_t aCount, uint32_t ppid);
+  void SayBytesSent(DataChannel *aChannel, uint32_t aCount);
 
   void DeliverQueuedData(uint16_t stream);
 
@@ -259,10 +294,13 @@ private:
   // NOTE: while this array will auto-expand, increases in the number of
   // channels available from the stack must be negotiated!
   bool mAllocateEven;
+  bool mRoleIsKnown;
+  uint32_t mNextToSend; // the stream whose turn it is, for fairness
   AutoTArray<RefPtr<DataChannel>,16> mStreams;
   nsDeque mPending; // Holds addref'ed DataChannel's -- careful!
   // holds data that's come in before a channel is open
   nsTArray<nsAutoPtr<QueuedDataMessage>> mQueuedData;
+  size_t mQueuedBytes;
 
   // Streams pending reset
   AutoTArray<uint16_t,4> mStreamsResetting;
@@ -273,11 +311,16 @@ private:
 
 #ifdef SCTP_DTLS_SUPPORTED
   RefPtr<TransportFlow> mTransportFlow;
+  void *mConnectedFlow; // main thread, for comparison only
   nsCOMPtr<nsIEventTarget> mSTS;
 #endif
   uint16_t mLocalPort; // Accessed from connect thread
   uint16_t mRemotePort;
   bool mUsingDtls;
+
+  // Main thread
+  bool mRemoteMaxIsKnown;
+  uint32_t mRemoteMax;
 
   nsCOMPtr<nsIThread> mInternalIOThread;
 };
@@ -306,7 +349,8 @@ public:
               uint16_t policy, uint32_t value,
               uint32_t flags,
               DataChannelListener *aListener,
-              nsISupports *aContext)
+              nsISupports *aContext,
+              bool aIsRemote)
     : mListenerLock("netwerk::sctp::DataChannel")
     , mListener(aListener)
     , mContext(aContext)
@@ -314,13 +358,18 @@ public:
     , mLabel(label)
     , mProtocol(protocol)
     , mState(state)
-    , mReady(false)
+    , mReady(!aIsRemote)
     , mStream(stream)
     , mPrPolicy(policy)
     , mPrValue(value)
     , mFlags(flags)
+    , mId(stream)
     , mIsRecvBinary(false)
+    // The page gets a channel of the other side open.
+    , mPageState(aIsRemote ? OPEN : CONNECTING)
+    , mBufferedAmount(0)
     , mBufferedThreshold(0) // default from spec
+    , mCloseWhenSent(false)
     {
       NS_ASSERTION(mConnection,"NULL connection");
     }
@@ -346,78 +395,59 @@ public:
   // Set the listener (especially for channels created from the other side)
   void SetListener(DataChannelListener *aListener, nsISupports *aContext);
 
-  // Send a string
-  bool SendMsg(const nsACString &aMsg)
-    {
-      ENSURE_DATACONNECTION_RET(false);
-
-      if (mStream != INVALID_STREAM)
-        return (mConnection->SendMsg(mStream, aMsg) >= 0);
-      else
-        return false;
-    }
-
-  // Send a binary message (TypedArray)
-  bool SendBinaryMsg(const nsACString &aMsg)
-    {
-      ENSURE_DATACONNECTION_RET(false);
-
-      if (mStream != INVALID_STREAM)
-        return (mConnection->SendBinaryMsg(mStream, aMsg) >= 0);
-      else
-        return false;
-    }
+  // Send a string or a binary message (ArrayBuffer and its views)
+  nsresult SendMsg(const nsACString &aMsg, bool aIsBinary);
 
   // Send a binary blob
-  bool SendBinaryStream(nsIInputStream *aBlob, uint32_t msgLen)
-    {
-      ENSURE_DATACONNECTION_RET(false);
+  nsresult SendBlob(nsIInputStream *aBlob, uint32_t aLength);
 
-      if (mStream != INVALID_STREAM)
-        return (mConnection->SendBlob(mStream, aBlob) == 0);
-      else
-        return false;
-    }
+  // Whether the other side said that it does not take messages of this length
+  bool IsTooLong(uint32_t aLength) const
+  {
+    return mConnection && mConnection->IsTooLong(aLength);
+  }
 
-  uint16_t GetType() { return mPrPolicy; }
+  bool IsReliable() const;
+  // -1 where the page did not ask for it
+  int32_t GetMaxPacketLifeTime() const;
+  int32_t GetMaxRetransmits() const;
+  bool GetNegotiated() const
+  {
+    return mFlags & DATA_CHANNEL_FLAGS_EXTERNAL_NEGOTIATED;
+  }
 
   bool GetOrdered() { return !(mFlags & DATA_CHANNEL_FLAGS_OUT_OF_ORDER_ALLOWED); }
 
-  // Amount of data buffered to send
-  uint32_t GetBufferedAmount()
+  // Bytes the page sent that are not on their way yet. This and the state
+  // below are the page's view: they change on the main thread only.
+  uint32_t GetBufferedAmount() const
   {
-    if (!mConnection) {
-      return 0;
-    }
-
-    MutexAutoLock lock(mConnection->mLock);
-    return GetBufferedAmountLocked();
+    MOZ_ASSERT(NS_IsMainThread());
+    return mBufferedAmount;
   }
-
 
   // Trigger amount for generating BufferedAmountLow events
   uint32_t GetBufferedAmountLowThreshold();
   void SetBufferedAmountLowThreshold(uint32_t aThreshold);
 
   // Find out state
-  uint16_t GetReadyState()
-    {
-      if (mConnection) {
-        MutexAutoLock lock(mConnection->mLock);
-        if (mState == WAITING_TO_OPEN)
-          return CONNECTING;
-        return mState;
-      }
-      return CLOSED;
-    }
+  uint16_t GetReadyState() const
+  {
+    MOZ_ASSERT(NS_IsMainThread());
+    return mPageState;
+  }
 
   void GetLabel(nsAString& aLabel) { CopyUTF8toUTF16(mLabel, aLabel); }
   void GetProtocol(nsAString& aProtocol) { CopyUTF8toUTF16(mProtocol, aProtocol); }
-  uint16_t GetStream() { return mStream; }
+  // INVALID_STREAM until it has a number; kept when the channel closes
+  uint16_t GetStream() const { return mId; }
 
   void AppReady();
 
-  void SendOrQueue(DataChannelOnMessageAvailable *aMessage);
+  void SendOrQueue(already_AddRefed<DataChannelOnMessageAvailable> aMessage);
+
+  // Main thread
+  void BlobRead(OutgoingMsg *aMessage, bool aSucceeded);
 
 protected:
   Mutex mListenerLock; // protects mListener and mContext
@@ -428,8 +458,18 @@ private:
   friend class DataChannelOnMessageAvailable;
   friend class DataChannelConnection;
 
-  nsresult AddDataToBinaryMsg(const char *data, uint32_t size);
-  uint32_t GetBufferedAmountLocked() const;
+  void FlushOutgoing();
+  // What a runnable has to tell: these change the page's view and answer
+  // whether the page is to hear of it.
+  bool Opened();
+  bool Closing();
+  void Closed();
+  void BytesSent(uint32_t aCount);
+  void SetStream(uint16_t aStream)
+  {
+    mStream = aStream;
+    mId = aStream;
+  }
 
   RefPtr<DataChannelConnection> mConnection;
   nsCString mLabel;
@@ -440,12 +480,19 @@ private:
   uint16_t mPrPolicy;
   uint32_t mPrValue;
   uint32_t mFlags;
-  uint32_t mId;
+  Atomic<uint32_t> mId;
   bool mIsRecvBinary;
-  size_t mBufferedThreshold;
   nsCString mRecvBuffer;
   nsTArray<nsAutoPtr<BufferedMsg>> mBufferedData; // GUARDED_BY(mConnection->mLock)
+  // What came before the page was given the channel. GUARDED_BY the same
   nsTArray<nsCOMPtr<nsIRunnable>> mQueuedMessages;
+
+  // Main thread only:
+  uint16_t mPageState;
+  uint32_t mBufferedAmount;
+  uint32_t mBufferedThreshold;
+  nsTArray<RefPtr<OutgoingMsg>> mOutgoing;
+  bool mCloseWhenSent; // the page closed it with messages in mOutgoing
 };
 
 // used to dispatch notifications of incoming data to the main thread
@@ -459,10 +506,10 @@ public:
     ON_DISCONNECTED,
     ON_CHANNEL_CREATED,
     ON_CHANNEL_OPEN,
+    ON_CHANNEL_CLOSING,
     ON_CHANNEL_CLOSED,
     ON_DATA,
-    BUFFER_LOW_THRESHOLD,
-    NO_LONGER_BUFFERED,
+    ON_BYTES_SENT,
   };  /* types */
 
   DataChannelOnMessageAvailable(int32_t     aType,
@@ -480,9 +527,16 @@ public:
                                 DataChannel *aChannel)
     : mType(aType),
       mChannel(aChannel) {}
-  // XXX is it safe to leave mData/mLen uninitialized?  This should only be
-  // used for notifications that don't use them, but I'd like more
-  // bulletproof compile-time checking.
+
+  // for ON_BYTES_SENT
+  DataChannelOnMessageAvailable(int32_t     aType,
+                                DataChannelConnection *aConnection,
+                                DataChannel *aChannel,
+                                int32_t     aLen)
+    : mType(aType),
+      mChannel(aChannel),
+      mConnection(aConnection),
+      mLen(aLen) {}
 
   DataChannelOnMessageAvailable(int32_t     aType,
                                 DataChannelConnection *aConnection,
@@ -497,73 +551,7 @@ public:
     : mType(aType),
       mConnection(aConnection) {}
 
-  NS_IMETHOD Run() override
-  {
-    MOZ_ASSERT(NS_IsMainThread());
-
-    // Note: calling the listeners can indirectly cause the listeners to be
-    // made available for GC (by removing event listeners), especially for
-    // OnChannelClosed().  We hold a ref to the Channel and the listener
-    // while calling this.
-    switch (mType) {
-      case ON_DATA:
-      case ON_CHANNEL_OPEN:
-      case ON_CHANNEL_CLOSED:
-      case BUFFER_LOW_THRESHOLD:
-      case NO_LONGER_BUFFERED:
-        {
-          MutexAutoLock lock(mChannel->mListenerLock);
-          if (!mChannel->mListener) {
-            DATACHANNEL_LOG(("DataChannelOnMessageAvailable (%d) with null Listener!",mType));
-            return NS_OK;
-          }
-
-          switch (mType) {
-            case ON_DATA:
-              if (mLen < 0) {
-                mChannel->mListener->OnMessageAvailable(mChannel->mContext, mData);
-              } else {
-                mChannel->mListener->OnBinaryMessageAvailable(mChannel->mContext, mData);
-              }
-              break;
-            case ON_CHANNEL_OPEN:
-              mChannel->mListener->OnChannelConnected(mChannel->mContext);
-              break;
-            case ON_CHANNEL_CLOSED:
-              mChannel->mListener->OnChannelClosed(mChannel->mContext);
-              break;
-            case BUFFER_LOW_THRESHOLD:
-              mChannel->mListener->OnBufferLow(mChannel->mContext);
-              break;
-            case NO_LONGER_BUFFERED:
-              mChannel->mListener->NotBuffered(mChannel->mContext);
-              break;
-          }
-          break;
-        }
-      case ON_DISCONNECTED:
-        // If we've disconnected, make sure we close all the streams - from mainthread!
-        mConnection->CloseAll();
-        [[fallthrough]];
-      case ON_CHANNEL_CREATED:
-      case ON_CONNECTION:
-        // WeakPtr - only used/modified/nulled from MainThread so we can use a WeakPtr here
-        if (!mConnection->mListener) {
-          DATACHANNEL_LOG(("DataChannelOnMessageAvailable (%d) with null Listener",mType));
-          return NS_OK;
-        }
-        switch (mType) {
-          case ON_CHANNEL_CREATED:
-            // important to give it an already_AddRefed pointer!
-            mConnection->mListener->NotifyDataChannel(mChannel.forget());
-            break;
-          default:
-            break;
-        }
-        break;
-    }
-    return NS_OK;
-  }
+  NS_IMETHOD Run() override;
 
 private:
   ~DataChannelOnMessageAvailable() {}
@@ -573,7 +561,7 @@ private:
   RefPtr<DataChannel>             mChannel;
   RefPtr<DataChannelConnection>   mConnection;
   nsCString                         mData;
-  int32_t                           mLen;
+  int32_t                           mLen = 0;
 };
 
 }

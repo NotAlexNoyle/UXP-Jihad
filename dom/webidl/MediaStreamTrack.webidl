@@ -74,9 +74,9 @@ interface MediaStreamTrack : EventTarget {
     readonly    attribute DOMString             id;
     readonly    attribute DOMString             label;
                 attribute boolean               enabled;
-//  readonly    attribute boolean               muted;
-//              attribute EventHandler          onmute;
-//              attribute EventHandler          onunmute;
+    readonly    attribute boolean               muted;
+                attribute EventHandler          onmute;
+                attribute EventHandler          onunmute;
 //  readonly    attribute boolean               _readonly;
 //  readonly    attribute boolean               remote;
     readonly    attribute MediaStreamTrackState readyState;
@@ -89,5 +89,9 @@ interface MediaStreamTrack : EventTarget {
 
     [Throws]
     Promise<void>          applyConstraints (optional MediaTrackConstraints constraints);
+
+    // The source of this track and of its clones is (no longer) silent.
+    [ChromeOnly, BinaryName="setSourceMuted"]
+    void                   mutedChanged (boolean muted);
 //              attribute EventHandler          onoverconstrained;
 };

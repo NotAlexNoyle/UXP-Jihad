@@ -95,10 +95,6 @@ public:
     return mSupportedCodecs.values;
   }
 
-  virtual std::vector<JsepTrack> GetRemoteTracksAdded() const override;
-
-  virtual std::vector<JsepTrack> GetRemoteTracksRemoved() const override;
-
   virtual nsresult CreateOffer(const JsepOfferOptions& options,
                                std::string* offer) override;
 
@@ -119,7 +115,8 @@ public:
 
   virtual nsresult AddRemoteIceCandidate(const std::string& candidate,
                                          const std::string& mid,
-                                         uint16_t level) override;
+                                         const std::string& ufrag,
+                                         Maybe<uint16_t>* level) override;
 
   virtual nsresult AddLocalIceCandidate(const std::string& candidate,
                                         uint16_t level,
@@ -190,7 +187,7 @@ private:
   nsresult SetLocalDescriptionAnswer(JsepSdpType type, UniquePtr<Sdp> answer);
   nsresult SetRemoteDescriptionOffer(UniquePtr<Sdp> offer);
   nsresult SetRemoteDescriptionAnswer(JsepSdpType type, UniquePtr<Sdp> answer);
-  nsresult ValidateLocalDescription(const Sdp& description);
+  nsresult ValidateLocalDescription(const Sdp& description, JsepSdpType type);
   nsresult ValidateRemoteDescription(const Sdp& description);
   nsresult ValidateOffer(const Sdp& offer);
   nsresult ValidateAnswer(const Sdp& offer, const Sdp& answer);
@@ -222,6 +219,7 @@ private:
                         const SdpMediaSection& msection,
                         std::vector<std::string>* streamIds,
                         std::string* trackId);
+  std::string GetNewMid(const Sdp& remote, size_t level);
   nsresult CreateOfferMsection(const JsepOfferOptions& options,
                                JsepTransceiver& transceiver,
                                Sdp* local);
@@ -253,8 +251,6 @@ private:
   const Sdp* GetAnswer() const;
 
   // By the most recent SetRemoteDescription
-  std::vector<JsepTrack> mRemoteTracksAdded;
-  std::vector<JsepTrack> mRemoteTracksRemoved;
   // !!!NOT INDEXED BY LEVEL!!! These are in the order they were created in. The
   // level mapping is done with JsepTransceiver::mLevel.
   std::vector<RefPtr<JsepTransceiver>> mTransceivers;
@@ -282,7 +278,8 @@ private:
   // Used to prevent duplicate local SSRCs. Not used to prevent local/remote or
   // remote-only duplication, which will be important for EKT but not now.
   std::set<uint32_t> mSsrcs;
-  UniquePtr<Sdp> mGeneratedLocalDescription; // Created but not set.
+  UniquePtr<Sdp> mGeneratedOffer; // Created but not set.
+  UniquePtr<Sdp> mGeneratedAnswer; // Created but not set.
   UniquePtr<Sdp> mCurrentLocalDescription;
   UniquePtr<Sdp> mCurrentRemoteDescription;
   UniquePtr<Sdp> mPendingLocalDescription;

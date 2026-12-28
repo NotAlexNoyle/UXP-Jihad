@@ -58,17 +58,23 @@ class JsepTransceiver {
 
     NS_INLINE_DECL_THREADSAFE_REFCOUNTING(JsepTransceiver);
 
-    void Rollback(JsepTransceiver& oldTransceiver)
+    // (As Mozilla had it later: a local offer that is taken back leaves the
+    // levels as createOffer chose them, for one made meanwhile has them too.)
+    void Rollback(JsepTransceiver& oldTransceiver, bool rollbackLevel)
     {
       *mTransport = *oldTransceiver.mTransport;
-      mLevel = oldTransceiver.mLevel;
-      mBundleLevel = oldTransceiver.mBundleLevel;
+      if (rollbackLevel) {
+        mLevel = oldTransceiver.mLevel;
+        mBundleLevel = oldTransceiver.mBundleLevel;
+      }
+      // What JS asked for in the meantime is no part of the negotiation.
+      std::vector<std::string> preferences(mRecvTrack.GetCodecPreferences());
       mRecvTrack = oldTransceiver.mRecvTrack;
+      mRecvTrack.SetCodecPreferences(preferences);
 
-      // stop() caused by a disabled m-section in a remote offer cannot be
-      // rolled back.
-      if (!IsStopped()) {
-        mMid = oldTransceiver.mMid;
+      // Don't allow rollback to re-associate a transceiver.
+      if (!oldTransceiver.IsAssociated()) {
+        Disassociate();
       }
     }
 
@@ -110,7 +116,6 @@ class JsepTransceiver {
 
     void ClearLevel()
     {
-      MOZ_ASSERT(mStopped);
       MOZ_ASSERT(!IsAssociated());
       mLevel = SIZE_MAX;
     }
