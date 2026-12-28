@@ -301,6 +301,9 @@ public:
   void WakeUp() override;
   void MarkAsFallback();
   bool IsFallback();
+  // Whether the sound device could not be had a moment ago: it is asked for
+  // again every two seconds.
+  bool RestsFromAudio();
   SystemClockDriver* AsSystemClockDriver() override {
     return this;
   }
@@ -313,6 +316,7 @@ private:
   // This is true if this SystemClockDriver runs the graph because we could not
   // open an audio stream.
   bool mIsFallback;
+  TimeStamp mFallbackSince;
 };
 
 /**
@@ -465,7 +469,9 @@ private:
    * This is called when the output device used by the cubeb stream changes. */
   void DeviceChangedCallback();
   /* Start the cubeb stream */
-  void StartStream();
+  bool StartStream();
+  // The sound device cannot be had: the system's clock drives the graph.
+  void FallBackToClock();
   friend class AsyncCubebTask;
   void Init();
   /* MediaStreamGraphs are always down/up mixed to stereo for now. */
@@ -543,6 +549,8 @@ private:
    * main thread cleanup or dispatches an event to switch to another
    * driver. */
   bool mShouldFallbackIfError;
+  // Held by the graph's monitor.
+  bool mFellBack;
   /* True if this driver was created from a driver created because of a previous
    * AudioCallbackDriver failure. */
   bool mFromFallback;

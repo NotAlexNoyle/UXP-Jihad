@@ -295,12 +295,22 @@ void
 SystemClockDriver::MarkAsFallback()
 {
   mIsFallback = true;
+  mFallbackSince = TimeStamp::Now();
 }
 
 bool
 SystemClockDriver::IsFallback()
 {
   return mIsFallback;
+}
+
+bool
+SystemClockDriver::RestsFromAudio()
+{
+  // Without this the graph asked for the sound device at each of its steps, and
+  // each asking cost it far longer than the step: pictures came three a second.
+  return mIsFallback &&
+         TimeStamp::Now() - mFallbackSince < TimeDuration::FromSeconds(2);
 }
 
 void
@@ -571,6 +581,7 @@ AudioCallbackDriver::AudioCallbackDriver(MediaStreamGraphImpl* aGraphImpl)
   , mInCallback(false)
   , mMicrophoneActive(false)
   , mShouldFallbackIfError(false)
+  , mFellBack(false)
   , mFromFallback(false)
 {
   STREAM_LOG(LogLevel::Debug, ("AudioCallbackDriver ctor for graph %p", aGraphImpl));
@@ -613,6 +624,7 @@ AudioCallbackDriver::Init()
   cubeb* cubebContext = CubebUtils::GetCubebContext();
   if (!cubebContext) {
     NS_WARNING("Could not get cubeb context.");
+    FallBackToClock();
     return;
   }
 
@@ -693,18 +705,7 @@ AudioCallbackDriver::Init()
       StaticMutexAutoUnlock unlock(AudioInputCubeb::Mutex());
 #endif
       NS_WARNING("Could not create a cubeb stream for MediaStreamGraph, falling back to a SystemClockDriver");
-      // Fall back to a driver using a normal thread. If needed,
-      // the graph will try to re-open an audio stream later.
-      MonitorAutoLock lock(GraphImpl()->GetMonitor());
-      SystemClockDriver* nextDriver = new SystemClockDriver(GraphImpl());
-      SetNextDriver(nextDriver);
-      nextDriver->MarkAsFallback();
-      nextDriver->SetGraphTime(this, mIterationStart, mIterationEnd);
-      // We're not using SwitchAtNextIteration here, because there
-      // won't be a next iteration if we don't restart things manually:
-      // the audio stream just signaled that it's in error state.
-      mGraphImpl->SetCurrentDriver(nextDriver);
-      nextDriver->Start();
+      FallBackToClock();
       return;
     }
   }
@@ -715,7 +716,11 @@ AudioCallbackDriver::Init()
   cubeb_stream_register_device_changed_callback(mAudioStream,
                                                 AudioCallbackDriver::DeviceChangedCallback_s);
 
-  StartStream();
+  if (!StartStream()) {
+    NS_WARNING("Could not start cubeb stream for MSG.");
+    FallBackToClock();
+    return;
+  }
 
   STREAM_LOG(LogLevel::Debug, ("AudioCallbackDriver started."));
 }
@@ -764,12 +769,12 @@ AudioCallbackDriver::Start()
   initEvent->Dispatch();
 }
 
-void
+bool
 AudioCallbackDriver::StartStream()
 {
   mShouldFallbackIfError = true;
   if (cubeb_stream_start(mAudioStream) != CUBEB_OK) {
-    MOZ_CRASH("Could not start cubeb stream for MSG.");
+    return false;
   }
 
   {
@@ -777,6 +782,31 @@ AudioCallbackDriver::StartStream()
     mStarted = true;
     mWaitState = WAITSTATE_RUNNING;
   }
+  return true;
+}
+
+void
+AudioCallbackDriver::FallBackToClock()
+{
+  mShouldFallbackIfError = false;
+  MonitorAutoLock lock(GraphImpl()->GetMonitor());
+  if (mFellBack) {
+    // The stream's own word of its error came before the one who started it.
+    return;
+  }
+  mFellBack = true;
+  // Fall back to a driver using a normal thread. If needed,
+  // the graph will try to re-open an audio stream later.
+  SystemClockDriver* nextDriver = new SystemClockDriver(GraphImpl());
+  SetNextDriver(nextDriver);
+  RemoveCallback();
+  nextDriver->MarkAsFallback();
+  nextDriver->SetGraphTime(this, mIterationStart, mIterationEnd);
+  // We're not using SwitchAtNextIteration here, because there
+  // won't be a next iteration if we don't restart things manually:
+  // the audio stream just signaled that it's in error state.
+  mGraphImpl->SetCurrentDriver(nextDriver);
+  nextDriver->Start();
 }
 
 void
@@ -1024,20 +1054,7 @@ AudioCallbackDriver::StateCallback(cubeb_state aState)
 {
   STREAM_LOG(LogLevel::Debug, ("AudioCallbackDriver State: %d", aState));
   if (aState == CUBEB_STATE_ERROR && mShouldFallbackIfError) {
-    mShouldFallbackIfError = false;
-    MonitorAutoLock lock(GraphImpl()->GetMonitor());
-    // Fall back to a driver using a normal thread. If needed,
-    // the graph will try to re-open an audio stream later.
-    SystemClockDriver* nextDriver = new SystemClockDriver(GraphImpl());
-    SetNextDriver(nextDriver);
-    RemoveCallback();
-    nextDriver->MarkAsFallback();
-    nextDriver->SetGraphTime(this, mIterationStart, mIterationEnd);
-    // We're not using SwitchAtNextIteration here, because there
-    // won't be a next iteration if we don't restart things manually:
-    // the audio stream just signaled that it's in error state.
-    mGraphImpl->SetCurrentDriver(nextDriver);
-    nextDriver->Start();
+    FallBackToClock();
   }
 }
 

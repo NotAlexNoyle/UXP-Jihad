@@ -533,8 +533,10 @@ MediaStreamGraphImpl::UpdateStreamOrder()
     switching = CurrentDriver()->Switching();
   }
 
+  SystemClockDriver* clock = CurrentDriver()->AsSystemClockDriver();
   if (audioTrackPresent && mRealtime &&
       !CurrentDriver()->AsAudioCallbackDriver() &&
+      !(clock && clock->RestsFromAudio()) &&
       !switching) {
     MonitorAutoLock mon(mMonitor);
     if (mLifecycleState == LIFECYCLE_RUNNING) {
