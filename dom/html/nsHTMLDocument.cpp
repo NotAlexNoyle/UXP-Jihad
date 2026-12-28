@@ -91,6 +91,7 @@
 #include "nsIEditor.h"
 #include "nsNodeInfoManager.h"
 #include "nsIPlaintextEditor.h"
+#include "nsITextControlElement.h"
 #include "nsIHTMLEditor.h"
 #include "nsIEditorStyleSheets.h"
 #include "nsIInlineSpellChecker.h"
@@ -2959,6 +2960,42 @@ nsHTMLDocument::ExecCommand(const nsAString& commandID,
   return rv.StealNSResult();
 }
 
+// The commands for plain text go to the text field that has the focus, in any
+// document, as in every other browser (bug 1220696 came to Firefox with 89).
+// Null when there is none or the command is not one of them; the field's editor
+// also when it takes no input now, with aEnabled false.
+static already_AddRefed<nsIEditor>
+FocusedFieldFor(nsIDocument* aDocument, const nsACString& aCommand, bool* aEnabled)
+{
+  *aEnabled = false;
+  if (!aCommand.EqualsLiteral("cmd_insertText") &&
+      !aCommand.EqualsLiteral("cmd_deleteCharBackward") &&
+      !aCommand.EqualsLiteral("cmd_deleteCharForward") &&
+      !aCommand.EqualsLiteral("cmd_undo") &&
+      !aCommand.EqualsLiteral("cmd_redo") &&
+      !aCommand.EqualsLiteral("cmd_selectAll")) {
+    return nullptr;
+  }
+  nsCOMPtr<nsITextControlElement> field =
+    do_QueryInterface(static_cast<nsIContent*>(aDocument->GetActiveElement()));
+  nsCOMPtr<nsIEditor> editor = field ? field->GetTextEditor() : nullptr;
+  uint32_t flags = 0;
+  if (!editor || NS_FAILED(editor->GetFlags(&flags))) {
+    return nullptr;
+  }
+  bool can = true, on = true;
+  if (aCommand.EqualsLiteral("cmd_undo")) {
+    editor->CanUndo(&on, &can);
+  } else if (aCommand.EqualsLiteral("cmd_redo")) {
+    editor->CanRedo(&on, &can);
+  }
+  *aEnabled = on && can &&
+    (aCommand.EqualsLiteral("cmd_selectAll") ||
+     !(flags & (nsIPlaintextEditor::eEditorReadonlyMask |
+                nsIPlaintextEditor::eEditorDisabledMask)));
+  return editor.forget();
+}
+
 bool
 nsHTMLDocument::ExecCommand(const nsAString& commandID,
                             bool doShowUI,
@@ -2978,6 +3015,31 @@ nsHTMLDocument::ExecCommand(const nsAString& commandID,
 
   bool isCutCopy = (commandID.LowerCaseEqualsLiteral("cut") ||
                     commandID.LowerCaseEqualsLiteral("copy"));
+
+  bool fieldTakesIt = false;
+  if (nsCOMPtr<nsIEditor> editor = FocusedFieldFor(this, cmdToDispatch, &fieldTakesIt)) {
+    if (!fieldTakesIt || doShowUI) {
+      return false;
+    }
+    nsresult res;
+    if (cmdToDispatch.EqualsLiteral("cmd_insertText")) {
+      nsCOMPtr<nsIPlaintextEditor> plain = do_QueryInterface(editor);
+      res = !plain ? NS_ERROR_FAILURE :
+            value.IsEmpty() ? editor->DeleteSelection(nsIEditor::eNone, nsIEditor::eStrip)
+                            : plain->InsertText(value);
+    } else if (cmdToDispatch.EqualsLiteral("cmd_undo")) {
+      res = editor->Undo(1);
+    } else if (cmdToDispatch.EqualsLiteral("cmd_redo")) {
+      res = editor->Redo(1);
+    } else if (cmdToDispatch.EqualsLiteral("cmd_selectAll")) {
+      res = editor->SelectAll();
+    } else {
+      res = editor->DeleteSelection(cmdToDispatch.EqualsLiteral("cmd_deleteCharForward")
+                                      ? nsIEditor::eNext : nsIEditor::ePrevious,
+                                    nsIEditor::eStrip);
+    }
+    return NS_SUCCEEDED(res);
+  }
 
   // if editing is not on, bail
   if (!isCutCopy && !IsEditingOnAfterFlush()) {
@@ -3114,6 +3176,11 @@ nsHTMLDocument::QueryCommandEnabled(const nsAString& commandID, ErrorResult& rv)
   bool restricted = commandID.LowerCaseEqualsLiteral("paste");
   if (restricted && !nsContentUtils::IsCallerChrome()) {
     return false;
+  }
+
+  bool fieldTakesIt = false;
+  if (nsCOMPtr<nsIEditor> editor = FocusedFieldFor(this, cmdToDispatch, &fieldTakesIt)) {
+    return fieldTakesIt;
   }
 
   // if editing is not on, bail
