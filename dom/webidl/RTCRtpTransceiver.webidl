@@ -11,7 +11,8 @@ enum RTCRtpTransceiverDirection {
     "sendrecv",
     "sendonly",
     "recvonly",
-    "inactive"
+    "inactive",
+    "stopped"
 };
 
 dictionary RTCRtpTransceiverInit {
@@ -56,8 +57,9 @@ interface RTCRtpTransceiver {
     void setMid(DOMString mid);
     [ChromeOnly]
     void unsetMid();
+    // |gone|: a description has said so, its section is closed
     [ChromeOnly]
-    void setStopped();
+    void setStopped(optional boolean gone = false);
     // Made by a remote description that was taken back
     [ChromeOnly]
     attribute boolean shouldRemove;

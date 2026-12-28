@@ -270,14 +270,8 @@ SipccSdpMediaSection::ValidateSimulcastVersions(
     sdp::Direction direction,
     SdpErrorHolder& errorHolder) const
 {
-  if (versions.IsSet() && !(direction & GetDirectionAttribute().mValue)) {
-    errorHolder.AddParseError(sdp_get_media_line_number(sdp, level),
-                              "simulcast attribute has a direction that is "
-                              "inconsistent with the direction of this media "
-                              "section.");
-    return false;
-  }
-
+  // (Sizes for a direction that rests are no fault: a section on hold keeps its
+  // simulcast line, and what it says holds again when the section goes on.)
   for (const SdpSimulcastAttribute::Version& version : versions) {
     for (const std::string& id : version.choices) {
       if (versions.type == SdpSimulcastAttribute::Versions::kRid) {

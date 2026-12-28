@@ -37,7 +37,7 @@ dictionary RTCRtpEncodingParameters {
   unsigned long            maxBitrate;
   RTCDegradationPreference degradationPreference;
   DOMString                rid;
-  float                    scaleResolutionDownBy;
+  double                   scaleResolutionDownBy;
   double                   maxFramerate;
 };
 
@@ -95,6 +95,7 @@ interface RTCRtpSender {
   Promise<void> setParameters (optional RTCRtpParameters parameters);
   RTCRtpParameters getParameters();
   Promise<void> replaceTrack(MediaStreamTrack? withTrack);
+  void setStreams(MediaStream... streams);
   Promise<RTCStatsReport> getStats();
   [Pref="media.peerconnection.dtmf.enabled"]
   readonly attribute RTCDTMFSender? dtmf;
@@ -110,8 +111,6 @@ interface RTCRtpSender {
   [ChromeOnly]
   boolean agreeEncodings(DOMString type, sequence<DOMString> wanted,
                          sequence<DOMString>? said);
-  [ChromeOnly]
-  void setStreams(sequence<MediaStream> streams);
   [ChromeOnly]
   void setTrack(MediaStreamTrack? track);
   [ChromeOnly]

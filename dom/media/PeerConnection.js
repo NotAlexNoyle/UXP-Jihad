@@ -408,6 +408,7 @@ class RTCPeerConnection {
     // Used to fire onaddstream, remove when we don't do that anymore.
     this._newStreams = [];
     this._transceivers = [];
+    this._gone = new WeakSet(); // of these the ones an answer closed
     this._takenBack = [];
     this._channels = [];
 
@@ -1371,7 +1372,7 @@ class RTCPeerConnection {
 
     if (transceiver) {
       transceiver.sender.setTrack(track);
-      transceiver.sender.setStreams(streams);
+      transceiver.sender.setStreams(...streams);
       if (transceiver.direction == "recvonly") {
         transceiver.setDirectionInternal("sendrecv");
       } else if (transceiver.direction == "inactive") {
@@ -1542,6 +1543,9 @@ class RTCPeerConnection {
     this._checkClosed();
     let kind = typeof(sendTrackOrKind) == "string" ? sendTrackOrKind
                                                    : sendTrackOrKind.kind;
+    if (init && init.direction == "stopped") {
+      throw new this._win.TypeError("A transceiver cannot begin stopped");
+    }
     this._checkEncodings(kind, (init && init.sendEncodings) || []);
     let transceiver = this._addTransceiverNoEvents(sendTrackOrKind, init);
     this.updateNegotiationNeeded();
@@ -1609,6 +1613,11 @@ class RTCPeerConnection {
       t.receiver.setStreamIds([]);
       t.receiver.setRemoteSendBit(false);
       this._takenBack.push(t);
+      t.setStopped(true);
+    }
+    if (this._applying == "answer") {
+      this._transceivers.filter(t => t.currentDirection == "stopped")
+        .forEach(t => this._gone.add(t));
     }
     this._transceivers = this._transceivers.filter(t => !t.shouldRemove);
   }
@@ -1717,7 +1726,7 @@ class RTCPeerConnection {
     this._connectionState = this._iceConnectionState = "closed";
     _globalPCList.notifyLifecycleObservers(this, "iceconnectionstatechange");
     if (!this._suppressEvents) {
-      this._transceivers.forEach(transceiver => transceiver.setStopped());
+      this._transceivers.forEach(transceiver => transceiver.setStopped(true));
     }
     this._localIdp.close();
     this._remoteIdp.close();
@@ -1742,14 +1751,17 @@ class RTCPeerConnection {
     return [...this._receiveStreams.values()];
   }
 
+  // One that was stopped stays until both sides have agreed on it.
+  _presentTransceivers() {
+    return this._transceivers.filter(t => !this._gone.has(t));
+  }
+
   getSenders() {
-    return this._transceivers.filter(transceiver => !transceiver.stopped)
-                             .map(transceiver => transceiver.sender);
+    return this._presentTransceivers().map(({ sender }) => sender);
   }
 
   getReceivers() {
-    return this._transceivers.filter(transceiver => !transceiver.stopped)
-                             .map(transceiver => transceiver.receiver);
+    return this._presentTransceivers().map(({ receiver }) => receiver);
   }
 
   mozSelectSsrc(receiver, ssrcIndex) {
@@ -1757,7 +1769,7 @@ class RTCPeerConnection {
   }
 
   getTransceivers() {
-    return this._transceivers;
+    return this._closed ? this._transceivers : this._presentTransceivers();
   }
 
   // One object for as long as the description stays the same
@@ -2538,8 +2550,11 @@ class RTCRtpSender {
     return { encodings: this._encodings };
   }
 
-  setStreams(streams) {
-    this._streams = streams;
+  setStreams(...streams) {
+    this._pc._checkClosed();
+    this._streams = [...new Set(streams)];
+    this._transceiver.sync();
+    this._pc.updateNegotiationNeeded();
   }
 
   getStreams() {
@@ -2714,6 +2729,10 @@ class RTCRtpTransceiver {
                                            "InvalidStateError");
     }
 
+    if (direction == "stopped") {
+      throw new this._pc._win.TypeError("stop() stops a transceiver");
+    }
+
     if (this._direction == direction) {
       return;
     }
@@ -2724,7 +2743,7 @@ class RTCRtpTransceiver {
   }
 
   get direction() {
-    return this._direction;
+    return this.stopped ? "stopped" : this._direction;
   }
 
   setDirectionInternal(direction) {
@@ -2773,9 +2792,12 @@ class RTCRtpTransceiver {
     this._transceiverImpl.setCodecPreferences(words);
   }
 
-  setStopped() {
+  // |gone|: agreed on by a description (or the connection was closed)
+  setStopped(gone) {
     this.stopped = true;
-    this.currentDirection = null;
+    if (gone) {
+      this.currentDirection = "stopped";
+    }
   }
 
   getKind() {

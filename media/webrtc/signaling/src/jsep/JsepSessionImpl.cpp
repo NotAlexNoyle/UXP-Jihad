@@ -2426,6 +2426,22 @@ JsepSessionImpl::CheckNegotiationNeeded() const
       return true;
     }
 
+    if (transceiver->mJsDirection & sdp::kSend) {
+      // Another set of streams than the one told (RTCRtpSender.setStreams)
+      std::set<std::string> told;
+      for (const auto& msid : local.GetAttributeList().GetMsid().mMsids) {
+        if (msid.identifier != "-") {
+          told.insert(msid.identifier);
+        }
+      }
+      const auto& ids = transceiver->mSendTrack.GetStreamIds();
+      if (told != std::set<std::string>(ids.begin(), ids.end())) {
+        MOZ_MTLOG(ML_DEBUG, "[" << mName << "]: Negotiation needed because "
+                  "the streams of a track changed.");
+        return true;
+      }
+    }
+
     if (IsOfferer()) {
       if ((local.GetDirection() != transceiver->mJsDirection) &&
           reverse(remote.GetDirection()) != transceiver->mJsDirection) {

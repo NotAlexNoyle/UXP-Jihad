@@ -394,7 +394,10 @@ TransceiverImpl::SyncWithJS(dom::RTCRtpTransceiver& aJsTransceiver,
   // Update stopped, both ways, since either JSEP or JS can stop these
   if (mJsepTransceiver->IsStopped()) {
     // We don't call RTCRtpTransceiver::Stop(), because that causes another sync
-    aJsTransceiver.SetStopped(aRv);
+    // Gone for good once a description has closed its section (which is told by
+    // the mid; the level stays until the section is used again).
+    aJsTransceiver.SetStopped(mJsepTransceiver->HasLevel() &&
+                              !mJsepTransceiver->IsAssociated(), aRv);
     Stop();
   } else if (aJsTransceiver.GetStopped(aRv)) {
     mJsepTransceiver->Stop();
@@ -430,6 +433,8 @@ TransceiverImpl::SyncWithJS(dom::RTCRtpTransceiver& aJsTransceiver,
     case dom::RTCRtpTransceiverDirection::Inactive:
       mJsepTransceiver->mJsDirection =
         SdpDirectionAttribute::Direction::kInactive;
+      break;
+    case dom::RTCRtpTransceiverDirection::Stopped:
       break;
     default:
       MOZ_ASSERT(false);
