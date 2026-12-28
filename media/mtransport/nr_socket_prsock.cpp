@@ -95,9 +95,12 @@ nrappkit copyright:
 #include "prio.h"
 #include "prnetdb.h"
 
+#include "mozilla/BasePrincipal.h"
 #include "mozilla/net/DNS.h"
 #include "nsCOMPtr.h"
 #include "nsASocketHandler.h"
+#include "nsISocketProvider.h"
+#include "nsISocketProviderService.h"
 #include "nsISocketTransportService.h"
 #include "nsNetCID.h"
 #include "nsISupportsImpl.h"
@@ -852,21 +855,45 @@ void NrSocket::close() {
 }
 
 
+// TLS over the socket (a relay asked for as "turns:"), as nsSocketTransport puts
+// it there: the certificate is checked for |host|, and a wrong one ends the
+// connection with nobody asked. The handshake goes with the first write.
+static nsresult AddTls(PRFileDesc *fd, const char *host, const PRNetAddr& to) {
+  nsresult rv;
+  nsCOMPtr<nsISocketProviderService> providers =
+      do_GetService("@mozilla.org/network/socket-provider-service;1", &rv);
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+  nsCOMPtr<nsISocketProvider> provider;
+  rv = providers->GetSocketProvider("ssl", getter_AddRefs(provider));
+  if (NS_FAILED(rv)) {
+    return rv;
+  }
+  nsCOMPtr<nsISupports> info; // (the socket holds it)
+  return provider->AddToSocket(PR_NetAddrFamily(&to), host,
+                               PR_ntohs(PR_NetAddrInetPort(&to)), nullptr,
+                               NeckoOriginAttributes(), 0, fd,
+                               getter_AddRefs(info));
+}
+
 int NrSocket::connect(nr_transport_addr *addr) {
   ASSERT_ON_THREAD(ststhread_);
   int r,_status;
   PRNetAddr naddr;
   int32_t connect_status, getsockname_status;
 
-  // TODO: Add TLS layer with nsISocketProviderService?
-  if (addr->tls_host[0] != '\0')
-    ABORT(R_INTERNAL);
-
   if ((r=nr_transport_addr_to_praddr(addr, &naddr)))
     ABORT(r);
 
   if(!fd_)
     ABORT(R_EOD);
+
+  if (addr->tls_host[0] != '\0' &&
+      NS_FAILED(AddTls(fd_, addr->tls_host, naddr))) {
+    r_log(LOG_GENERIC, LOG_ERR, "Couldn't put TLS on a socket");
+    ABORT(R_INTERNAL);
+  }
 
   // Note: this just means we tried to connect, not that we
   // are actually live.
