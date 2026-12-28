@@ -43,6 +43,22 @@ static std::string ParseToken(std::istream& is,
   return token;
 }
 
+// The name of a stream (rid-id, RFC 8851) as it stands: capital letters count.
+static std::string ParseRidId(std::istream& is,
+                              const std::string& delims,
+                              std::string* error)
+{
+  std::string id;
+  while (is) {
+    unsigned char c = PeekChar(is, error);
+    if (!c || (delims.find(c) != std::string::npos)) {
+      break;
+    }
+    id.push_back(is.get());
+  }
+  return id;
+}
+
 static bool
 SkipChar(std::istream& is, unsigned char c, std::string* error)
 {
@@ -929,7 +945,7 @@ SdpRidAttributeList::Rid::ParseDepend(
     std::string* error)
 {
   do {
-    std::string id = ParseToken(is, ",;", error);
+    std::string id = ParseRidId(is, ",;", error);
     if (id.empty()) {
       return false;
     }
@@ -1010,7 +1026,7 @@ SdpRidAttributeList::Rid::SerializeParameters(std::ostream& os) const
 bool
 SdpRidAttributeList::Rid::Parse(std::istream& is, std::string* error)
 {
-  id = ParseToken(is, " ", error);
+  id = ParseRidId(is, " ", error);
   if (id.empty()) {
     return false;
   }
@@ -1179,7 +1195,12 @@ bool
 SdpSimulcastAttribute::Version::Parse(std::istream& is, std::string* error)
 {
   do {
-    std::string value = ParseToken(is, ",; ", error);
+    // "~": a stream that is to begin paused (RFC 8853 5.1). It is known by its
+    // name all the same; whoever asks for it paused leaves out what comes.
+    if (PeekChar(is, error) == '~') {
+      is.get();
+    }
+    std::string value = ParseRidId(is, ",; ", error);
     if (value.empty()) {
       return false;
     }
@@ -1209,7 +1230,7 @@ SdpSimulcastAttribute::Versions::Serialize(std::ostream& os) const
 {
   switch (type) {
     case kRid:
-      os << "rid=";
+      // RFC 8853: the names alone. "rid=" was the spelling of its drafts.
       break;
     case kPt:
       os << "pt=";
@@ -1229,9 +1250,15 @@ SdpSimulcastAttribute::Versions::Serialize(std::ostream& os) const
 bool
 SdpSimulcastAttribute::Versions::Parse(std::istream& is, std::string* error)
 {
-  std::string rawType = ParseKey(is, error);
-  if (rawType.empty()) {
-    return false;
+  // "1;2;3" (RFC 8853), or "rid=1;2;3" and "pt=1;2;3" as its drafts had it
+  std::streampos start = is.tellg();
+  std::string rawType = ParseToken(is, "=,; ", error);
+  if (PeekChar(is, error) == '=') {
+    is.get();
+  } else {
+    is.clear();
+    is.seekg(start);
+    rawType = "rid";
   }
 
   if (rawType == "pt") {
@@ -1272,12 +1299,12 @@ SdpSimulcastAttribute::Serialize(std::ostream& os) const
   os << "a=" << mType << ":";
 
   if (sendVersions.IsSet()) {
-    os << " send ";
+    os << "send ";
     sendVersions.Serialize(os);
   }
 
   if (recvVersions.IsSet()) {
-    os << " recv ";
+    os << (sendVersions.IsSet() ? " recv " : "recv ");
     recvVersions.Serialize(os);
   }
 

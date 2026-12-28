@@ -1583,16 +1583,15 @@ inline std::ostream& operator<<(std::ostream& os, SdpSetupAttribute::Role r)
   return os;
 }
 
-// sc-attr     = "a=simulcast:" 1*2( WSP sc-str-list ) [WSP sc-pause-list]
-// sc-str-list = sc-dir WSP sc-id-type "=" sc-alt-list *( ";" sc-alt-list )
-// sc-pause-list = "paused=" sc-alt-list
-// sc-dir      = "send" / "recv"
-// sc-id-type  = "pt" / "rid" / token
-// sc-alt-list = sc-id *( "," sc-id )
-// sc-id       = fmt / rid-identifier / token
-// ; WSP defined in [RFC5234]
-// ; fmt, token defined in [RFC4566]
-// ; rid-identifier defined in [I-D.pthatcher-mmusic-rid]
+// RFC 8853:
+// sc-value     = ( sc-send [SP sc-recv] ) / ( sc-recv [SP sc-send] )
+// sc-send      = %s"send" SP sc-str-list
+// sc-recv      = %s"recv" SP sc-str-list
+// sc-str-list  = sc-alt-list *( ";" sc-alt-list )
+// sc-alt-list  = sc-id *( "," sc-id )
+// sc-id        = ["~"] rid-id                ; "~": to begin paused
+// ; rid-id defined in [RFC8851]
+// The drafts of it named the kind of the ids first ("rid=" or "pt="): still read.
 class SdpSimulcastAttribute : public SdpAttribute
 {
 public:
