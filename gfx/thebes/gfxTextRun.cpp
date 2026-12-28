@@ -2649,29 +2649,50 @@ gfxFontGroup::FindFontForChar(uint32_t aCh, uint32_t aPrevCh, uint32_t aNextCh,
 
     // A character that is a picture unless said otherwise (Emoji_Presentation,
     // the first of them U+231A) comes from the emoji font, not as the black sign
-    // that a font for text may hold for it. A font of the page's own that has it,
-    // or may have it once it is loaded, keeps its say in the checks below.
+    // that a font for text may hold for it. A font of the page's own that has it
+    // in colours goes before, wherever it stands in the list; one that has a sign
+    // for it, or is still to come, has its say in the checks below, unless a font
+    // for text stands before it.
     // (So does one that is a sign in text once a skin tone follows it.)
     const bool toned = aNextCh >= 0x1F3FB && aNextCh <= 0x1F3FF;
     if (aCh >= 0x231A && aNextCh != kVariationSelector15 &&
         (GetEmojiPresentation(aCh) == EmojiPresentation::EmojiDefault ||
          (toned && GetEmojiPresentation(aCh) == EmojiPresentation::TextDefault))) {
-        bool pageHasIt = false;
-        for (uint32_t i = 0; i < mFonts.Length() && !pageHasIt; i++) {
+        // (Where the person wants no fonts of pages', the list still holds them,
+        // for signs of which no other font knows.)
+        static int32_t sUseDocumentFonts = 1;
+        static bool sCached = false;
+        if (!sCached) {
+            sCached = true;
+            Preferences::AddIntVarCache(&sUseDocumentFonts,
+                                        "browser.display.use_document_fonts", 1);
+        }
+        bool pageHasIt = false, signBefore = false;
+        for (uint32_t i = 0;
+             sUseDocumentFonts && i < mFonts.Length() && !pageHasIt; i++) {
             gfxFontEntry* fe = mFonts[i].IsInvalid() ? nullptr
                                                      : mFonts[i].FontEntry();
             if (!fe) {
                 continue;
             }
-            if (!fe->mIsUserFontContainer) {
-                pageHasIt = fe->IsUserFont() && fe->HasCharacter(aCh);
+            if (!fe->mIsUserFontContainer && !fe->IsUserFont()) {
+                signBefore = signBefore || fe->HasCharacter(aCh);
                 continue;
             }
-            gfxUserFontEntry* ufe = static_cast<gfxUserFontEntry*>(fe);
-            if (ufe->CharacterInUnicodeRange(aCh) &&
-                ufe->LoadState() != gfxUserFontEntry::STATUS_FAILED) {
-                RefPtr<gfxFontEntry> pfe = ufe->GetPlatformFontEntry();
-                pageHasIt = !pfe || pfe->HasCharacter(aCh);
+            if (fe->mIsUserFontContainer &&
+                !static_cast<gfxUserFontEntry*>(fe)->CharacterInUnicodeRange(aCh)) {
+                continue;
+            }
+            RefPtr<gfxFont> font = GetFontAt(i, aCh); // (asks for it if need be)
+            if (!font) {
+                pageHasIt = mFonts[i].IsLoading();
+            } else if (font->HasCharacter(aCh)) {
+                if (font->GetFontEntry()->TryGetColorGlyphs() ||
+                    font->GetFontEntry()->TryGetSVGData(font)) {
+                    *aMatchType = gfxTextRange::kFontGroup;
+                    return font.forget();
+                }
+                pageHasIt = !signBefore;
             }
         }
         if (!pageHasIt) {
