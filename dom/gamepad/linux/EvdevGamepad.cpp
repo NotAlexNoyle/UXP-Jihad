@@ -116,6 +116,7 @@ private:
   void Now(Pad& aPad, bool aTell);
   void Press(Pad& aPad, int aButton, double aValue, bool aTell);
   void Move(Pad& aPad, Axis& aAxis, int aValue, bool aTell);
+  static bool Pulls(const Pad& aPad, const Axis& aAxis, int aValue);
 
   RefPtr<GamepadPlatformService> mService;
   PRThread* mThread;
@@ -464,6 +465,14 @@ EvdevGamepads::Move(Pad& aPad, Axis& aAxis, int aValue, bool aTell)
   }
 }
 
+// Whether a trigger at aValue is pulled where it was not, or let go where it was.
+bool
+EvdevGamepads::Pulls(const Pad& aPad, const Axis& aAxis, int aValue)
+{
+  double at = (double(aValue) - aAxis.min) / (double(aAxis.max) - aAxis.min);
+  return (at >= 0.5) != (aPad.value[aAxis.button] >= 0.5);
+}
+
 bool
 EvdevGamepads::Read(Pad& aPad)
 {
@@ -489,10 +498,10 @@ EvdevGamepads::Read(Pad& aPad)
           }
         }
       } else if (ev[i].type == EV_ABS && ev[i].code < ABS_CNT) {
-        // (a cross's press and release may both be here: told one by one)
+        // (a cross's press and release may both be here, and a trigger's: told one by one)
         bool told = false;
         for (auto& a : aPad.axes) {
-          if (a.code == ev[i].code && a.hat) {
+          if (a.code == ev[i].code && (a.hat || (a.axis < 0 && Pulls(aPad, a, ev[i].value)))) {
             Move(aPad, a, ev[i].value, true);
             told = true;
           }
