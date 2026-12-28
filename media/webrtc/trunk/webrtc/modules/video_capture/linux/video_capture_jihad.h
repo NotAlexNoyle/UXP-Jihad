@@ -13,8 +13,13 @@
 // browser brings its own C library), started when a page has been given the
 // camera and ended with it, and writes the pictures (NV12) into a pipe.
 //
+// The camera sits turned in the tablet: a picture is turned by its angle and by
+// how the tablet is held, so that what is up stays up. Upright it is 480 wide
+// and 640 high, as a telephone's.
+//
 // $JIHAD_CAMERA_COMMAND, for tests: a shell command in the place of GStreamer
-// that writes such pictures of $WIDTH x $HEIGHT.
+// that writes such pictures of $WIDTH x $HEIGHT. $JIHAD_CAMERA_ANGLE: the
+// camera's angle in degrees (a test's camera has none unless told).
 
 #include <pthread.h>
 #include <sys/types.h>

@@ -3,6 +3,7 @@
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #include "Hal.h"
+#include "mozilla/Atomics.h"
 #include "mozilla/dom/ScreenOrientation.h"
 #include "nsIScreenManager.h"
 #include "nsServiceManagerUtils.h"
@@ -11,8 +12,9 @@ namespace mozilla {
 namespace hal_impl {
 
 // JIHAD (T-841): quarters the picture is turned clockwise on the glass, as the
-// embedder says; -1 until it does. The tablet's own way up is portrait.
-static int sTurned = -1;
+// embedder says; -1 until it does. The tablet's own way up is portrait. (The
+// camera's thread asks as well.)
+static Atomic<int> sTurned(-1);
 
 void
 EnableScreenConfigurationNotifications()
@@ -90,4 +92,12 @@ JihadScreenTurned(int aQuarters)
   hal::ScreenConfiguration config;
   hal_impl::GetCurrentScreenConfiguration(&config);
   hal::NotifyScreenConfigurationChange(config);
+}
+
+// The same, asked by the camera (T-787): 0 where nobody has said anything.
+extern "C" int
+JihadScreenQuarters()
+{
+  const int turned = mozilla::hal_impl::sTurned;
+  return turned < 0 ? 0 : turned;
 }

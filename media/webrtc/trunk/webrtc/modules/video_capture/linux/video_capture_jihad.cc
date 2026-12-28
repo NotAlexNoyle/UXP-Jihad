@@ -24,6 +24,10 @@
 
 extern char** environ;
 
+// How many quarters clockwise the picture on the glass is turned
+// (hal/fallback/FallbackScreenConfiguration.cpp).
+extern "C" int JihadScreenQuarters();
+
 namespace webrtc
 {
 namespace videocapturemodule
@@ -319,6 +323,10 @@ void
 VideoCaptureModuleJihad::Read()
 {
     const size_t size = size_t(_settings.width) * _settings.height * 3 / 2;
+    // camsrc's own word for how the camera sits: 270 (fields of the element)
+    const char* said = getenv("JIHAD_CAMERA_ANGLE");
+    const int angle = said ? (atoi(said) / 90 & 3) * 90
+                           : getenv("JIHAD_CAMERA_COMMAND") ? 0 : 270;
     std::vector<uint8_t> picture(size);
     size_t have = 0;
     uint32_t pictures = 0;
@@ -347,6 +355,10 @@ VideoCaptureModuleJihad::Read()
                         fprintf(stderr, "[jihad-camera] the first picture after "
                                 "%d ms\n", int(last - begun));
                     }
+                    // The camera looks the way the glass does, so it turns
+                    // with what is drawn on it.
+                    const int turn = (angle + 90 * JihadScreenQuarters()) % 360;
+                    SetCaptureRotation(static_cast<VideoRotation>(turn));
                     IncomingFrame(picture.data(), size, _settings, 0);
                 }
                 continue;
