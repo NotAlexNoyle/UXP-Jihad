@@ -4,7 +4,8 @@
  * You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
-[Constructor(DOMString type, optional DeviceProximityEventInit eventInitDict)]
+[Constructor(DOMString type, optional DeviceProximityEventInit eventInitDict),
+ Pref="device.sensors.proximity.enabled"]
 interface DeviceProximityEvent : Event
 {
   readonly attribute double value;

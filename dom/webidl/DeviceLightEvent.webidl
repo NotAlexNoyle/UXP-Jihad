@@ -4,7 +4,8 @@
  * You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
-[Constructor(DOMString type, optional DeviceLightEventInit eventInitDict)]
+[Constructor(DOMString type, optional DeviceLightEventInit eventInitDict),
+ Pref="device.sensors.ambientLight.enabled"]
 interface DeviceLightEvent : Event
 {
   readonly attribute unrestricted double value;

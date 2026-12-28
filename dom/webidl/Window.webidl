@@ -324,9 +324,15 @@ partial interface Window {
 
            attribute EventHandler ondevicemotion;
            attribute EventHandler ondeviceorientation;
-           attribute EventHandler onabsolutedeviceorientation;
+           attribute EventHandler ondeviceorientationabsolute;
+  // https://compat.spec.whatwg.org/#windoworientation-interface
+  readonly attribute short orientation;
+           attribute EventHandler onorientationchange;
+  [Pref="device.sensors.proximity.enabled"]
            attribute EventHandler ondeviceproximity;
+  [Pref="device.sensors.proximity.enabled"]
            attribute EventHandler onuserproximity;
+  [Pref="device.sensors.ambientLight.enabled"]
            attribute EventHandler ondevicelight;
 
   void                      dump(DOMString str);

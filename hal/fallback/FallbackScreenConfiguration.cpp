@@ -10,6 +10,10 @@
 namespace mozilla {
 namespace hal_impl {
 
+// JIHAD (T-841): quarters the picture is turned clockwise on the glass, as the
+// embedder says; -1 until it does. The tablet's own way up is portrait.
+static int sTurned = -1;
+
 void
 EnableScreenConfigurationNotifications()
 {
@@ -44,8 +48,21 @@ GetCurrentScreenConfiguration(hal::ScreenConfiguration* aScreenConfiguration)
                 ? dom::eScreenOrientation_LandscapePrimary
                 : dom::eScreenOrientation_PortraitPrimary;
 
+  // How the tablet is held is no matter of the window's shape: over a raised
+  // keyboard an upright one is wider than high.
+  static const dom::ScreenOrientationInternal kTurned[] = {
+    dom::eScreenOrientation_PortraitPrimary,
+    dom::eScreenOrientation_LandscapePrimary,
+    dom::eScreenOrientation_PortraitSecondary,
+    dom::eScreenOrientation_LandscapeSecondary
+  };
+  if (sTurned >= 0) {
+    orientation = kTurned[sTurned];
+  }
+
   *aScreenConfiguration =
-      hal::ScreenConfiguration(rect, orientation, 0, colorDepth, pixelDepth);
+      hal::ScreenConfiguration(rect, orientation, sTurned > 0 ? sTurned * 90 : 0,
+                               colorDepth, pixelDepth);
 }
 
 bool
@@ -61,3 +78,16 @@ UnlockScreenOrientation()
 
 } // namespace hal_impl
 } // namespace mozilla
+
+extern "C" MOZ_EXPORT void
+JihadScreenTurned(int aQuarters)
+{
+  using namespace mozilla;
+  if (aQuarters < 0 || aQuarters > 3 || aQuarters == hal_impl::sTurned) {
+    return;
+  }
+  hal_impl::sTurned = aQuarters;
+  hal::ScreenConfiguration config;
+  hal_impl::GetCurrentScreenConfiguration(&config);
+  hal::NotifyScreenConfigurationChange(config);
+}

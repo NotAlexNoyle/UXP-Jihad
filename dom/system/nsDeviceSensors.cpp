@@ -32,7 +32,15 @@ using namespace hal;
 
 #undef near
 
-#define DEFAULT_SENSOR_POLL 100
+// How often the device's sensors are read, in milliseconds
+#define DEFAULT_SENSOR_POLL 33
+
+// Finer than a tenth nothing is told: https://w3c.github.io/deviceorientation/
+static double
+Tenths(double aValue)
+{
+  return round(aValue * 10.0) / 10.0 + 0.0;  // and no -0
+}
 
 static const nsTArray<nsIDOMWindow*>::index_type NoIndex =
   nsTArray<nsIDOMWindow*>::NoIndex;
@@ -227,8 +235,10 @@ WindowCannotReceiveSensorEvent (nsPIDOMWindowInner* aWindow)
     return true;
   }
 
-  bool disabled = aWindow->GetOuterWindow()->IsBackground() ||
-                  !aWindow->IsTopLevelWindowActive();
+  // (A page that is seen, whether or not its window is the one with the focus:
+  // an embedding without a window manager has no active window until a field
+  // is focused.)
+  bool disabled = aWindow->GetOuterWindow()->IsBackground();
   if (!disabled) {
     nsCOMPtr<nsPIDOMWindowOuter> top = aWindow->GetScriptableTop();
     nsCOMPtr<nsIScriptObjectPrincipal> sop = do_QueryInterface(aWindow);
@@ -332,6 +342,25 @@ nsDeviceSensors::Notify(const mozilla::hal::SensorData& aSensorData)
   double w = len > 3 ? values[3] : 0.0;
   PRTime timestamp = aSensorData.timestamp();
 
+  const bool motion = type == nsIDeviceSensorData::TYPE_ACCELERATION ||
+                      type == nsIDeviceSensorData::TYPE_LINEAR_ACCELERATION ||
+                      type == nsIDeviceSensorData::TYPE_GYROSCOPE;
+  DeviceAccelerationInit acceleration, withGravity;
+  DeviceRotationRateInit rotation;
+  if (motion) {
+    if (!KeepMotion(type, len, x, y, z)) {
+      return;
+    }
+    // Taken now: a listener may let the next reading in before it returns.
+    acceleration = *mLastAcceleration;
+    withGravity = *mLastAccelerationIncludingGravity;
+    rotation = *mLastRotationRate;
+    mLastAcceleration.reset();
+    mLastAccelerationIncludingGravity.reset();
+    mLastRotationRate.reset();
+    mLastDOMMotionEventTime = TimeStamp::Now();
+  }
+
   nsCOMArray<nsIDOMWindow> windowListeners;
   for (uint32_t i = 0; i < mWindowListeners[type]->Length(); i++) {
     windowListeners.AppendObject(mWindowListeners[type]->SafeElementAt(i));
@@ -347,12 +376,10 @@ nsDeviceSensors::Notify(const mozilla::hal::SensorData& aSensorData)
 
     if (nsCOMPtr<nsIDOMDocument> domDoc = do_QueryInterface(pwindow->GetDoc())) {
       nsCOMPtr<mozilla::dom::EventTarget> target = do_QueryInterface(windowListeners[i]);
-      if (type == nsIDeviceSensorData::TYPE_ACCELERATION ||
-        type == nsIDeviceSensorData::TYPE_LINEAR_ACCELERATION ||
-        type == nsIDeviceSensorData::TYPE_GYROSCOPE) {
-        FireDOMMotionEvent(domDoc, target, type, timestamp, x, y, z);
+      if (motion) {
+        FireDOMMotionEvent(domDoc, target, timestamp, acceleration, withGravity, rotation);
       } else if (type == nsIDeviceSensorData::TYPE_ORIENTATION) {
-        FireDOMOrientationEvent(target, x, y, z, Orientation::kAbsolute);
+        FireDOMOrientationEvent(target, x, y, z, Orientation::kAbsolute, !len);
       } else if (type == nsIDeviceSensorData::TYPE_ROTATION_VECTOR) {
         const Orientation orient = RotationVectorToOrientation(x, y, z, w);
         FireDOMOrientationEvent(target, orient.alpha, orient.beta, orient.gamma,
@@ -444,15 +471,20 @@ nsDeviceSensors::FireDOMOrientationEvent(EventTarget* aTarget,
                                          double aAlpha,
                                          double aBeta,
                                          double aGamma,
-                                         bool aIsAbsolute)
+                                         bool aIsAbsolute,
+                                         bool aNone)
 {
   DeviceOrientationEventInit init;
   init.mBubbles = true;
   init.mCancelable = false;
-  init.mAlpha.SetValue(aAlpha);
-  init.mBeta.SetValue(aBeta);
-  init.mGamma.SetValue(aGamma);
-  init.mAbsolute = aIsAbsolute;
+  if (!aNone) {
+    // rounded up to it, a whole turn is none
+    double alpha = Tenths(aAlpha);
+    init.mAlpha.SetValue(alpha >= 360.0 ? 0.0 : alpha);
+    init.mBeta.SetValue(Tenths(aBeta));
+    init.mGamma.SetValue(Tenths(aGamma));
+  }
+  init.mAbsolute = aIsAbsolute && !aNone;
 
   auto Dispatch = [&](EventTarget* aEventTarget, const nsAString& aType)
   {
@@ -463,7 +495,7 @@ nsDeviceSensors::FireDOMOrientationEvent(EventTarget* aTarget,
     aEventTarget->DispatchEvent(event, &dummy);
   };
 
-  Dispatch(aTarget, aIsAbsolute ? NS_LITERAL_STRING("absolutedeviceorientation") :
+  Dispatch(aTarget, aIsAbsolute ? NS_LITERAL_STRING("deviceorientationabsolute") :
                                   NS_LITERAL_STRING("deviceorientation"));
 
   // This is used to determine whether relative events have been dispatched
@@ -480,65 +512,66 @@ nsDeviceSensors::FireDOMOrientationEvent(EventTarget* aTarget,
   }
 }
 
-void
-nsDeviceSensors::FireDOMMotionEvent(nsIDOMDocument *domdoc,
-                                    EventTarget* target,
-                                    uint32_t type,
-                                    PRTime timestamp,
-                                    double x,
-                                    double y,
-                                    double z)
+bool
+nsDeviceSensors::KeepMotion(uint32_t type, size_t count, double x, double y, double z)
 {
-  // Attempt to coalesce events
-  TimeDuration sensorPollDuration =
-    TimeDuration::FromMilliseconds(DEFAULT_SENSOR_POLL);
-  bool fireEvent =
-    (TimeStamp::Now() > mLastDOMMotionEventTime + sensorPollDuration) ||
-    sTestSensorEvents;
+  auto set = [&](auto& aLast, auto aSet) {
+    if (!aLast) {
+      aLast.emplace();
+    }
+    if (count) {
+      aSet(*aLast);
+    }
+  };
+  auto acceleration = [&](DeviceAccelerationInit& aInit) {
+    aInit.mX.SetValue(Tenths(x));
+    aInit.mY.SetValue(Tenths(y));
+    aInit.mZ.SetValue(Tenths(z));
+  };
 
   switch (type) {
   case nsIDeviceSensorData::TYPE_LINEAR_ACCELERATION:
-    if (!mLastAcceleration) {
-      mLastAcceleration.emplace();
-    }
-    mLastAcceleration->mX.SetValue(x);
-    mLastAcceleration->mY.SetValue(y);
-    mLastAcceleration->mZ.SetValue(z);
+    set(mLastAcceleration, acceleration);
     break;
   case nsIDeviceSensorData::TYPE_ACCELERATION:
-    if (!mLastAccelerationIncludingGravity) {
-      mLastAccelerationIncludingGravity.emplace();
-    }
-    mLastAccelerationIncludingGravity->mX.SetValue(x);
-    mLastAccelerationIncludingGravity->mY.SetValue(y);
-    mLastAccelerationIncludingGravity->mZ.SetValue(z);
+    set(mLastAccelerationIncludingGravity, acceleration);
     break;
   case nsIDeviceSensorData::TYPE_GYROSCOPE:
-    if (!mLastRotationRate) {
-      mLastRotationRate.emplace();
-    }
-    mLastRotationRate->mAlpha.SetValue(x);
-    mLastRotationRate->mBeta.SetValue(y);
-    mLastRotationRate->mGamma.SetValue(z);
+    set(mLastRotationRate, [&](DeviceRotationRateInit& aInit) {
+      aInit.mAlpha.SetValue(Tenths(x));
+      aInit.mBeta.SetValue(Tenths(y));
+      aInit.mGamma.SetValue(Tenths(z));
+    });
     break;
   }
 
-  if (fireEvent) {
-    if (!mLastAcceleration) {
-      mLastAcceleration.emplace();
-    }
-    if (!mLastAccelerationIncludingGravity) {
-      mLastAccelerationIncludingGravity.emplace();
-    }
-    if (!mLastRotationRate) {
-      mLastRotationRate.emplace();
-    }
-  } else if (!mLastAcceleration ||
-             !mLastAccelerationIncludingGravity ||
-             !mLastRotationRate) {
-    return;
+  // Attempt to coalesce events
+  if (!(TimeStamp::Now() > mLastDOMMotionEventTime + TimeDuration::FromMilliseconds(3 * DEFAULT_SENSOR_POLL)) &&
+      !sTestSensorEvents &&
+      (!mLastAcceleration || !mLastAccelerationIncludingGravity || !mLastRotationRate)) {
+    return false;
   }
 
+  if (!mLastAcceleration) {
+    mLastAcceleration.emplace();
+  }
+  if (!mLastAccelerationIncludingGravity) {
+    mLastAccelerationIncludingGravity.emplace();
+  }
+  if (!mLastRotationRate) {
+    mLastRotationRate.emplace();
+  }
+  return true;
+}
+
+void
+nsDeviceSensors::FireDOMMotionEvent(nsIDOMDocument *domdoc,
+                                    EventTarget* target,
+                                    PRTime timestamp,
+                                    const DeviceAccelerationInit& aAcceleration,
+                                    const DeviceAccelerationInit& aWithGravity,
+                                    const DeviceRotationRateInit& aRotation)
+{
   nsCOMPtr<nsIDOMEvent> event;
   domdoc->CreateEvent(NS_LITERAL_STRING("DeviceMotionEvent"), getter_AddRefs(event));
 
@@ -547,9 +580,9 @@ nsDeviceSensors::FireDOMMotionEvent(nsIDOMDocument *domdoc,
   me->InitDeviceMotionEvent(NS_LITERAL_STRING("devicemotion"),
                             true,
                             false,
-                            *mLastAcceleration,
-                            *mLastAccelerationIncludingGravity,
-                            *mLastRotationRate,
+                            aAcceleration,
+                            aWithGravity,
+                            aRotation,
                             Nullable<double>(DEFAULT_SENSOR_POLL),
                             Nullable<uint64_t>(timestamp));
 
@@ -557,9 +590,4 @@ nsDeviceSensors::FireDOMMotionEvent(nsIDOMDocument *domdoc,
 
   bool defaultActionEnabled = true;
   target->DispatchEvent(event, &defaultActionEnabled);
-
-  mLastRotationRate.reset();
-  mLastAccelerationIncludingGravity.reset();
-  mLastAcceleration.reset();
-  mLastDOMMotionEventTime = TimeStamp::Now();
 }

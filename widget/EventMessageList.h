@@ -74,6 +74,8 @@ NS_EVENT_MESSAGE(ePluginFocus)
 
 NS_EVENT_MESSAGE(eOffline)
 NS_EVENT_MESSAGE(eOnline)
+// The screen was turned (window.onorientationchange).
+NS_EVENT_MESSAGE(eOrientationChange)
 
 NS_EVENT_MESSAGE(eLanguageChange)
 

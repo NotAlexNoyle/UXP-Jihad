@@ -13,6 +13,7 @@
 #include "Navigator.h"
 #include "nsContentSecurityManager.h"
 #include "nsScreen.h"
+#include "WindowOrientationObserver.h"   // T-841
 #include "nsHistory.h"
 #include "nsDOMNavigationTiming.h"
 #include "nsIDOMStorageManager.h"
@@ -1858,6 +1859,7 @@ nsGlobalWindow::CleanUp()
     mNavigator = nullptr;
   }
 
+  mOrientationChangeObserver = nullptr;
   mScreen = nullptr;
   mMenubar = nullptr;
   mToolbar = nullptr;
@@ -10290,6 +10292,25 @@ nsGlobalWindow::IsTopLevelWindowActive()
    return domWindow && domWindow->IsActive();
 }
 
+// JIHAD (T-841): the device's sensors run for the windows that can hear them,
+// and for no other: a window behind was a listener all the same, and every
+// reading for it was taken and thrown away.
+static void
+SensorsFor(nsIDOMWindow* aInner, const nsTArray<uint32_t>& aTypes, bool aHears)
+{
+  if (aTypes.IsEmpty()) {
+    return;
+  }
+  nsCOMPtr<nsIDeviceSensors> ac = do_GetService(NS_DEVICE_SENSORS_CONTRACTID);
+  for (uint32_t i = 0; ac && i < aTypes.Length(); i++) {
+    if (aHears) {
+      ac->AddWindowListener(aTypes[i], aInner);
+    } else {
+      ac->RemoveWindowListener(aTypes[i], aInner);
+    }
+  }
+}
+
 void nsGlobalWindow::SetIsBackground(bool aIsBackground)
 {
   MOZ_ASSERT(IsOuterWindow());
@@ -10298,6 +10319,11 @@ void nsGlobalWindow::SetIsBackground(bool aIsBackground)
   nsPIDOMWindow::SetIsBackground(aIsBackground);
   if (resetTimers) {
     ResetTimersForThrottleReduction(gMinBackgroundTimeoutValue);
+  }
+
+  if (nsGlobalWindow* inner = GetCurrentInnerWindowInternal()) {
+    SensorsFor(inner, inner->mEnabledSensors,
+               !aIsBackground && !inner->IsSuspended() && inner->IsSecureContext());
   }
 
 #ifdef MOZ_GAMEPAD
@@ -12073,11 +12099,8 @@ nsGlobalWindow::Resume()
   // We should not be able to resume a frozen window.  It must be Thaw()'d first.
   MOZ_ASSERT(mFreezeDepth == 0);
 
-  nsCOMPtr<nsIDeviceSensors> ac = do_GetService(NS_DEVICE_SENSORS_CONTRACTID);
-  if (ac) {
-    for (uint32_t i = 0; i < mEnabledSensors.Length(); i++)
-      ac->AddWindowListener(mEnabledSensors[i], this);
-  }
+  SensorsFor(this, mEnabledSensors, AsInner()->GetOuterWindow() &&
+             !AsInner()->GetOuterWindow()->IsBackground() && IsSecureContext());
   EnableGamepadUpdates();
 
   // Resume all of the AudioContexts for this window
@@ -13738,8 +13761,11 @@ nsGlobalWindow::EnableDeviceSensor(uint32_t aType)
 
   mEnabledSensors.AppendElement(aType);
 
-  if (alreadyEnabled) {
-    return;
+  // The readings tell about the person who holds the device: secure pages only,
+  // as the specification has it.
+  if (alreadyEnabled || !IsSecureContext() || IsSuspended() ||
+      !AsInner()->GetOuterWindow() || AsInner()->GetOuterWindow()->IsBackground()) {
+    return;   // (SetIsBackground or Resume takes it up)
   }
 
   nsCOMPtr<nsIDeviceSensors> ac = do_GetService(NS_DEVICE_SENSORS_CONTRACTID);
@@ -13792,6 +13818,17 @@ nsGlobalWindow::SetHasGamepadEventListener(bool aHasGamepad/* = true*/)
 void
 nsGlobalWindow::EventListenerAdded(nsIAtom* aType)
 {
+  if (aType == nsGkAtoms::onorientationchange && IsInnerWindow() &&
+      !mCleanedUp && !mOrientationChangeObserver) {
+    mOrientationChangeObserver = new WindowOrientationObserver(this);
+  }
+}
+
+int16_t
+nsGlobalWindow::Orientation() const
+{
+  return nsContentUtils::ShouldResistFingerprinting(GetDocShell())
+           ? 0 : WindowOrientationObserver::OrientationAngle();
 }
 
 void

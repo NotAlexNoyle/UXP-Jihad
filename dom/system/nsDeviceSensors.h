@@ -57,15 +57,19 @@ private:
                                double aAlpha,
                                double aBeta,
                                double aGamma,
-                               bool aIsAbsolute);
+                               bool aIsAbsolute,
+                               bool aNone = false);
+
+  // Keeps the reading until all three of a motion event's are there, or for the
+  // time of one event; true when the event is due, for every window that listens.
+  bool KeepMotion(uint32_t type, size_t count, double x, double y, double z);
 
   void FireDOMMotionEvent(class nsIDOMDocument *domDoc,
                           mozilla::dom::EventTarget* target,
-                          uint32_t type,
                           PRTime timestamp,
-                          double x,
-                          double y,
-                          double z);
+                          const DeviceAccelerationInit& aAcceleration,
+                          const DeviceAccelerationInit& aWithGravity,
+                          const DeviceRotationRateInit& aRotation);
 
   bool mEnabled;
 
