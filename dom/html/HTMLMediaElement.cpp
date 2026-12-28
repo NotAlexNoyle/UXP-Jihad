@@ -54,6 +54,7 @@
 #include "MediaDecoder.h"
 #include "MediaPrefs.h"
 #include "MediaResource.h"
+#include "mozilla/MediaManager.h"
 #include "MediaShutdownManager.h"
 
 #include "nsICategoryManager.h"
@@ -1794,7 +1795,24 @@ static bool JihadAutoplayWithSound()
 bool
 HTMLMediaElement::JihadSoundBlocked() const
 {
-  return !JihadAutoplayWithSound() && !mJihadGestured && !EventStateManager::IsHandlingUserInput() && JihadAudible();
+  if (JihadAutoplayWithSound() || mJihadGestured || EventStateManager::IsHandlingUserInput() || !JihadAudible()) {
+    return false;
+  }
+  // The people of a call come when they come, each with an element a script makes: a live stream sounds once the page was
+  // touched, or once the person gave it the camera or the microphone (which is asked outside the page).
+  if (mSrcAttrStream) {
+    if (OwnerDoc()->UserHasInteracted()) {
+      return false;
+    }
+    MediaManager* manager = MediaManager::GetIfExists();
+    nsCOMPtr<nsIDOMWindow> inner = do_QueryInterface(OwnerDoc()->GetInnerWindow());
+    if (manager && inner) {
+      bool video = false, audio = false, screen = false, window = false, app = false, browser = false;
+      manager->MediaCaptureWindowState(inner, &video, &audio, &screen, &window, &app, &browser);
+      return !video && !audio;
+    }
+  }
+  return true;
 }
 
 void HTMLMediaElement::UpdatePreloadAction()
