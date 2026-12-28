@@ -388,6 +388,8 @@ nsDOMDataChannel::Send(nsIInputStream* aMsgStream,
     aRv.Throw(rv);
     return;
   }
+  mMessagesSent++;
+  mBytesSent += aMsgLength;
   // What is on its way goes out even when the page lets go of the channel.
   UpdateMustKeepAlive();
 }
@@ -399,6 +401,9 @@ nsDOMDataChannel::DoOnMessageAvailable(const nsACString& aData,
   MOZ_ASSERT(NS_IsMainThread());
 
   LOG(("DoOnMessageAvailable%s\n",aBinary ? ((mBinaryType == DC_BINARY_TYPE_BLOB) ? " (blob)" : " (binary)") : ""));
+
+  mMessagesReceived++;
+  mBytesReceived += aData.Length();
 
   nsresult rv = CheckInnerWindowCorrectness();
   if (NS_FAILED(rv)) {
@@ -493,6 +498,7 @@ nsDOMDataChannel::OnChannelConnected(nsISupports* aContext)
 {
   LOG(("%p(%p): %s - Dispatching\n",this,(void*)mDataChannel,__FUNCTION__));
 
+  mWasOpen = true;
   return OnSimpleEvent(aContext, NS_LITERAL_STRING("open"));
 }
 

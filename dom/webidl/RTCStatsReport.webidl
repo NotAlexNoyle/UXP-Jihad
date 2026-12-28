@@ -19,6 +19,8 @@ enum RTCStatsType {
   "remote-candidate"
 };
 
+// What C++ tells RTCStatsReport.jsm. A page is told it there, in the names and
+// units of https://w3c.github.io/webrtc-stats/.
 dictionary RTCStats {
   DOMHighResTimeStamp timestamp;
   RTCStatsType type;
@@ -39,6 +41,32 @@ dictionary RTCRTPStreamStats : RTCStats {
   double bitrateStdDev;
   double framerateMean;
   double framerateStdDev;
+
+  // The m= line this belongs to, and what the last packet was
+  long level;
+  long payloadType;
+  unsigned long long payloadBytes;
+  unsigned long long headerBytes;
+  DOMHighResTimeStamp lastPacket;
+  DOMHighResTimeStamp lastReport;
+
+  // Pictures (MediaSessionConduit::VideoCounts)
+  unsigned long width;
+  unsigned long height;
+  unsigned long sourceWidth;
+  unsigned long sourceHeight;
+  unsigned long framesPerSecond;
+  unsigned long frames;
+  unsigned long keyFrames;
+  unsigned long framesShown;
+  unsigned long nackCount;
+  unsigned long firCount;
+  unsigned long pliCount;
+
+  // Sound that is played (MediaPipeline::GetAudioLevel)
+  double audioLevel;
+  double totalAudioEnergy;
+  double totalSamplesDuration;
 };
 
 dictionary RTCInboundRTPStreamStats : RTCRTPStreamStats {
@@ -119,6 +147,11 @@ dictionary RTCIceCandidatePairStats : RTCStats {
   boolean readable;
   boolean nominated;
   boolean selected;
+  double rtt;             // milliseconds
+  double totalRtt;
+  unsigned long responses;
+  unsigned long long bytesSent;
+  unsigned long long bytesReceived;
 };
 
 enum RTCStatsIceCandidateType {
@@ -136,6 +169,9 @@ dictionary RTCIceCandidateStats : RTCStats {
   DOMString mozLocalTransport; // needs standardization
   long portNumber;
   RTCStatsIceCandidateType candidateType;
+  unsigned long priority;
+  DOMString foundation;
+  DOMString tcpType;
 };
 
 dictionary RTCCodecStats : RTCStats {

@@ -117,6 +117,8 @@ public:
    */
   virtual MediaConduitErrorCode ConfigureSendMediaCodec(const VideoCodecConfig* codecInfo) override;
 
+  virtual bool GetVideoCounts(bool aSending, VideoCounts* aCounts) override;
+
   virtual void SetSendEncodings(
       const std::vector<VideoCodecConfig::SimulcastEncoding>& aEncodings) override;
 
@@ -386,6 +388,7 @@ private:
   webrtc::ViEExternalCapture* mPtrExtCapture;
 
   // Engine state we are concerned with.
+  mozilla::Atomic<uint32_t> mFramesDelivered{0};   // decoded, and on their way to be shown
   mozilla::Atomic<bool> mEngineTransmitting; //If true ==> Transmit Sub-system is up and running
   mozilla::Atomic<bool> mEngineReceiving;    // if true ==> Receive Sus-sysmtem up and running
 

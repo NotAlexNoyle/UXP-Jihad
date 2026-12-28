@@ -137,6 +137,25 @@ class MediaPipeline : public sigslot::has_slots<> {
   int64_t rtp_bytes_received() const { return rtp_bytes_received_; }
   int32_t rtcp_packets_received() const { return rtcp_packets_received_; }
 
+  // For the statistics a page asks for (STS thread): what of the packets is
+  // payload and what is their head, the last one's payload type (-1: none yet)
+  // and time, and when the far side reported last.
+  struct RtpCounts {
+    uint64_t payload_bytes = 0;
+    uint64_t header_bytes = 0;
+    int payload_type = -1;
+    DOMHighResTimeStamp last_packet = 0;
+    DOMHighResTimeStamp last_report = 0;
+  };
+  const RtpCounts& rtp_counts() const { return rtp_counts_; }
+
+  // How loud what is played has been: |level| is the loudest of the last tenth
+  // of a second (0 to 1), |energy| its square summed over |duration| seconds.
+  virtual bool GetAudioLevel(double* level, double* energy, double* duration)
+  {
+    return false;
+  }
+
   MediaSessionConduit *Conduit() const { return conduit_; }
 
   // Thread counting
@@ -256,6 +275,7 @@ class MediaPipeline : public sigslot::has_slots<> {
   int32_t rtcp_packets_received_;
   int64_t rtp_bytes_sent_;
   int64_t rtp_bytes_received_;
+  RtpCounts rtp_counts_;
 
   std::vector<uint32_t> ssrcs_received_;
 
@@ -404,6 +424,8 @@ class MediaPipelineReceiveAudio : public MediaPipelineReceive {
 
   void Start() override;
   void Stop() override;
+
+  bool GetAudioLevel(double* level, double* energy, double* duration) override;
 
  private:
   // Separate class to allow ref counting

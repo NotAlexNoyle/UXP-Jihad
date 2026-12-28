@@ -226,6 +226,18 @@ public:
                                    unsigned int* packetsSent,
                                    uint64_t* bytesSent) = 0;
 
+  // The pictures of one direction so far, for the statistics a page asks for.
+  struct VideoCounts {
+    uint32_t width = 0, height = 0;   // as they are coded now
+    uint32_t source_width = 0, source_height = 0;   // before they were (sending)
+    uint32_t fps = 0;
+    uint32_t frames = 0;              // whole ones, coded (sending) or come
+    uint32_t key_frames = 0;
+    uint32_t shown = 0;               // out of the decoder; into the encoder
+    uint32_t nacks = 0, firs = 0, plis = 0;   // asked for again, or anew
+  };
+  virtual bool GetVideoCounts(bool aSending, VideoCounts* aCounts) { return false; }
+
   virtual uint64_t CodecPluginID() = 0;
 
   // Whether an encoder (or decoder) of the application's own is there for the

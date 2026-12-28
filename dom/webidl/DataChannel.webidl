@@ -43,4 +43,11 @@ interface RTCDataChannel : EventTarget
   void send(ArrayBuffer data);
   [Throws]
   void send(ArrayBufferView data);
+
+  // For the statistics
+  [ChromeOnly] readonly attribute boolean wasOpen;
+  [ChromeOnly] readonly attribute unsigned long messagesSent;
+  [ChromeOnly] readonly attribute unsigned long long bytesSent;
+  [ChromeOnly] readonly attribute unsigned long messagesReceived;
+  [ChromeOnly] readonly attribute unsigned long long bytesReceived;
 };

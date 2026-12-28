@@ -93,6 +93,8 @@ struct NrIceCandidate {
   Type type;
   TcpType tcp_type;
   std::string codeword;
+  uint32_t priority;
+  std::string foundation;
 };
 
 struct NrIceCandidatePair {
@@ -121,6 +123,15 @@ struct NrIceCandidatePair {
   NrIceCandidate remote;
   // TODO(bcampen@mozilla.com): Is it important to put the foundation in here?
   std::string codeword;
+
+  // Round trips of the connectivity checks, in milliseconds: the last one, and
+  // all that were measured (|responses|) together.
+  double rtt;
+  double total_rtt;
+  uint32_t responses;
+  // What went over the stream so far, for the selected pair (else 0)
+  uint64_t bytes_sent;
+  uint64_t bytes_received;
 };
 
 class NrIceMediaStream {
@@ -178,6 +189,9 @@ class NrIceMediaStream {
   // Send a packet
   nsresult SendPacket(int component_id, const unsigned char *data, size_t len);
 
+  // Called by the NrIceCtx when one has come
+  void CountReceived(size_t len) { bytes_received_ += len; }
+
   // Set your state to ready. Called by the NrIceCtx;
   void Ready();
 
@@ -212,6 +226,8 @@ class NrIceMediaStream {
 
   DISALLOW_COPY_ASSIGN(NrIceMediaStream);
 
+  uint64_t bytes_sent_ = 0;
+  uint64_t bytes_received_ = 0;
   State state_;
   nr_ice_ctx *ctx_;
   nr_ice_peer_ctx *ctx_peer_;

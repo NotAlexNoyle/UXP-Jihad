@@ -90,6 +90,11 @@ public:
   mozilla::dom::Nullable<uint16_t> GetMaxRetransmits() const;
   bool Negotiated() const;
   mozilla::dom::Nullable<uint16_t> GetId() const;
+  bool WasOpen() const { return mWasOpen; }
+  uint32_t MessagesSent() const { return mMessagesSent; }
+  uint64_t BytesSent() const { return mBytesSent; }
+  uint32_t MessagesReceived() const { return mMessagesReceived; }
+  uint64_t BytesReceived() const { return mBytesReceived; }
 
   nsresult
   DoOnMessageAvailable(const nsACString& aMessage, bool aBinary);
@@ -149,6 +154,11 @@ private:
   DataChannelBinaryType mBinaryType;
   bool mCheckMustKeepAlive;
   bool mSentClose;
+  bool mWasOpen = false;
+  uint32_t mMessagesSent = 0;
+  uint64_t mBytesSent = 0;
+  uint32_t mMessagesReceived = 0;
+  uint64_t mBytesReceived = 0;
 };
 
 #endif // nsDOMDataChannel_h

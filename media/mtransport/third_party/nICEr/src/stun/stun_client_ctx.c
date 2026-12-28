@@ -52,6 +52,13 @@ static int nr_stun_client_get_password(void *arg, nr_stun_message *msg, Data **p
 #define NR_STUN_TRANSPORT_ADDR_CHECK_WILDCARD 1
 #define NR_STUN_TRANSPORT_ADDR_CHECK_LOOPBACK 2
 
+void nr_stun_client_round_trips(const nr_stun_client_ctx *ctx, UINT4 *last_us, UINT8 *total_us, UINT4 *ct)
+  {
+    *last_us = ctx->rtt_us;
+    *total_us = ctx->rtt_total_us;
+    *ct = ctx->rtt_ct;
+  }
+
 int nr_stun_client_ctx_create(char *label, nr_socket *sock, nr_transport_addr *peer, UINT4 RTO, nr_stun_client_ctx **ctxp)
   {
     nr_stun_client_ctx *ctx=0;
@@ -741,6 +748,16 @@ int nr_stun_client_process_response(nr_stun_client_ctx *ctx, UCHAR *msg, int len
     }
 
     ctx->state=NR_STUN_CLIENT_STATE_DONE;
+
+    if (ctx->request_ct == 1) {
+      struct timeval now, way;
+      gettimeofday(&now, 0);
+      if (!r_timeval_diff(&now, &ctx->timer_set, &way)) {
+        ctx->rtt_us = way.tv_sec * 1000000 + way.tv_usec;
+        ctx->rtt_total_us += ctx->rtt_us;
+        ctx->rtt_ct++;
+      }
+    }
 
     _status=0;
   abort:

@@ -374,6 +374,7 @@ int NrIceCtx::msg_recvd(void *obj, nr_ice_peer_ctx *pctx,
   // Streams which do not exist should never have packets.
   MOZ_ASSERT(s);
 
+  s->CountReceived(len);
   s->SignalPacketReceived(s, component_id, msg, len);
 
   return 0;

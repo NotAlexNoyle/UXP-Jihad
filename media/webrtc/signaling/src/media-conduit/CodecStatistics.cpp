@@ -16,6 +16,8 @@ VideoCodecStatistics::VideoCodecStatistics(int channel,
                                            ViECodec* codec) :
   mChannel(channel),
   mSentRawFrames(0),
+  mEncoderFpsNow(0),
+  mDecoderFpsNow(0),
   mPtrViECodec(codec),
   mEncoderDroppedFrames(0),
   mDecoderDiscardedPackets(0),
@@ -63,6 +65,7 @@ void VideoCodecStatistics::OutgoingRate(const int video_channel,
               framerate, bitrate, dropped);
   mEncoderBitRate.Push(bitrate);
   mEncoderFps.Push(framerate);
+  mEncoderFpsNow = framerate;
   mEncoderDroppedFrames += dropped;
 }
 
@@ -84,6 +87,7 @@ void VideoCodecStatistics::IncomingRate(const int video_channel,
       framerate, bitrate, discarded);
   mDecoderBitRate.Push(bitrate);
   mDecoderFps.Push(framerate);
+  mDecoderFpsNow = framerate;
   mDecoderDiscardedPackets += discarded;
 }
 

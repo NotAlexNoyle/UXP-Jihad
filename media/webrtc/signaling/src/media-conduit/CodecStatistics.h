@@ -7,6 +7,7 @@
 
 #include "nsTArray.h"
 #include "nsISupportsImpl.h"
+#include "mozilla/Atomics.h"
 #include "mozilla/TimeStamp.h"
 #include "webrtc/common_types.h"
 #include "webrtc/video_engine/include/vie_codec.h"
@@ -26,6 +27,10 @@ public:
   void Register(bool encoder);
 
   void SentFrame();
+  // Pictures given to the encoder, and those coded (or come) in the last second
+  uint32_t RawFrames() const { return mSentRawFrames; }
+  uint32_t EncoderFpsNow() const { return mEncoderFpsNow; }
+  uint32_t DecoderFpsNow() const { return mDecoderFpsNow; }
   virtual void OutgoingRate(const int video_channel,
     const unsigned int framerate, const unsigned int bitrate) override;
 
@@ -84,7 +89,9 @@ private:
   void Dump(RunningStat& s, const char *name);
 
   int mChannel;
-  uint32_t mSentRawFrames;
+  Atomic<uint32_t> mSentRawFrames;
+  Atomic<uint32_t> mEncoderFpsNow;
+  Atomic<uint32_t> mDecoderFpsNow;
   ScopedCustomReleasePtr<webrtc::ViECodec> mPtrViECodec; // back-pointer
 
   RunningStat mEncoderBitRate;

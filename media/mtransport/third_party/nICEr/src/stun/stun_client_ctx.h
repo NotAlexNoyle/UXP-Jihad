@@ -178,8 +178,19 @@ struct nr_stun_client_ctx_ {
   nr_stun_message *request;
   nr_stun_message *response;
   UINT2 error_code;
+
+  /* Round trips, in microseconds: the last, all together, and how many. Kept
+     when the context is started anew (nr_stun_client_reset). An answer to a
+     request that was sent more than once is not counted: it says not which of
+     them it answers. */
+  UINT4 rtt_us;
+  UINT8 rtt_total_us;
+  UINT4 rtt_ct;
 };
 
+/* (To be asked this way: the size of what stands before them in the context
+   hangs on USE_ICE and USE_TURN, which not everybody who includes this has.) */
+void nr_stun_client_round_trips(const nr_stun_client_ctx *ctx, UINT4 *last_us, UINT8 *total_us, UINT4 *ct);
 int nr_stun_client_ctx_create(char *label, nr_socket *sock, nr_transport_addr *peer, UINT4 RTO, nr_stun_client_ctx **ctxp);
 int nr_stun_client_start(nr_stun_client_ctx *ctx, int mode, NR_async_cb finished_cb, void *cb_arg);
 int nr_stun_client_restart(nr_stun_client_ctx *ctx);

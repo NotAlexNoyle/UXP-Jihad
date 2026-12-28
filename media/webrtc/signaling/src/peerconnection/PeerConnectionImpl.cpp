@@ -3356,6 +3356,14 @@ static void ToRTCIceCandidateStats(
       cand.mMozLocalTransport.Construct(
           NS_ConvertASCIItoUTF16(c->local_addr.transport.c_str()));
     }
+    cand.mPriority.Construct(c->priority);
+    cand.mFoundation.Construct(
+        NS_ConvertASCIItoUTF16(c->foundation.c_str()));
+    if (c->tcp_type != NrIceCandidate::ICE_NONE) {
+      cand.mTcpType.Construct(NS_ConvertASCIItoUTF16(
+          c->tcp_type == NrIceCandidate::ICE_ACTIVE ? "active" :
+          c->tcp_type == NrIceCandidate::ICE_PASSIVE ? "passive" : "so"));
+    }
     report->mIceCandidateStats.Value().AppendElement(cand, fallible);
   }
 }
@@ -3393,6 +3401,13 @@ static void RecordIceStats_s(
     s.mPriority.Construct(p->priority);
     s.mSelected.Construct(p->selected);
     s.mState.Construct(RTCStatsIceCandidatePairState(p->state));
+    if (p->responses) {
+      s.mRtt.Construct(p->rtt);
+    }
+    s.mTotalRtt.Construct(p->total_rtt);
+    s.mResponses.Construct(p->responses);
+    s.mBytesSent.Construct(p->bytes_sent);
+    s.mBytesReceived.Construct(p->bytes_received);
     report->mIceCandidatePairStats.Value().AppendElement(s, fallible);
   }
 
@@ -3412,6 +3427,46 @@ static void RecordIceStats_s(
                            componentId,
                            now,
                            report);
+  }
+}
+
+// What there is of a pipeline's own counts; both directions, both kinds
+static void
+FillCounts_s(const MediaPipeline& mp, bool isAudio, bool sending,
+             RTCRTPStreamStats* s)
+{
+  const MediaPipeline::RtpCounts& counts = mp.rtp_counts();
+  s->mPayloadBytes.Construct(counts.payload_bytes);
+  s->mHeaderBytes.Construct(counts.header_bytes);
+  if (counts.payload_type >= 0) {
+    s->mPayloadType.Construct(counts.payload_type);
+    s->mLastPacket.Construct(counts.last_packet);
+  }
+
+  if (isAudio) {
+    double level, energy, duration;
+    if (const_cast<MediaPipeline&>(mp).GetAudioLevel(&level, &energy,
+                                                     &duration)) {
+      s->mAudioLevel.Construct(level);
+      s->mTotalAudioEnergy.Construct(energy);
+      s->mTotalSamplesDuration.Construct(duration);
+    }
+    return;
+  }
+
+  MediaSessionConduit::VideoCounts video;
+  if (mp.Conduit()->GetVideoCounts(sending, &video)) {
+    s->mWidth.Construct(video.width);
+    s->mHeight.Construct(video.height);
+    s->mSourceWidth.Construct(video.source_width);
+    s->mSourceHeight.Construct(video.source_height);
+    s->mFramesPerSecond.Construct(video.fps);
+    s->mFrames.Construct(video.frames);
+    s->mKeyFrames.Construct(video.key_frames);
+    s->mFramesShown.Construct(video.shown);
+    s->mNackCount.Construct(video.nacks);
+    s->mFirCount.Construct(video.firs);
+    s->mPliCount.Construct(video.plis);
   }
 }
 
@@ -3472,6 +3527,8 @@ PeerConnectionImpl::ExecuteStatsQuery_s(RTCStatsQuery *query) {
             s.mBytesReceived.Construct(bytesReceived);
             s.mPacketsLost.Construct(packetsLost);
             s.mMozRtt.Construct(rtt);
+            s.mLevel.Construct(mp.level());
+            s.mLastReport.Construct(mp.rtp_counts().last_report);
             query->report->mInboundRTPStreamStats.Value().AppendElement(s,
                                                                         fallible);
           }
@@ -3488,6 +3545,8 @@ PeerConnectionImpl::ExecuteStatsQuery_s(RTCStatsQuery *query) {
           s.mMediaType.Construct(mediaType);
           s.mRemoteId.Construct(remoteId);
           s.mIsRemote = false;
+          s.mLevel.Construct(mp.level());
+          FillCounts_s(mp, isAudio, true, &s);
           s.mPacketsSent.Construct(mp.rtp_packets_sent());
           s.mBytesSent.Construct(mp.rtp_bytes_sent());
 
@@ -3541,6 +3600,8 @@ PeerConnectionImpl::ExecuteStatsQuery_s(RTCStatsQuery *query) {
             s.mMediaType.Construct(mediaType);
             s.mRemoteId.Construct(localId);
             s.mIsRemote = true;
+            s.mLevel.Construct(mp.level());
+            s.mLastReport.Construct(mp.rtp_counts().last_report);
             s.mPacketsSent.Construct(packetsSent);
             s.mBytesSent.Construct(bytesSent);
             query->report->mOutboundRTPStreamStats.Value().AppendElement(s,
@@ -3565,6 +3626,8 @@ PeerConnectionImpl::ExecuteStatsQuery_s(RTCStatsQuery *query) {
           s.mRemoteId.Construct(remoteId);
         }
         s.mIsRemote = false;
+        s.mLevel.Construct(mp.level());
+        FillCounts_s(mp, isAudio, false, &s);
         s.mPacketsReceived.Construct(mp.rtp_packets_received());
         s.mBytesReceived.Construct(mp.rtp_bytes_received());
 

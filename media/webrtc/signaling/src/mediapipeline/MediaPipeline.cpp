@@ -932,6 +932,12 @@ nsresult MediaPipeline::SendPacket(TransportFlow *flow, const void *data,
   return NS_OK;
 }
 
+// As PeerConnectionImpl::GetTimeSinceEpoch has it
+static DOMHighResTimeStamp JihadNowMs()
+{
+  return static_cast<double>(PR_Now()) / PR_USEC_PER_MSEC;
+}
+
 void MediaPipeline::increment_rtp_packets_sent(int32_t bytes) {
   ++rtp_packets_sent_;
   rtp_bytes_sent_ += bytes;
@@ -1056,6 +1062,17 @@ void MediaPipeline::RtpPacketReceived(TransportLayer *layer,
   }
   MOZ_MTLOG(ML_DEBUG, description_ << " received RTP packet.");
   increment_rtp_packets_received(out_len);
+  // (The padding's length is its last byte, and was encrypted when the head was
+  // looked at.)
+  int head = header.headerLength;
+  if (out_len > head && (inner_data[0] & 0x20)) {
+    head += inner_data[out_len - 1];
+  }
+  head = std::min(head, out_len);
+  rtp_counts_.header_bytes += head;
+  rtp_counts_.payload_bytes += out_len - head;
+  rtp_counts_.payload_type = header.payloadType;
+  rtp_counts_.last_packet = JihadNowMs();
 
   (void)conduit_->ReceivedRTPPacket(inner_data.get(), out_len);  // Ignore error codes
 
@@ -1117,6 +1134,9 @@ void MediaPipeline::RtcpPacketReceived(TransportLayer *layer,
 
   MOZ_MTLOG(ML_DEBUG, description_ << " received RTCP packet.");
   increment_rtcp_packets_received();
+  if (out_len > 1 && (inner_data[1] == 200 || inner_data[1] == 201)) {
+    rtp_counts_.last_report = JihadNowMs();   // (a sender's, a receiver's)
+  }
 
   MOZ_ASSERT(rtcp_.recv_srtp_);  // This should never happen
 
@@ -1655,6 +1675,18 @@ nsresult MediaPipeline::PipelineTransport::SendRtpRtcpPacket_s(
   int out_len;
   nsresult res;
   if (is_rtp) {
+    // (RFC 3550, 5.1 and 5.3.1)
+    const unsigned char* p = data->data();
+    size_t head = data->len() < 12 ? data->len() : 12 + 4 * (p[0] & 0x0f);
+    if (data->len() >= head + 4 && (p[0] & 0x10)) {
+      head += 4 + 4 * ((p[head + 2] << 8) | p[head + 3]);
+    }
+    head = std::min(head, size_t(data->len()));
+    MediaPipeline::RtpCounts& counts = pipeline_->rtp_counts_;
+    counts.header_bytes += head;
+    counts.payload_bytes += data->len() - head;
+    counts.payload_type = data->len() < 2 ? -1 : p[1] & 0x7f;
+    counts.last_packet = JihadNowMs();
     res = transport.send_srtp_->ProtectRtp(data->data(),
                                            data->len(),
                                            data->capacity(),
@@ -2014,7 +2046,9 @@ public:
   PipelineListener(SourceMediaStream * source,
                    const RefPtr<MediaSessionConduit>& conduit)
     : GenericReceiveListener(source, kAudioTrack),
-      conduit_(conduit)
+      conduit_(conduit),
+      loudness_lock_("MediaPipelineReceiveAudio loudness"),
+      level_(0), loudest_(0), energy_(0), duration_(0), blocks_(0)
   {
   }
 
@@ -2031,6 +2065,33 @@ public:
     } else {
       conduit_ = nullptr;
     }
+  }
+
+  // (See GetAudioLevel. One block is 10 ms.)
+  void Hear(const int16_t* samples, int length)
+  {
+    int loudest = 0;
+    for (int i = 0; i < length; i++) {
+      loudest = std::max(loudest, std::abs(int(samples[i])));
+    }
+    const double level = std::min(1.0, loudest / 32767.0);
+    MutexAutoLock lock(loudness_lock_);
+    energy_ += level * level * 0.01;
+    duration_ += 0.01;
+    loudest_ = std::max(loudest_, level);
+    if (++blocks_ == 10) {
+      level_ = loudest_;
+      loudest_ = 0;
+      blocks_ = 0;
+    }
+  }
+
+  void Loudness(double* level, double* energy, double* duration)
+  {
+    MutexAutoLock lock(loudness_lock_);
+    *level = level_;
+    *energy = energy_;
+    *duration = duration_;
   }
 
   // Implement MediaStreamListener
@@ -2069,6 +2130,7 @@ public:
       }
 
       MOZ_ASSERT(samples_length * sizeof(uint16_t) < AUDIO_SAMPLE_BUFFER_MAX);
+      Hear(scratch_buffer, samples_length);
 
       MOZ_MTLOG(ML_DEBUG, "Audio conduit returned buffer of length "
                 << samples_length);
@@ -2116,7 +2178,21 @@ public:
 
 private:
   RefPtr<MediaSessionConduit> conduit_;
+
+  Mutex loudness_lock_;
+  double level_, loudest_, energy_, duration_;
+  int blocks_;
 };
+
+bool MediaPipelineReceiveAudio::GetAudioLevel(double* level, double* energy,
+                                              double* duration)
+{
+  if (!listener_) {
+    return false;
+  }
+  listener_->Loudness(level, energy, duration);
+  return true;
+}
 
 MediaPipelineReceiveAudio::MediaPipelineReceiveAudio(
     const std::string& pc,

@@ -161,6 +161,8 @@ static bool ToNrIceCandidate(const nr_ice_candidate& candc,
   out->type = type;
   out->tcp_type = tcp_type;
   out->codeword = candc.codeword;
+  out->priority = candc.priority;
+  out->foundation = candc.foundation ? candc.foundation : "";
   return true;
 }
 
@@ -401,6 +403,26 @@ nsresult NrIceMediaStream::GetCandidatePairs(std::vector<NrIceCandidatePair>*
                     p1->remote->component->active == p1;
     pair.codeword = p1->codeword;
 
+    pair.rtt = pair.total_rtt = 0;
+    pair.responses = 0;
+    pair.bytes_sent = pair.selected ? bytes_sent_ : 0;
+    pair.bytes_received = pair.selected ? bytes_received_ : 0;
+    // The check that made the pair, then those that keep the consent fresh
+    for (const nr_stun_client_ctx* checks :
+         { p1->stun_client,
+           pair.selected ? p1->remote->component->consent_ctx : nullptr }) {
+      UINT4 last = 0, count = 0;
+      UINT8 total = 0;
+      if (checks) {
+        nr_stun_client_round_trips(checks, &last, &total, &count);
+      }
+      if (count) {
+        pair.rtt = last / 1000.0;
+        pair.total_rtt += total / 1000.0;
+        pair.responses += count;
+      }
+    }
+
     if (!ToNrIceCandidate(*(p1->local), &pair.local) ||
         !ToNrIceCandidate(*(p1->remote), &pair.remote)) {
       return NS_ERROR_FAILURE;
@@ -582,6 +604,7 @@ nsresult NrIceMediaStream::SendPacket(int component_id,
     return NS_BASE_STREAM_OSERROR;
   }
 
+  bytes_sent_ += len;
   return NS_OK;
 }
 

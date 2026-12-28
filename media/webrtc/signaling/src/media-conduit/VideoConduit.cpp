@@ -205,6 +205,45 @@ bool WebrtcVideoConduit::GetVideoDecoderStats(double* framerateMean,
   return true;
 }
 
+// RFC 6184, 7741: 90 kHz
+static const unsigned int kRtpTicksPerMs = 90;
+
+bool WebrtcVideoConduit::GetVideoCounts(bool aSending, VideoCounts* aCounts)
+{
+  if (!(aSending ? mEngineTransmitting : mEngineReceiving) || !mVideoCodecStat) {
+    return false;
+  }
+
+  unsigned int keys = 0, others = 0;
+  webrtc::RtcpPacketTypeCounter asked;
+  if (aSending) {
+    webrtc::VideoCodec codec;
+    if (!mPtrViECodec->GetSendCodec(mChannel, codec)) {
+      aCounts->width = codec.width;
+      aCounts->height = codec.height;
+    }
+    aCounts->source_width = mSendingWidth;
+    aCounts->source_height = mSendingHeight;
+    aCounts->fps = mVideoCodecStat->EncoderFpsNow();
+    aCounts->shown = mVideoCodecStat->RawFrames();
+    mPtrViECodec->GetSendCodecStatistics(mChannel, keys, others);
+    mPtrRTP->GetSendRtcpPacketTypeCounter(mChannel, &asked);
+  } else {
+    aCounts->width = mReceivingWidth;
+    aCounts->height = mReceivingHeight;
+    aCounts->fps = mVideoCodecStat->DecoderFpsNow();
+    aCounts->shown = mFramesDelivered;
+    mPtrViECodec->GetReceiveCodecStatistics(mChannel, keys, others);
+    mPtrRTP->GetReceiveRtcpPacketTypeCounter(mChannel, &asked);
+  }
+  aCounts->key_frames = keys;
+  aCounts->frames = keys + others;
+  aCounts->nacks = asked.nack_packets;
+  aCounts->firs = asked.fir_packets;
+  aCounts->plis = asked.pli_packets;
+  return true;
+}
+
 bool WebrtcVideoConduit::GetAVStats(int32_t* jitterBufferDelayMs,
                                     int32_t* playoutBufferDelayMs,
                                     int32_t* avSyncOffsetMs) {
@@ -217,11 +256,14 @@ bool WebrtcVideoConduit::GetRTPStats(unsigned int* jitterMs,
   unsigned extendedMax;
   int64_t rttMs;
   // GetReceivedRTCPStatistics is a poorly named GetRTPStatistics variant
-  return !mPtrRTP->GetReceivedRTCPStatistics(mChannel, fractionLost,
-                                             *cumulativeLost,
-                                             extendedMax,
-                                             *jitterMs,
-                                             rttMs);
+  bool result = !mPtrRTP->GetReceivedRTCPStatistics(mChannel, fractionLost,
+                                                    *cumulativeLost,
+                                                    extendedMax,
+                                                    *jitterMs,
+                                                    rttMs);
+  // (it says it in steps of the RTP clock)
+  *jitterMs /= kRtpTicksPerMs;
+  return result;
 }
 
 bool WebrtcVideoConduit::GetRTCPReceiverReport(DOMHighResTimeStamp* timestamp,
@@ -241,6 +283,7 @@ bool WebrtcVideoConduit::GetRTCPReceiverReport(DOMHighResTimeStamp* timestamp,
                                                     rttMs);
   if (result) {
     *timestamp = NTPtoDOMHighResTimeStamp(ntpHigh, ntpLow);
+    *jitterMs /= kRtpTicksPerMs;
   }
   return result;
 }
@@ -1887,6 +1930,7 @@ WebrtcVideoConduit::DeliverFrame(unsigned char* buffer,
 {
   CSFLogDebug(logTag,  "%s Buffer Size %lu", __FUNCTION__, (unsigned long) buffer_size);
 
+  mFramesDelivered++;
   ReentrantMonitorAutoEnter enter(mTransportMonitor);
   if(mRenderer)
   {
@@ -1936,6 +1980,7 @@ WebrtcVideoConduit::DeliverI420Frame(const webrtc::I420VideoFrame& webrtc_frame)
   size_t buffer_size = CalcBufferSize(webrtc::kI420, webrtc_frame.width(), webrtc_frame.height());
   CSFLogDebug(logTag,  "%s Buffer Size %lu", __FUNCTION__, (unsigned long) buffer_size);
 
+  mFramesDelivered++;
   ReentrantMonitorAutoEnter enter(mTransportMonitor);
   if(mRenderer)
   {

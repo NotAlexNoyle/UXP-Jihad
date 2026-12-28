@@ -339,10 +339,10 @@ setupPrototype(RTCSessionDescription, {
 });
 
 class RTCStatsReport {
-  constructor(win, dict) {
+  constructor(win, dict, call, selector) {
     this._win = win;
     this._pcid = dict.pcid;
-    this._report = convertToRTCStatsReport(dict);
+    this._report = convertToRTCStatsReport(dict, call, selector);
   }
 
   setInternal(aKey, aObj) {
@@ -364,8 +364,7 @@ class RTCStatsReport {
         internal.type = this._specToLegacyFieldMapping[internal.type] || internal.type;
       }
       this.setInternal(key, internal);
-      let value = Cu.cloneInto(this._report[key], this._win);
-      value.type = this._specToLegacyFieldMapping[value.type] || value.type;
+      let value = null; // (made when it is asked for: hardly a page does)
       legacyProps[key] = {
         enumerable: true, configurable: false,
         get: Cu.exportFunction(function() {
@@ -373,8 +372,12 @@ class RTCStatsReport {
             warnNullable.warn();
             warnNullable.warn = null;
           }
+          if (!value) {
+            value = Cu.cloneInto(this._report[key], this._win);
+            value.type = this._specToLegacyFieldMapping[value.type] || value.type;
+          }
           return value;
-        }, this.__DOM_IMPL__.wrappedJSObject)
+        }.bind(this), this.__DOM_IMPL__.wrappedJSObject)
       };
     }
     Object.defineProperties(this.__DOM_IMPL__.wrappedJSObject, legacyProps);
@@ -406,6 +409,7 @@ class RTCPeerConnection {
     this._newStreams = [];
     this._transceivers = [];
     this._takenBack = [];
+    this._channels = [];
 
     this._pc = null;
     this._closed = false;
@@ -1842,11 +1846,65 @@ class RTCPeerConnection {
             "or to several", "InvalidAccessError");
       }
     }
-    return this._queryStats(selector, isLegacy);
+    return this._queryStats(
+      selector && (this._transceivers.some(t => t.sender.track == selector)
+        ? { sender: this._transceivers.find(t => t.sender.track == selector).sender }
+        : { receiver:
+            this._transceivers.find(t => t.receiver.track == selector).receiver }),
+      isLegacy);
   }
 
-  _statsReport(dict) {
-    let chromeobj = new RTCStatsReport(this._win, dict);
+  // What a report says besides C++'s counts (see RTCStatsReport.jsm)
+  _statsCall() {
+    if (this._closed) {
+      return null;
+    }
+    let sections = [];
+    let description = this.currentLocalDescription || this.localDescription;
+    if (description) {
+      let [head, ...bodies] = description.sdp.split(/\r?\n(?=m=)/);
+      let word = (text, pattern) => (text.match(pattern) || [])[1];
+      let bundle = (word(head, /^a=group:BUNDLE (.+)$/m) || "").split(" ");
+      let mids = bodies.map(body => word(body, /^a=mid:(\S+)/m));
+      sections = bodies.map((body, level) => ({
+        mid: mids[level],
+        transceiver: mids[level] === undefined ? undefined
+          : this._transceivers.find(t => t.mid === mids[level]),
+        transport: bundle.includes(mids[level]) ? mids.indexOf(bundle[0]) : level,
+        ufrag: word(body, /^a=ice-ufrag:(\S+)/m) ||
+               word(head, /^a=ice-ufrag:(\S+)/m)
+      }));
+    }
+    return {
+      sections,
+      codecs: (transceiver, sending) =>
+        this._agreedParameters(transceiver, sending).codecs,
+      sources: this._transceivers.filter(t => t.sender.track)
+        .map(t => ({ track: t.sender.track, kind: t.sender.track.kind })),
+      channels: this._channels,
+      dtlsState: String(this._pc.dtlsState).toLowerCase(),
+      iceState: this._iceConnectionState
+    };
+  }
+
+  // Every data channel this connection had, for the statistics. One that is
+  // closed for good is let go of: its last counts stay.
+  _rememberChannel(channel) {
+    this._channels = this._channels.map(c => {
+      if (c.readyState != "closed" || c.counted) {
+        return c;
+      }
+      let { label, protocol, id, readyState, wasOpen, messagesSent, bytesSent,
+            messagesReceived, bytesReceived } = c;
+      return { label, protocol, id, readyState, wasOpen, messagesSent, bytesSent,
+               messagesReceived, bytesReceived, counted: true };
+    });
+    this._channels.push(channel);
+    return channel;
+  }
+
+  _statsReport(dict, selector) {
+    let chromeobj = new RTCStatsReport(this._win, dict, this._statsCall(), selector);
     let webidlobj = this._win.RTCStatsReport._create(this._win, chromeobj);
     chromeobj.makeStatsPublic(this._warnDeprecatedStatsCallbacksNullable &&
                               this._warnDeprecatedStatsAccessNullable,
@@ -1859,12 +1917,13 @@ class RTCPeerConnection {
   _queryStats(selector, isLegacy) {
     let query = () => new Promise((resolve, reject) => {
       this._onGetStatsIsLegacy = isLegacy;
+      this._onGetStatsSelector = selector;
       this._onGetStatsSuccess = resolve;
       this._onGetStatsFailure = reject;
       if (this._closed) {
         resolve(this._statsReport({ pcid: "" }));
       } else {
-        this._impl.getStats(selector);
+        this._impl.getStats(null);
       }
     });
     if (this._closed) {
@@ -1917,7 +1976,7 @@ class RTCPeerConnection {
     // only ever return true on the first one.
     this.updateNegotiationNeeded();
 
-    return dataChannel;
+    return this._rememberChannel(dataChannel);
   }
 }
 setupPrototype(RTCPeerConnection, {
@@ -2129,7 +2188,8 @@ class PeerConnectionObserver {
   }
 
   onGetStatsSuccess(dict) {
-    this._dompc._onGetStatsSuccess(this._dompc._statsReport(dict));
+    let pc = this._dompc;
+    pc._onGetStatsSuccess(pc._statsReport(dict, pc._onGetStatsSelector));
   }
 
   onGetStatsError(code, message) {
@@ -2141,6 +2201,7 @@ class PeerConnectionObserver {
   }
 
   notifyDataChannel(channel) {
+    this._dompc._rememberChannel(channel);
     this.dispatchEvent(new this._dompc._win.RTCDataChannelEvent("datachannel",
                                                                 { channel }));
   }
@@ -2388,7 +2449,7 @@ class RTCRtpSender {
 
   getStats() {
     return this._pc._async(
-      async () => this.track ? this._pc._queryStats(this.track, false)
+      async () => this.track ? this._pc._queryStats({ sender: this._transceiver.sender }, false)
                              : this._pc._statsReport({ pcid: "" }));
   }
 
@@ -2425,7 +2486,7 @@ class RTCRtpReceiver {
   // that here.
   getStats() {
     return this._pc._async(
-      async () => this._pc._queryStats(this.track, false));
+      async () => this._pc._queryStats({ receiver: this._transceiver.receiver }, false));
   }
 
   getParameters() {
