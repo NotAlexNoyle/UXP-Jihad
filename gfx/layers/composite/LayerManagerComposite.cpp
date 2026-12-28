@@ -221,6 +221,18 @@ GetAccTransformIn3DContext(Layer* aLayer) {
   return transform;
 }
 
+static bool
+JihadHasHiddenLeaf(Layer* aLayer)
+{
+  for (Layer* child = aLayer->GetFirstChild(); child; child = child->GetNextSibling()) {
+    if (child->GetFirstChild() ? JihadHasHiddenLeaf(child)
+                               : child->AsLayerComposite()->GetShadowOpacity() == 0.0f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void
 LayerManagerComposite::PostProcessLayers(Layer* aLayer,
                                          nsIntRegion& aOpaqueRegion,
@@ -358,7 +370,9 @@ LayerManagerComposite::PostProcessLayers(Layer* aLayer,
   if (integerTranslation &&
       !aLayer->HasMaskLayers() &&
       aLayer->IsOpaqueForVisibility()) {
-    if (aLayer->IsOpaque()) {
+    // Jihad (T-862): a frame without its parts has their leaves at opacity 0 and their containers as they are
+    // (JihadHideForJob). An opaque container of such a leaf covers nothing where it was: its children have said what they cover
+    if (aLayer->IsOpaque() && !JihadHasHiddenLeaf(aLayer)) {
       localOpaque.OrWith(composite->GetFullyRenderedRegion());
     }
     localOpaque.MoveBy(*integerTranslation);
