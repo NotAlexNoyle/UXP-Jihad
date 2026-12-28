@@ -23,7 +23,8 @@ class RtpHeaderParserImpl : public RtpHeaderParser {
 
   bool Parse(const uint8_t* packet,
              size_t length,
-             RTPHeader* header) const override;
+             RTPHeader* header,
+             bool encrypted = false) const override;
 
   bool RegisterRtpHeaderExtension(RTPExtensionType type, uint8_t id) override;
 
@@ -48,7 +49,8 @@ bool RtpHeaderParser::IsRtcp(const uint8_t* packet, size_t length) {
 
 bool RtpHeaderParserImpl::Parse(const uint8_t* packet,
                                 size_t length,
-                                RTPHeader* header) const {
+                                RTPHeader* header,
+                                bool encrypted) const {
   RtpUtility::RtpHeaderParser rtp_parser(packet, length);
   memset(header, 0, sizeof(*header));
 
@@ -58,7 +60,7 @@ bool RtpHeaderParserImpl::Parse(const uint8_t* packet,
     rtp_header_extension_map_.GetCopy(&map);
   }
 
-  const bool valid_rtpheader = rtp_parser.Parse(*header, &map);
+  const bool valid_rtpheader = rtp_parser.Parse(*header, &map, encrypted);
   if (!valid_rtpheader) {
     return false;
   }

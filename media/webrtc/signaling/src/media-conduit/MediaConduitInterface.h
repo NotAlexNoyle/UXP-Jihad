@@ -238,6 +238,22 @@ public:
   };
   virtual bool GetVideoCounts(bool aSending, VideoCounts* aCounts) { return false; }
 
+  // The same of each size where a picture is sent in several at once. Empty
+  // where it is not.
+  struct VideoStreamCounts {
+    unsigned int ssrc = 0;
+    std::string rid;
+    bool active = false;              // made and wanted
+    uint32_t width = 0, height = 0;
+    uint32_t fps = 0;
+    uint32_t frames = 0;
+    uint32_t key_frames = 0;
+  };
+  virtual std::vector<VideoStreamCounts> GetVideoStreamCounts()
+  {
+    return std::vector<VideoStreamCounts>();
+  }
+
   virtual uint64_t CodecPluginID() = 0;
 
   // Whether an encoder (or decoder) of the application's own is there for the
@@ -348,6 +364,11 @@ public:
    * (RTCRtpSender.setParameters). Nothing before the first picture was sent:
    * ConfigureSendMediaCodec's configuration has them. Main thread.
    */
+  // The SSRCs the description gives to the pictures of one sender, in the order
+  // its encodings have there. (Which of them the coder makes first is another
+  // matter: smallest first, always.)
+  virtual bool SetLocalSSRCs(const std::vector<unsigned int>& aSsrcs) = 0;
+
   virtual void SetSendEncodings(
       const std::vector<VideoCodecConfig::SimulcastEncoding>& aEncodings) = 0;
 

@@ -177,6 +177,17 @@ JsepTrack::AddToAnswer(const SdpMediaSection& offer,
       std::vector<SdpRidAttributeList::Rid> rids;
       GetRids(offer, sdp::kRecv, &rids);
       NegotiateRids(rids, &constraints);
+      // An answer names no more than the offer asked for, and one picture where
+      // the codec that will be sent can be sent in one size only.
+      if (codecs.values.front()->mName != "VP8") {
+        rids.clear();
+      }
+      constraints.erase(
+          std::remove_if(constraints.begin(), constraints.end(),
+                         [&](const JsConstraints& wish) {
+                           return !HasRid(rids, wish.rid);
+                         }),
+          constraints.end());
     }
     AddToMsection(constraints, sdp::kSend, ssrcGenerator, answer);
   }
@@ -191,10 +202,14 @@ JsepTrack::SetJsConstraints(
 
   // (as Mozilla 78 has it)
   if (mNegotiatedDetails) {
+    // (a single picture is the only one meant, with a name or without)
+    const bool single = mNegotiatedDetails->mEncodings.values.size() == 1 &&
+                        mNegotiatedDetails->mEncodings.values[0]->mRid.empty();
     for (JsepTrackEncoding* encoding : mNegotiatedDetails->mEncodings.values) {
       for (const JsConstraints& wish : mJsEncodeConstraints) {
-        if (wish.rid == encoding->mRid) {
+        if (single || wish.rid == encoding->mRid) {
           encoding->mConstraints = wish.constraints;
+          break;
         }
       }
     }
@@ -335,11 +350,25 @@ JsepTrack::GetRids(const SdpMediaSection& msection,
   }
 
   for (const SdpSimulcastAttribute::Version& version : *versions) {
-    if (!version.choices.empty()) {
-      // We validate that rids are present (and sane) elsewhere.
-      rids->push_back(*msection.FindRid(version.choices[0]));
+    // Of several choices for one stream the first; and a name said twice is
+    // still one stream (webrtc-pc issues 2769 and 2780).
+    if (!version.choices.empty() && !HasRid(*rids, version.choices[0])) {
+      const SdpRidAttributeList::Rid* rid = msection.FindRid(version.choices[0]);
+      if (rid) {
+        rids->push_back(*rid);
+      }
     }
   }
+}
+
+bool
+JsepTrack::HasRid(const std::vector<SdpRidAttributeList::Rid>& rids,
+                  const std::string& id)
+{
+  return std::any_of(rids.begin(), rids.end(),
+                     [&](const SdpRidAttributeList::Rid& rid) {
+                       return rid.id == id;
+                     });
 }
 
 JsepTrack::JsConstraints*
@@ -357,6 +386,7 @@ JsepTrack::FindConstraints(const std::string& id,
 void
 JsepTrack::CreateEncodings(
     const SdpMediaSection& remote,
+    const SdpMediaSection& answer,
     const std::vector<JsepCodecDescription*>& negotiatedCodecs,
     JsepTrackNegotiatedDetails* negotiatedDetails)
 {
@@ -366,17 +396,36 @@ JsepTrack::CreateEncodings(
   std::vector<SdpRidAttributeList::Rid> rids;
   GetRids(remote, sdp::kRecv, &rids); // Get rids we will send
   NegotiateRids(rids, &mJsEncodeConstraints);
-  if (rids.empty()) {
-    // Add dummy value with an empty id to make sure we get a single unicast
-    // stream.
-    rids.push_back(SdpRidAttributeList::Rid());
+
+  // An answer of ours may take fewer than were asked for
+  std::vector<SdpRidAttributeList::Rid> said;
+  if (&answer != &remote) {
+    GetRids(answer, sdp::kSend, &said);
   }
 
-  size_t max_streams = 1;
-
-  if (!mJsEncodeConstraints.empty()) {
-    max_streams = std::min(rids.size(), mJsEncodeConstraints.size());
+  // As many encodings as both ends know, in the order the sender has them: the
+  // SSRCs of its description are in that order too.
+  std::vector<SdpRidAttributeList::Rid> agreed;
+  for (const JsConstraints& wish : mJsEncodeConstraints) {
+    for (const SdpRidAttributeList::Rid& rid : rids) {
+      if (rid.id == wish.rid && !rid.id.empty() && !HasRid(agreed, rid.id) &&
+          (&answer == &remote || said.empty() || HasRid(said, rid.id))) {
+        agreed.push_back(rid);
+      }
+    }
   }
+  if (agreed.size() > 1 && &answer != &remote && said.empty()) {
+    agreed.resize(1);
+  }
+  const bool unicast = agreed.empty();
+  if (unicast) {
+    // A single stream, which has no name in the descriptions: the first of those
+    // there might have been
+    agreed.push_back(SdpRidAttributeList::Rid());
+  }
+  rids = agreed;
+
+  const size_t max_streams = rids.size();
   // Drop SSRCs if less RIDs were offered than we have encoding constraints
   // Just in case.
   if (mSsrcs.size() > max_streams) {
@@ -403,8 +452,9 @@ JsepTrack::CreateEncodings(
 
     // Incorporate the corresponding JS encoding constraints, if they exist
     for (const JsConstraints& jsConstraints : mJsEncodeConstraints) {
-      if (jsConstraints.rid == rids[i].id) {
+      if (unicast || jsConstraints.rid == rids[i].id) {
         encoding->mConstraints = jsConstraints.constraints;
+        break;
       }
     }
   }
@@ -592,7 +642,8 @@ JsepTrack::Negotiate(const SdpMediaSection& answer,
   UniquePtr<JsepTrackNegotiatedDetails> negotiatedDetails =
       MakeUnique<JsepTrackNegotiatedDetails>();
 
-  CreateEncodings(remote, negotiatedCodecs.values, negotiatedDetails.get());
+  CreateEncodings(remote, answer, negotiatedCodecs.values,
+                  negotiatedDetails.get());
 
   if (answer.GetAttributeList().HasAttribute(SdpAttribute::kExtmapAttribute)) {
     for (auto& extmapAttr : answer.GetAttributeList().GetExtmap().mExtmaps) {

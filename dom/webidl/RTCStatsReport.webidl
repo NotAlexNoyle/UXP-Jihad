@@ -50,6 +50,10 @@ dictionary RTCRTPStreamStats : RTCStats {
   DOMHighResTimeStamp lastPacket;
   DOMHighResTimeStamp lastReport;
 
+  // One of the sizes a picture is sent in at once
+  DOMString rid;
+  boolean active;
+
   // Pictures (MediaSessionConduit::VideoCounts)
   unsigned long width;
   unsigned long height;

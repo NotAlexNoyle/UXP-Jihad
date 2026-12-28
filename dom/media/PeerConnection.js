@@ -1074,6 +1074,7 @@ class RTCPeerConnection {
           this._weOffered = offered;
           reject(e);
         };
+        this._applying = type;
         this["_onSet" + side + "DescriptionSuccess"] = resolve;
         this["_onSet" + side + "DescriptionFailure"] = failed;
         try {
@@ -1550,6 +1551,53 @@ class RTCPeerConnection {
 
   _syncTransceivers() {
     this._transceivers.forEach(transceiver => transceiver.sync());
+  }
+
+  // The names (rids) of the pictures one end says, in a section, that it sends
+  // or wants: "a=simulcast:send 1;2 recv 3,4;~5". Of several choices for one the
+  // first, and a name once (webrtc-pc issues 2769 and 2780).
+  _ridsOf(lines, direction) {
+    let line = lines.find(l => l.startsWith("a=simulcast:")) || "";
+    let words = line.substring("a=simulcast:".length).trim().split(/\s+/);
+    let list = words[words.indexOf(direction) + 1];
+    if (!words.includes(direction) || !list || /^pt=/.test(list)) {
+      return [];
+    }
+    let rids = list.replace(/^rid=/, "").split(";")
+      .map(choices => choices.split(",")[0].replace(/^~/, ""));
+    return [...new Set(rids)].slice(0, MAX_ENCODINGS);
+  }
+
+  // How many sizes a sender makes is agreed on like everything else: the far
+  // side's offer may ask for some, an answer may leave some out.
+  // https://w3c.github.io/webrtc-pc/#set-the-session-description
+  _agreeEncodings(side, type) {
+    if (!Services.prefs.getBoolPref("media.peerconnection.simulcast")) {
+      return;
+    }
+    let remote = type == "offer" ? this.pendingRemoteDescription
+                                 : this.currentRemoteDescription;
+    let local = this.currentLocalDescription;
+    if (side == "Local" && type != "answer") {
+      return;   // (an offer of our own asks for nothing here)
+    }
+    for (let transceiver of this._transceivers) {
+      if (transceiver.getKind() != "video") {
+        continue;
+      }
+      let wanted = [], said = null;
+      if (type != "rollback" && transceiver.mid !== null) {
+        let ours = this._sectionOf(local, transceiver.mid, -1);
+        wanted = this._ridsOf(
+          this._sectionOf(remote, transceiver.mid, ours.index).lines, "recv");
+        if (side == "Local") {
+          said = this._ridsOf(ours.lines, "send");
+        }
+      }
+      if (transceiver.sender.agreeEncodings(type, wanted, said)) {
+        transceiver.sync();
+      }
+    }
   }
 
   // After a description: what the C++ side says of the transceivers. Those of
@@ -2045,12 +2093,14 @@ class PeerConnectionObserver {
 
   onSetLocalDescriptionSuccess() {
     this._dompc._takeOver();
+    this._dompc._agreeEncodings("Local", this._dompc._applying);
     this._dompc._onSetLocalDescriptionSuccess();
   }
 
   onSetRemoteDescriptionSuccess() {
     let pc = this._dompc;
     pc._takeOver();
+    pc._agreeEncodings("Remote", pc._applying);
     pc._processTrackAdditionsAndRemovals();
     pc._fireLegacyAddStreamEvents();
     pc._onSetRemoteDescriptionSuccess();
@@ -2305,8 +2355,63 @@ class RTCRtpSender {
       // Firefox 59 had nothing here until setParameters; the specification
       // has one encoding from the start, and callers read it unguarded.
       _encodings: encodings,
+      _beforeOffer: null,     // what an offer's wish for several stands over
       _parametersGiven: null, // what getParameters said last, while it holds
       dtmf });
+  }
+
+  agreeEncodings(type, wanted, said) {
+    let before = this._encodings;
+    if (type == "answer") {
+      this._agree(wanted, said);
+    } else {
+      // (an offer in the place of another one, or taken back)
+      if (this._beforeOffer) {
+        this._encodings = this._beforeOffer;
+        this._beforeOffer = null;
+      }
+      this._propose(wanted);
+    }
+    if (this._encodings === before) {
+      return false;
+    }
+    this._parametersGiven = null;
+    return true;
+  }
+
+  // The far side offers to take pictures of these names. Only a sender with one
+  // that has no name yet can become one of several.
+  _propose(rids) {
+    if (!rids.length || this._encodings.length != 1 ||
+        this._encodings[0].rid !== undefined) {
+      return;
+    }
+    this._beforeOffer = this._encodings;
+    this._encodings = rids.map((rid, i) =>
+      ({ rid, active: true,
+         scaleResolutionDownBy: 2 ** (rids.length - i - 1) }));
+  }
+
+  // The answer is there. What is not wanted goes, and what our own answer left
+  // out; where nothing would be left the first stays. (JsepTrack's
+  // CreateEncodings does the same with what it has.)
+  _agree(wanted, said) {
+    let proposed = this._beforeOffer;
+    this._beforeOffer = null;
+    if (this._encodings.length < 2) {
+      return;
+    }
+    let left = this._encodings.filter(({ rid }) => wanted.includes(rid));
+    if (said && said.length) {
+      left = left.filter(({ rid }) => said.includes(rid));
+    } else if (said && left.length > 1) {
+      // Our own answer took one picture (its codec is made in one size only):
+      // where the names were the offer's, that is the whole one as before it.
+      left = proposed || left.slice(0, 1);
+    }
+    if (left.length != this._encodings.length) {
+      this._encodings = left.length ? left : [this._encodings[0]];
+    }
   }
 
   replaceTrack(withTrack) {
@@ -2402,8 +2507,11 @@ class RTCRtpSender {
       }
     }
 
+    let associated = this._transceiver.mid !== null;
     await this._pc._queueTaskWithClosedCheck(() => {
-      this._encodings = encodings;
+      // (an answer or a rollback may have come in between, and left fewer)
+      this._encodings = !associated ? encodings : this._encodings.map(
+        now => encodings.find(({ rid }) => rid === now.rid) || now);
       this._parametersGiven = null;
       this._transceiver.sync();
     });

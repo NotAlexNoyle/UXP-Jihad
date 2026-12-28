@@ -77,7 +77,8 @@ namespace RtpUtility {
         bool RTCP() const;
         bool ParseRtcp(RTPHeader* header) const;
         bool Parse(RTPHeader& parsedPacket,
-                   RtpHeaderExtensionMap* ptrExtensionMap = NULL) const;
+                   RtpHeaderExtensionMap* ptrExtensionMap = NULL,
+                   bool encrypted = false) const;
 
     private:
         void ParseOneByteExtensionHeader(

@@ -280,6 +280,8 @@ bool ModuleRtpRtcpImpl::SetRtpStateForSsrc(uint32_t ssrc,
                                            const RtpState& rtp_state) {
   if (rtp_sender_.SSRC() == ssrc) {
     rtp_sender_.SetRtpState(rtp_state);
+    // The reports speak of the same clock.
+    rtcp_sender_.SetStartTimestamp(rtp_sender_.StartTimestamp());
     return true;
   }
   if (rtp_sender_.RtxSsrc() == ssrc) {

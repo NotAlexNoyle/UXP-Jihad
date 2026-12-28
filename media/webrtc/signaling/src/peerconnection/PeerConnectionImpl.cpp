@@ -3496,6 +3496,7 @@ PeerConnectionImpl::ExecuteStatsQuery_s(RTCStatsQuery *query) {
         if (mp.Conduit()->GetLocalSSRC(&ssrcval)) {
           ssrc.AppendInt(ssrcval);
         }
+        const auto streams = mp.Conduit()->GetVideoStreamCounts();
         {
           // First, fill in remote stat with rtcp receiver data, if present.
           // ReceiverReports have less information than SenderReports,
@@ -3519,6 +3520,11 @@ PeerConnectionImpl::ExecuteStatsQuery_s(RTCStatsQuery *query) {
             if (ssrc.Length()) {
               s.mSsrc.Construct(ssrc);
             }
+            for (const auto& stream : streams) {
+              if (stream.ssrc == ssrcval) {
+                s.mRid.Construct(NS_ConvertUTF8toUTF16(stream.rid.c_str()));
+              }
+            }
             s.mMediaType.Construct(mediaType);
             s.mJitter.Construct(double(jitterMs)/1000);
             s.mRemoteId.Construct(localId);
@@ -3534,7 +3540,45 @@ PeerConnectionImpl::ExecuteStatsQuery_s(RTCStatsQuery *query) {
           }
         }
         // Then, fill in local side (with cross-link to remote only if present)
-        {
+        for (const auto& stream : streams) {
+          // (a picture that goes in several sizes at once: each by itself)
+          RTCOutboundRTPStreamStats s;
+          const nsString rid = NS_ConvertUTF8toUTF16(stream.rid.c_str());
+          nsString number;
+          number.AppendInt(stream.ssrc);
+          s.mTimestamp.Construct(query->now);
+          s.mId.Construct(localId + NS_LITERAL_STRING("_") + rid);
+          s.mType.Construct(RTCStatsType::Outbound_rtp);
+          s.mSsrc.Construct(number);
+          s.mRid.Construct(rid);
+          s.mActive.Construct(stream.active);
+          s.mMediaType.Construct(mediaType);
+          s.mIsRemote = false;
+          s.mLevel.Construct(mp.level());
+          FillCounts_s(mp, isAudio, true, &s);
+          const MediaPipeline::RtpCounts counts = mp.rtp_counts_of(stream.ssrc);
+          s.mPayloadBytes.Value() = counts.payload_bytes;
+          s.mHeaderBytes.Value() = counts.header_bytes;
+          s.mPacketsSent.Construct(counts.packets);
+          s.mBytesSent.Construct(counts.payload_bytes + counts.header_bytes);
+          s.mWidth.Reset();
+          s.mHeight.Reset();
+          s.mWidth.Construct(stream.width);
+          s.mHeight.Construct(stream.height);
+          s.mFramesPerSecond.Reset();
+          s.mFramesPerSecond.Construct(stream.fps);
+          s.mFrames.Reset();
+          s.mFrames.Construct(stream.frames);
+          s.mKeyFrames.Reset();
+          s.mKeyFrames.Construct(stream.key_frames);
+          // (asked for of all of them together)
+          s.mNackCount.Reset();
+          s.mFirCount.Reset();
+          s.mPliCount.Reset();
+          query->report->mOutboundRTPStreamStats.Value().AppendElement(s,
+                                                                       fallible);
+        }
+        if (streams.empty()) {
           RTCOutboundRTPStreamStats s;
           s.mTimestamp.Construct(query->now);
           s.mId.Construct(localId);

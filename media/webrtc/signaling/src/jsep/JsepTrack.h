@@ -357,8 +357,11 @@ private:
   void GetRids(const SdpMediaSection& msection,
                sdp::Direction direction,
                std::vector<SdpRidAttributeList::Rid>* rids) const;
+  static bool HasRid(const std::vector<SdpRidAttributeList::Rid>& rids,
+                     const std::string& id);
   void CreateEncodings(
       const SdpMediaSection& remote,
+      const SdpMediaSection& answer,
       const std::vector<JsepCodecDescription*>& negotiatedCodecs,
       JsepTrackNegotiatedDetails* details);
 

@@ -600,7 +600,12 @@ size_t RTPSender::TrySendPadData(size_t bytes) {
     CriticalSectionScoped cs(send_critsect_.get());
     timestamp = timestamp_;
     capture_time_ms = capture_time_ms_;
-    if (last_timestamp_time_ms_ > 0) {
+    // Only padding sent over RTX has a time of its own. On the media's stream it
+    // belongs to the picture before it: with the time of now it could be newer
+    // than the next picture, which the far side then took for an old one and
+    // threw away, and nothing after it could be decoded until a key frame.
+    // (webrtc.org's later code does the same.)
+    if (rtx_ != kRtxOff && last_timestamp_time_ms_ > 0) {
       timestamp +=
           (clock_->TimeInMilliseconds() - last_timestamp_time_ms_) * 90;
       capture_time_ms +=
@@ -1627,8 +1632,18 @@ void RTPSender::SetSendingStatus(bool enabled) {
     uint32_t frequency_hz = SendPayloadFrequency();
     uint32_t RTPtime = RtpUtility::GetCurrentRTP(clock_, frequency_hz);
 
-    // Will be ignored if it's already configured via API.
-    SetStartTimestamp(RTPtime, false);
+    // A stream that goes on under the number it had keeps its clock too: with a
+    // new start its time would jump by all that has passed since the first one,
+    // and the far side would hold its pictures back for as long.
+    bool goes_on;
+    {
+      CriticalSectionScoped lock(send_critsect_.get());
+      goes_on = ssrc_forced_ && media_has_been_sent_;
+    }
+    if (!goes_on) {
+      // Will be ignored if it's already configured via API.
+      SetStartTimestamp(RTPtime, false);
+    }
   } else {
     CriticalSectionScoped lock(send_critsect_.get());
     if (!ssrc_forced_) {
@@ -1885,6 +1900,8 @@ void RTPSender::SetRtpState(const RtpState& rtp_state) {
   capture_time_ms_ = rtp_state.capture_time_ms;
   last_timestamp_time_ms_ = rtp_state.last_timestamp_time_ms;
   media_has_been_sent_ = rtp_state.media_has_been_sent;
+  // No padding before this stream's own first picture.
+  last_packet_marker_bit_ = rtp_state.media_has_been_sent;
 }
 
 RtpState RTPSender::GetRtpState() const {

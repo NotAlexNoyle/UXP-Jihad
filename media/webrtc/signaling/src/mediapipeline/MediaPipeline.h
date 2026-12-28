@@ -8,6 +8,8 @@
 #ifndef mediapipeline_h__
 #define mediapipeline_h__
 
+#include <map>
+
 #include "sigslot.h"
 
 #ifdef USE_FAKE_MEDIA_STREAMS
@@ -146,8 +148,14 @@ class MediaPipeline : public sigslot::has_slots<> {
     int payload_type = -1;
     DOMHighResTimeStamp last_packet = 0;
     DOMHighResTimeStamp last_report = 0;
+    uint32_t packets = 0;   // (of one SSRC, see rtp_counts_of)
   };
   const RtpCounts& rtp_counts() const { return rtp_counts_; }
+  // What was sent of one size where a picture goes in several at once
+  RtpCounts rtp_counts_of(uint32_t ssrc) const {
+    auto found = rtp_counts_by_ssrc_.find(ssrc);
+    return found == rtp_counts_by_ssrc_.end() ? RtpCounts() : found->second;
+  }
 
   // How loud what is played has been: |level| is the loudest of the last tenth
   // of a second (0 to 1), |energy| its square summed over |duration| seconds.
@@ -276,6 +284,7 @@ class MediaPipeline : public sigslot::has_slots<> {
   int64_t rtp_bytes_sent_;
   int64_t rtp_bytes_received_;
   RtpCounts rtp_counts_;
+  std::map<uint32_t, RtpCounts> rtp_counts_by_ssrc_;   // (sent ones)
 
   std::vector<uint32_t> ssrcs_received_;
 

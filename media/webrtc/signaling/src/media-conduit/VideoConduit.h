@@ -5,6 +5,12 @@
 #ifndef VIDEO_SESSION_H_
 #define VIDEO_SESSION_H_
 
+#include <deque>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include "nsAutoPtr.h"
 #include "mozilla/Attributes.h"
 #include "mozilla/Atomics.h"
@@ -118,6 +124,9 @@ public:
   virtual MediaConduitErrorCode ConfigureSendMediaCodec(const VideoCodecConfig* codecInfo) override;
 
   virtual bool GetVideoCounts(bool aSending, VideoCounts* aCounts) override;
+  virtual std::vector<VideoStreamCounts> GetVideoStreamCounts() override;
+
+  virtual bool SetLocalSSRCs(const std::vector<unsigned int>& aSsrcs) override;
 
   virtual void SetSendEncodings(
       const std::vector<VideoCodecConfig::SimulcastEncoding>& aEncodings) override;
@@ -179,6 +188,19 @@ public:
 
   // The page's wishes, on what is sent already
   void ApplySendEncodings();
+
+  // Which of the encodings the library makes, smallest first as it wants them
+  // (indexes into mSimulcastEncodings), and with which numbers.
+  std::vector<size_t> StreamOrder(const VideoCodecConfig& aConfig) const;
+  std::vector<size_t> StreamsToSend(const VideoCodecConfig& aConfig,
+                                    const std::vector<size_t>& aOrder) const;
+  bool NumberStreams(const VideoCodecConfig& aConfig);
+  bool GiveSsrcs(const std::vector<unsigned int>& aWanted);
+  // Sizes and bit rates of the encodings, for pictures of one size
+  void LayOutStreams(const VideoCodecConfig& aConfig,
+                     unsigned short aWidth,
+                     unsigned short aHeight,
+                     webrtc::VideoCodec& aCodec);
 
   /**
    * Function to select and change the encoding frame rate based on incoming frame rate
@@ -398,6 +420,32 @@ private:
   Mutex mCodecMutex; // protects mCurrSendCodecConfig
   nsAutoPtr<VideoCodecConfig> mCurSendCodecConfig;
   bool mInReconfig;
+
+  std::vector<unsigned int> mLocalSsrcs; // as SetLocalSSRCs said (main thread)
+  std::vector<unsigned int> mStreamSsrcs; // as the library's streams have them
+  // The pictures that went out, by SSRC. (A thread of the library's counts.)
+  class SentFrames : public webrtc::FrameCountObserver
+  {
+  public:
+    SentFrames() : mMutex("VideoConduit sent frames") {}
+    void FrameCountUpdated(const webrtc::FrameCounts& aCounts,
+                           uint32_t aSsrc) override;
+    void Get(VideoStreamCounts* aCounts);
+  private:
+    struct Stream {
+      webrtc::FrameCounts counts;
+      std::deque<PRIntervalTime> last;   // of this last second
+    };
+    static void Forget(Stream& aStream, PRIntervalTime aNow);
+    Mutex mMutex;
+    std::map<uint32_t, Stream> mStreams;
+  };
+  Mutex mStreamsMutex; // what the statistics (STS thread) want to know of them:
+  std::vector<std::pair<unsigned int, std::string>> mStreamNames;
+  SentFrames mSentFrames;
+  // How far each has counted: an SSRC that begins anew somewhere else cannot be
+  // deciphered by the far side.
+  std::map<unsigned int, webrtc::RtpState> mSsrcStates;
 
   unsigned short mLastWidth;
   unsigned short mLastHeight;

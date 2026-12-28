@@ -248,9 +248,12 @@ TransceiverImpl::UpdateConduit()
     return NS_ERROR_FAILURE;
   }
 
-  // For now we only expect to have one ssrc per local track. It is set
-  // whether or not we send: receiver reports need one too.
-  if (!mConduit->SetLocalSSRC(mJsepTransceiver->mSendTrack.GetSsrcs().front())) {
+  // Set whether or not we send: receiver reports need one too. A picture sent in
+  // several sizes has one for each.
+  const std::vector<uint32_t>& ssrcs = mJsepTransceiver->mSendTrack.GetSsrcs();
+  if (IsVideo() ? !static_cast<VideoSessionConduit*>(mConduit.get())
+                       ->SetLocalSSRCs(ssrcs)
+                : !mConduit->SetLocalSSRC(ssrcs.front())) {
     MOZ_MTLOG(ML_ERROR, mPCHandle << "[" << mMid << "]: " << __FUNCTION__ <<
                         " SetLocalSSRC failed");
     return NS_ERROR_FAILURE;
@@ -507,6 +510,8 @@ TransceiverImpl::SyncWithJS(dom::RTCRtpTransceiver& aJsTransceiver,
         constraint.constraints.maxFps = std::max(
             1u, uint32_t(std::min(encoding.mMaxFramerate.Value(), 1000.0)));
       }
+      constraint.constraints.active =
+          !encoding.mActive.WasPassed() || encoding.mActive.Value();
       constraints.push_back(constraint);
     }
   }

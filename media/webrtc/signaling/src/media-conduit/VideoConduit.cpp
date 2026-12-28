@@ -78,6 +78,7 @@ WebrtcVideoConduit::WebrtcVideoConduit():
   mCapId(-1),
   mCodecMutex("VideoConduit codec db"),
   mInReconfig(false),
+  mStreamsMutex("VideoConduit streams"),
   mLastWidth(0), // forces a check for reconfig at start
   mLastHeight(0),
   mSendingWidth(0),
@@ -135,6 +136,125 @@ bool WebrtcVideoConduit::SetLocalSSRC(unsigned int ssrc)
     }
   }
   return true;
+}
+
+bool
+WebrtcVideoConduit::SetLocalSSRCs(const std::vector<unsigned int>& aSsrcs)
+{
+  MOZ_ASSERT(NS_IsMainThread());
+  mLocalSsrcs = aSsrcs;
+  if (aSsrcs.empty()) {
+    return false;
+  }
+  if (aSsrcs.size() > 1) {
+    return true;   // (NumberStreams, when it is known which is the smallest)
+  }
+  return mStreamSsrcs.empty() ? SetLocalSSRC(aSsrcs.front())
+                              : GiveSsrcs(aSsrcs);
+}
+
+std::vector<size_t>
+WebrtcVideoConduit::StreamOrder(const VideoCodecConfig& aConfig) const
+{
+  const auto& encodings = aConfig.mSimulcastEncodings;
+  std::vector<size_t> order;
+  for (size_t i = 0;
+       i < std::min(encodings.size(), size_t(webrtc::kMaxSimulcastStreams));
+       ++i) {
+    order.push_back(i);
+  }
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    return encodings[a].constraints.scaleDownBy >
+           encodings[b].constraints.scaleDownBy;
+  });
+  // Only VP8 is made in several sizes at once here (bug 1210175 for H.264).
+  // Another codec sends what would have been the largest.
+  if (order.size() > 1 && aConfig.mName != "VP8") {
+    order.erase(order.begin(), order.end() - 1);
+  }
+  return order;
+}
+
+std::vector<size_t>
+WebrtcVideoConduit::StreamsToSend(const VideoCodecConfig& aConfig,
+                                  const std::vector<size_t>& aOrder) const
+{
+  // What the page switched off at the large end is not even made: that is where
+  // the time goes. (A smaller one has to be made, for the larger ones build on
+  // it; it is then not sent, see LayOutStreams.)
+  std::vector<size_t> send(aOrder);
+  while (send.size() > 1 &&
+         !aConfig.mSimulcastEncodings[send.back()].constraints.active) {
+    send.pop_back();
+  }
+  if (send.size() == 1 && aConfig.mSimulcastEncodings.size() > 1 &&
+      aConfig.mName != "VP8") {
+    // One picture for all: as large as the largest that is wanted
+    for (size_t i = 0; i < aConfig.mSimulcastEncodings.size(); ++i) {
+      const EncodingConstraints& now =
+          aConfig.mSimulcastEncodings[send[0]].constraints;
+      const EncodingConstraints& other =
+          aConfig.mSimulcastEncodings[i].constraints;
+      if (other.active &&
+          (!now.active || other.scaleDownBy < now.scaleDownBy)) {
+        send[0] = i;
+      }
+    }
+  }
+  return send;
+}
+
+bool
+WebrtcVideoConduit::NumberStreams(const VideoCodecConfig& aConfig)
+{
+  MOZ_ASSERT(NS_IsMainThread());
+  if (mLocalSsrcs.size() < 2) {
+    return true;   // (SetLocalSSRC did it)
+  }
+  std::vector<unsigned int> wanted;
+  std::vector<std::pair<unsigned int, std::string>> names;
+  for (size_t i : StreamOrder(aConfig)) {
+    if (i < mLocalSsrcs.size()) {
+      wanted.push_back(mLocalSsrcs[i]);
+      names.push_back(
+          std::make_pair(mLocalSsrcs[i], aConfig.mSimulcastEncodings[i].rid));
+    }
+  }
+  {
+    MutexAutoLock lock(mStreamsMutex);
+    mStreamNames.swap(names);
+  }
+  return wanted.empty() || GiveSsrcs(wanted);
+}
+
+bool
+WebrtcVideoConduit::GiveSsrcs(const std::vector<unsigned int>& aWanted)
+{
+  if (aWanted == mStreamSsrcs) {
+    return true;
+  }
+
+  const bool wasTransmitting = mEngineTransmitting;
+  if (StopTransmitting() != kMediaConduitNoError) {
+    return false;
+  }
+  for (unsigned int ssrc : mStreamSsrcs) {
+    mSsrcStates[ssrc] = mPtrRTP->GetRtpStateForSsrc(mChannel, ssrc);
+  }
+  for (size_t i = 0; i < aWanted.size(); ++i) {
+    if (mPtrRTP->SetLocalSSRC(mChannel, aWanted[i],
+                              webrtc::kViEStreamTypeNormal, i)) {
+      return false;
+    }
+  }
+  for (unsigned int ssrc : aWanted) {
+    auto state = mSsrcStates.find(ssrc);
+    if (state != mSsrcStates.end()) {
+      mPtrRTP->SetRtpStateForSsrc(mChannel, ssrc, state->second);
+    }
+  }
+  mStreamSsrcs = aWanted;
+  return !wasTransmitting || StartTransmitting() == kMediaConduitNoError;
 }
 
 bool WebrtcVideoConduit::GetLocalSSRC(unsigned int* ssrc)
@@ -242,6 +362,74 @@ bool WebrtcVideoConduit::GetVideoCounts(bool aSending, VideoCounts* aCounts)
   aCounts->firs = asked.fir_packets;
   aCounts->plis = asked.pli_packets;
   return true;
+}
+
+void
+WebrtcVideoConduit::SentFrames::FrameCountUpdated(
+    const webrtc::FrameCounts& aCounts, uint32_t aSsrc)
+{
+  const PRIntervalTime now = PR_IntervalNow();
+  MutexAutoLock lock(mMutex);
+  Stream& stream = mStreams[aSsrc];
+  stream.counts = aCounts;
+  stream.last.push_back(now);
+  Forget(stream, now);
+}
+
+void
+WebrtcVideoConduit::SentFrames::Forget(Stream& aStream, PRIntervalTime aNow)
+{
+  // (the difference is right over the clock's turn as well)
+  while (!aStream.last.empty() &&
+         PRIntervalTime(aNow - aStream.last.front()) >
+             PR_MillisecondsToInterval(1000)) {
+    aStream.last.pop_front();
+  }
+}
+
+void
+WebrtcVideoConduit::SentFrames::Get(VideoStreamCounts* aCounts)
+{
+  MutexAutoLock lock(mMutex);
+  auto found = mStreams.find(aCounts->ssrc);
+  if (found == mStreams.end()) {
+    return;
+  }
+  Stream& stream = found->second;
+  Forget(stream, PR_IntervalNow());
+  aCounts->fps = stream.last.size();
+  aCounts->key_frames = stream.counts.key_frames;
+  aCounts->frames = stream.counts.key_frames + stream.counts.delta_frames;
+}
+
+std::vector<MediaSessionConduit::VideoStreamCounts>
+WebrtcVideoConduit::GetVideoStreamCounts()
+{
+  std::vector<VideoStreamCounts> all;
+  webrtc::VideoCodec codec;
+  if (!mEngineTransmitting || mPtrViECodec->GetSendCodec(mChannel, codec)) {
+    return all;
+  }
+  MutexAutoLock lock(mStreamsMutex);
+  if (mStreamNames.size() < 2) {
+    return all;
+  }
+  for (size_t i = 0; i < mStreamNames.size(); ++i) {
+    VideoStreamCounts one;
+    one.ssrc = mStreamNames[i].first;
+    one.rid = mStreamNames[i].second;
+    // (what is not made at the large end is not known to the coder at all)
+    if (i < codec.numberOfSimulcastStreams &&
+        (codec.numberOfSimulcastStreams == 1 ||
+         codec.simulcastStream[i].maxBitrate)) {
+      one.active = true;
+      one.width = codec.simulcastStream[i].width;
+      one.height = codec.simulcastStream[i].height;
+    }
+    mSentFrames.Get(&one);
+    all.push_back(one);
+  }
+  return all;
 }
 
 bool WebrtcVideoConduit::GetAVStats(int32_t* jitterBufferDelayMs,
@@ -461,6 +649,7 @@ WebrtcVideoConduit::Init()
                 mPtrViEBase->LastError());
     return kMediaConduitTransportRegistrationFail;
   }
+  mPtrRTP->RegisterSendFrameCountObserver(mChannel, &mSentFrames);
 
   if(mPtrViECapture->AllocateExternalCaptureDevice(mCapId,
                                                    mPtrExtCapture) == -1)
@@ -537,6 +726,9 @@ WebrtcVideoConduit::DeleteStreams()
   if(mPtrViENetwork)
   {
     mPtrViENetwork->DeregisterSendTransport(mChannel);
+  }
+  if (mPtrRTP) {
+    mPtrRTP->DeregisterSendFrameCountObserver(mChannel, &mSentFrames);
   }
 
   if(mPtrViEBase)
@@ -755,6 +947,10 @@ WebrtcVideoConduit::ConfigureSendMediaCodec(const VideoCodecConfig* codecConfig)
   }
   // Note: only for overriding parameters from GetCodec()!
   CodecConfigToWebRTCCodec(codecConfig, video_codec);
+  if (!NumberStreams(*codecConfig)) {
+    CSFLogError(logTag, "%s: the streams could not be numbered", __FUNCTION__);
+    return kMediaConduitUnknownError;
+  }
   if (mSendingWidth != 0) {
     // We're already in a call and are reconfiguring (perhaps due to
     // ReplaceTrack).  Set to match the last frame we sent.
@@ -771,6 +967,11 @@ WebrtcVideoConduit::ConfigureSendMediaCodec(const VideoCodecConfig* codecConfig)
     mSendingWidth = 0;
     mSendingHeight = 0;
     mSendingFramerate = video_codec.maxFramerate;
+  }
+  if (video_codec.numberOfSimulcastStreams > 1) {
+    // Several have to be of one shape, the last as large as the whole
+    LayOutStreams(*codecConfig, video_codec.width, video_codec.height,
+                  video_codec);
   }
 
   video_codec.mode = mCodecMode;
@@ -867,9 +1068,8 @@ WebrtcVideoConduit::ConfigureSendMediaCodec(const VideoCodecConfig* codecConfig)
     }
   }
 
-  bool remb_requested = codecConfig->RtcpFbRembIsSet();
-  mPtrRTP->SetRembStatus(mChannel, true, remb_requested);
-
+  // (Whether an estimate of ours goes the other way is settled with what is
+  // received; the far side's is heeded always.)
   return kMediaConduitNoError;
 }
 
@@ -1130,7 +1330,9 @@ WebrtcVideoConduit::ConfigureRecvMediaCodecs(
   // by now we should be successfully started the reception
   CSFLogDebug(logTag, "REMB enabled for video stream %s",
               (use_remb ? "yes" : "no"));
-  mPtrRTP->SetRembStatus(mChannel, use_remb, true);
+  // (With either of the two true the library sends its estimate, asked for or
+  // not.)
+  mPtrRTP->SetRembStatus(mChannel, use_remb, use_remb);
   return kMediaConduitNoError;
 }
 
@@ -1198,13 +1400,14 @@ WebrtcVideoConduit::SelectBitrates(unsigned short width,
   if (framerate >= 10) {
     out_min = out_min * (framerate/30);
     out_start = out_start * (framerate/30);
-    out_max = std::max((unsigned int)(out_max * (framerate/30)), cap);
+    out_max = MinIgnoreZero((unsigned int)(out_max * (framerate/30)), cap);
   } else {
     // At low framerates, don't reduce bandwidth as much - cut slope to 1/2.
     // Mostly this would be ultra-low-light situations/mobile or screensharing.
     out_min = out_min * ((10-(framerate/2))/30);
     out_start = out_start * ((10-(framerate/2))/30);
-    out_max = std::max((unsigned int)(out_max * ((10-(framerate/2))/30)), cap);
+    out_max = MinIgnoreZero(
+        (unsigned int)(out_max * ((10-(framerate/2))/30)), cap);
   }
 
   if (mMinBitrate && mMinBitrate > out_min) {
@@ -1227,26 +1430,23 @@ WebrtcVideoConduit::SelectBitrates(unsigned short width,
   }
 }
 
-static void ConstrainPreservingAspectRatioExact(uint32_t max_fs,
-                                                unsigned short* width,
-                                                unsigned short* height)
+// webrtc.org's coder makes several sizes at once only of exactly one shape: both
+// sides divided by a number that divides both. 640x480 / 3 = 160x120.
+static void ScaleDownExactly(double scale,
+                             unsigned short* width,
+                             unsigned short* height)
 {
-  // We could try to pick a better starting divisor, but it won't make any real
-  // performance difference.
-  for (size_t d = 1; d < std::min(*width, *height); ++d) {
-    if ((*width % d) || (*height % d)) {
-      continue; // Not divisible
-    }
-
-    if (((*width) * (*height))/(d*d) <= max_fs) {
-      *width /= d;
-      *height /= d;
-      return;
+  unsigned int best = 1;
+  for (unsigned int d = 1; d < std::min(*width, *height) / 2u; ++d) {
+    if (*width % d == 0 && *height % d == 0) {
+      best = d;
+      if (d >= scale) {
+        break;
+      }
     }
   }
-
-  *width = 0;
-  *height = 0;
+  *width /= best;
+  *height /= best;
 }
 
 static void ConstrainPreservingAspectRatio(uint16_t max_width,
@@ -1436,6 +1636,126 @@ WebrtcVideoConduit::ApplySendEncodings()
   }
 }
 
+void
+WebrtcVideoConduit::LayOutStreams(const VideoCodecConfig& aConfig,
+                                  unsigned short aWidth,
+                                  unsigned short aHeight,
+                                  webrtc::VideoCodec& aCodec)
+{
+  const std::vector<size_t> send =
+      StreamsToSend(aConfig, StreamOrder(aConfig));
+  const size_t count = send.size();
+  aCodec.numberOfSimulcastStreams = count;
+  if (count > 1) {
+    // So that halves of halves come out even
+    const unsigned short even = (1 << (count - 1)) - 1;
+    if (aWidth > even && aHeight > even) {
+      aWidth &= ~even;
+      aHeight &= ~even;
+    }
+  }
+  aCodec.width = aWidth;
+  aCodec.height = aHeight;
+  SelectBitrates(aWidth, aHeight, 0,
+                 mLastFramerateTenths,
+                 aCodec.minBitrate,
+                 aCodec.startBitrate,
+                 aCodec.maxBitrate);
+  if (!count) {
+    return;
+  }
+
+  // The smallest is sent whatever the way there bears; the others when it bears
+  // them as well (see the coder's GetStreamBitrate).
+  unsigned int smallestMin = 0;
+  unsigned int smallestStart = 0;
+  unsigned int allStart = 0;
+  unsigned int allMax = 0;
+  uint32_t maxFps = 0;
+  bool capped = true;
+
+  for (size_t i = count; i > 0; --i) {
+    const VideoCodecConfig::SimulcastEncoding& encoding =
+        aConfig.mSimulcastEncodings[send[i - 1]];
+    const EncodingConstraints& wish = encoding.constraints;
+    webrtc::SimulcastStream& stream(aCodec.simulcastStream[i - 1]);
+    memset(&stream, 0, sizeof(stream));
+    stream.numberOfTemporalLayers = 1;
+    stream.qpMax = aCodec.qpMax;
+    strncpy(stream.rid, encoding.rid.c_str(), sizeof(stream.rid) - 1);
+    stream.rid[sizeof(stream.rid) - 1] = 0;
+    stream.jsMaxBitrate = wish.maxBr / 1000;
+    stream.jsScaleDownBy = wish.scaleDownBy;
+    MOZ_ASSERT(stream.jsScaleDownBy >= 1.0);
+
+    stream.width = aWidth;
+    stream.height = aHeight;
+    if (stream.jsScaleDownBy > 1.0) {
+      if (count == 1) {
+        // Use less strict scaling in unicast. That way 320x240 / 3 = 106x79.
+        ConstrainPreservingAspectRatio(uint32_t(aWidth / stream.jsScaleDownBy),
+                                       uint32_t(aHeight / stream.jsScaleDownBy),
+                                       &stream.width, &stream.height);
+      } else {
+        ScaleDownExactly(stream.jsScaleDownBy, &stream.width, &stream.height);
+      }
+    }
+    // webrtc.org expects the last, highest fidelity, simulcast stream to
+    // always have the same resolution as the codec
+    if (i == count) {
+      aCodec.width = stream.width;
+      aCodec.height = stream.height;
+    }
+    if (count > 1 && !wish.active) {
+      continue;   // no bits, and the coder sends nothing of it
+    }
+
+    // Give each layer default appropriate bandwidth limits based on the
+    // resolution/framerate of that layer
+    // TODO: If two layers are similar, only alloc bits to one (Bug 1249859)
+    SelectBitrates(stream.width, stream.height,
+                   MinIgnoreZero(stream.jsMaxBitrate, aCodec.maxBitrate),
+                   mLastFramerateTenths,
+                   stream.minBitrate,
+                   stream.targetBitrate,
+                   stream.maxBitrate);
+    stream.targetBitrate = std::min(stream.targetBitrate, stream.maxBitrate);
+    stream.minBitrate = std::min(stream.minBitrate, stream.maxBitrate);
+
+    smallestMin = MinIgnoreZero(stream.minBitrate, smallestMin);
+    smallestStart = MinIgnoreZero(stream.targetBitrate, smallestStart);
+    // A smaller one is given its target where the next is sent too, and the
+    // largest is begun with its least.
+    allStart += allMax ? stream.targetBitrate : stream.minBitrate;
+    allMax += allMax ? stream.targetBitrate : stream.maxBitrate;
+    capped = capped && wish.maxFps;
+    maxFps = std::max(maxFps, wish.maxFps);
+  }
+
+  // As many pictures a second as the one that wants most
+  if (capped && maxFps && maxFps < aCodec.maxFramerate) {
+    aCodec.maxFramerate = maxFps;
+  }
+
+  if (count == 1) {
+    aCodec.minBitrate = std::max(smallestMin, aCodec.minBitrate);
+    aCodec.maxBitrate = std::min(allMax, aCodec.maxBitrate);
+    aCodec.startBitrate = std::max(aCodec.minBitrate,
+                                   std::min(smallestStart, aCodec.maxBitrate));
+  } else {
+    // Begin with all of them: a call server shows the large one to whoever
+    // looks at the speaker, and the way's estimate grows by a few percent a
+    // second only.
+    aCodec.minBitrate =
+        std::max(smallestMin, (unsigned int)webrtc::kViEMinCodecBitrate);
+    aCodec.maxBitrate = std::max(allMax, aCodec.minBitrate);
+    aCodec.startBitrate = std::max(aCodec.minBitrate,
+                                   std::min(std::max(allStart,
+                                                     aCodec.startBitrate),
+                                            aCodec.maxBitrate));
+  }
+}
+
 nsresult
 WebrtcVideoConduit::ReconfigureSendCodec(unsigned short width,
                                          unsigned short height,
@@ -1462,91 +1782,11 @@ WebrtcVideoConduit::ReconfigureSendCodec(unsigned short width,
     vie_codec.ridId = mRtpStreamIdExtId;
   }
 
-  vie_codec.width = width;
-  vie_codec.height = height;
+  if (!mCurSendCodecConfig || !NumberStreams(*mCurSendCodecConfig)) {
+    return NS_ERROR_FAILURE;
+  }
   vie_codec.maxFramerate = mSendingFramerate;
-  SelectBitrates(vie_codec.width, vie_codec.height, 0,
-                 mLastFramerateTenths,
-                 vie_codec.minBitrate,
-                 vie_codec.startBitrate,
-                 vie_codec.maxBitrate);
-
-  // These are based on lowest-fidelity, because if there is insufficient
-  // bandwidth for all streams, only the lowest fidelity one will be sent.
-  uint32_t minMinBitrate = 0;
-  uint32_t minStartBitrate = 0;
-  // Total for all simulcast streams.
-  uint32_t totalMaxBitrate = 0;
-
-  // The page's wishes as they are now (see SetSendEncodings), the other way
-  // round than here. As many pictures a second as the one that wants most.
-  const size_t wishes =
-      mCurSendCodecConfig ? mCurSendCodecConfig->mSimulcastEncodings.size() : 0;
-  if (wishes && wishes == vie_codec.numberOfSimulcastStreams) {
-    uint32_t maxFps = 0;
-    bool capped = true;
-    for (size_t i = 0; i < wishes; ++i) {
-      const EncodingConstraints& wish =
-          mCurSendCodecConfig->mSimulcastEncodings[i].constraints;
-      webrtc::SimulcastStream& stream =
-          vie_codec.simulcastStream[wishes - i - 1];
-      stream.jsMaxBitrate = wish.maxBr / 1000;
-      stream.jsScaleDownBy = wish.scaleDownBy;
-      capped = capped && wish.maxFps;
-      maxFps = std::max(maxFps, wish.maxFps);
-    }
-    if (capped && maxFps < vie_codec.maxFramerate) {
-      vie_codec.maxFramerate = maxFps;
-    }
-  }
-
-  for (size_t i = vie_codec.numberOfSimulcastStreams; i > 0; --i) {
-    webrtc::SimulcastStream& stream(vie_codec.simulcastStream[i - 1]);
-    stream.width = width;
-    stream.height = height;
-    MOZ_ASSERT(stream.jsScaleDownBy >= 1.0);
-    uint32_t new_width = uint32_t(width / stream.jsScaleDownBy);
-    uint32_t new_height = uint32_t(height / stream.jsScaleDownBy);
-    // TODO: If two layers are similar, only alloc bits to one (Bug 1249859)
-    if (new_width != width || new_height != height) {
-      if (vie_codec.numberOfSimulcastStreams == 1) {
-        // Use less strict scaling in unicast. That way 320x240 / 3 = 106x79.
-        ConstrainPreservingAspectRatio(new_width, new_height,
-                                       &stream.width, &stream.height);
-      } else {
-        // webrtc.org supposedly won't tolerate simulcast unless every stream
-        // is exactly the same aspect ratio. 320x240 / 3 = 80x60.
-        ConstrainPreservingAspectRatioExact(new_width*new_height,
-                                            &stream.width, &stream.height);
-      }
-    }
-    // Give each layer default appropriate bandwidth limits based on the
-    // resolution/framerate of that layer
-    SelectBitrates(stream.width, stream.height,
-                   MinIgnoreZero(stream.jsMaxBitrate, vie_codec.maxBitrate),
-                   mLastFramerateTenths,
-                   stream.minBitrate,
-                   stream.targetBitrate,
-                   stream.maxBitrate);
-
-    // webrtc.org expects the last, highest fidelity, simulcast stream to
-    // always have the same resolution as vie_codec
-    // Also set the least user-constrained of the stream bitrates on vie_codec.
-    if (i == vie_codec.numberOfSimulcastStreams) {
-      vie_codec.width = stream.width;
-      vie_codec.height = stream.height;
-    }
-    minMinBitrate = MinIgnoreZero(stream.minBitrate, minMinBitrate);
-    minStartBitrate = MinIgnoreZero(stream.targetBitrate, minStartBitrate);
-    totalMaxBitrate += stream.maxBitrate;
-  }
-  if (vie_codec.numberOfSimulcastStreams != 0) {
-    vie_codec.minBitrate = std::max(minMinBitrate, vie_codec.minBitrate);
-    vie_codec.maxBitrate = std::min(totalMaxBitrate, vie_codec.maxBitrate);
-    vie_codec.startBitrate = std::max(vie_codec.minBitrate,
-                                      std::min(minStartBitrate,
-                                               vie_codec.maxBitrate));
-  }
+  LayOutStreams(*mCurSendCodecConfig, width, height, vie_codec);
   vie_codec.mode = mCodecMode;
   if ((err = mPtrViECodec->SetSendCodec(mChannel, vie_codec)) != 0)
   {
@@ -2085,11 +2325,12 @@ WebrtcVideoConduit::CodecConfigToWebRTCCodec(const VideoCodecConfig* codecInfo,
     cinst.codecSpecific.H264.ppsLen = 0;
   }
   // Init mSimulcastEncodings always since they hold info from setParameters.
-  // TODO(bug 1210175): H264 doesn't support simulcast yet.
-  size_t numberOfSimulcastEncodings = std::min(codecInfo->mSimulcastEncodings.size(), (size_t)webrtc::kMaxSimulcastStreams);
+  const std::vector<size_t> send =
+      StreamsToSend(*codecInfo, StreamOrder(*codecInfo));
+  size_t numberOfSimulcastEncodings = send.size();
   for (size_t i = 0; i < numberOfSimulcastEncodings; ++i) {
     const VideoCodecConfig::SimulcastEncoding& encoding =
-      codecInfo->mSimulcastEncodings[i];
+      codecInfo->mSimulcastEncodings[send[i]];
     // Make sure the constraints on the whole stream are reflected.
     webrtc::SimulcastStream stream;
     memset(&stream, 0, sizeof(stream));
@@ -2129,9 +2370,8 @@ WebrtcVideoConduit::CodecConfigToWebRTCCodec(const VideoCodecConfig* codecInfo,
                      stream.targetBitrate,
                      stream.maxBitrate);
     }
-    // webrtc.org expects simulcast streams to be ordered by increasing
-    // fidelity, our jsep code does the opposite.
-    cinst.simulcastStream[numberOfSimulcastEncodings-i-1] = stream;
+    // (smallest first, as webrtc.org expects them)
+    cinst.simulcastStream[i] = stream;
   }
 
   cinst.numberOfSimulcastStreams = numberOfSimulcastEncodings;

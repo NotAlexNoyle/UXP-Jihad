@@ -1027,7 +1027,8 @@ void MediaPipeline::RtpPacketReceived(TransportLayer *layer,
   }
 
   webrtc::RTPHeader header;
-  if (!rtp_parser_->Parse(data, len, &header)) {
+  // (still encrypted: one padded packet in twelve looked broken, and was lost)
+  if (!rtp_parser_->Parse(data, len, &header, true)) {
     return;
   }
 
@@ -1687,6 +1688,16 @@ nsresult MediaPipeline::PipelineTransport::SendRtpRtcpPacket_s(
     counts.payload_bytes += data->len() - head;
     counts.payload_type = data->len() < 2 ? -1 : p[1] & 0x7f;
     counts.last_packet = JihadNowMs();
+    if (data->len() >= 12) {
+      const uint32_t ssrc = uint32_t(p[8]) << 24 | uint32_t(p[9]) << 16 |
+                            uint32_t(p[10]) << 8 | uint32_t(p[11]);
+      MediaPipeline::RtpCounts& own = pipeline_->rtp_counts_by_ssrc_[ssrc];
+      own.header_bytes += head;
+      own.payload_bytes += data->len() - head;
+      own.payload_type = counts.payload_type;
+      own.last_packet = counts.last_packet;
+      own.packets++;
+    }
     res = transport.send_srtp_->ProtectRtp(data->data(),
                                            data->len(),
                                            data->capacity(),

@@ -104,6 +104,12 @@ interface RTCRtpSender {
   // What holds now, for the transceiver (getParameters is a page's: it begins a change)
   [ChromeOnly]
   RTCRtpParameters getCurrentParameters();
+  // How many pictures it makes, agreed on by a description: |type| "offer",
+  // "answer" or "rollback"; the names the far side takes, and those our own
+  // answer says (none where the answer was theirs). True: something changed.
+  [ChromeOnly]
+  boolean agreeEncodings(DOMString type, sequence<DOMString> wanted,
+                         sequence<DOMString>? said);
   [ChromeOnly]
   void setStreams(sequence<MediaStream> streams);
   [ChromeOnly]

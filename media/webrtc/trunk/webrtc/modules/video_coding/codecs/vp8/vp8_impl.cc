@@ -269,6 +269,12 @@ int VP8EncoderImpl::SetRates(uint32_t new_bitrate_kbit,
 int VP8EncoderImpl::GetStreamBitrate(int stream_idx,
                                              uint32_t new_bitrate_kbit,
                                              bool* send_stream) const {
+  if (codec_.numberOfSimulcastStreams > 1 &&
+      codec_.simulcastStream[stream_idx].maxBitrate == 0) {
+    // Switched off by the page: made, for the larger ones to build on.
+    *send_stream = false;
+    return 0;
+  }
   // The bitrate needed to start sending this stream is given by the
   // minimum bitrate allowed for encoding this stream, plus the sum target
   // rates of all lower streams.

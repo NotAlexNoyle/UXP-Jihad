@@ -56,7 +56,8 @@ function convertToRTCStatsReport(dict, call, selector) {
   let rtp = (stat, sending) => {
     let { level, mediaType: kind, isRemote } = stat;
     let { mid, transceiver, transport: at = level } = sections[level] || {};
-    let own = (sending ? "outbound-rtp_" : "inbound-rtp_") + kind + "_" + level;
+    let own = (sending ? "outbound-rtp_" : "inbound-rtp_") + kind + "_" + level +
+      (stat.rid ? "_" + stat.rid : "");
     let common = {
       ssrc: stat.ssrc === undefined ? undefined : +stat.ssrc,
       kind, mediaType: kind, transportId: transport(at)
@@ -64,7 +65,8 @@ function convertToRTCStatsReport(dict, call, selector) {
     if (isRemote) {
       common.localId = own;
       return { id: "remote-" + (sending ? "inbound-rtp_" : "outbound-rtp_") +
-                   kind + "_" + level, own, common };
+                   kind + "_" + level + (stat.rid ? "_" + stat.rid : ""),
+               own, common };
     }
     common.mid = mid;
     if (transceiver) {
@@ -125,6 +127,8 @@ function convertToRTCStatsReport(dict, call, selector) {
     }
     add("outbound-rtp", id, Object.assign(common, {
       mediaSourceId: track ? "media-source_" + track.id : undefined,
+      rid: stat.rid,
+      active: stat.active,
       packetsSent: stat.packetsSent,
       bytesSent: stat.payloadBytes,
       headerBytesSent: stat.headerBytes,

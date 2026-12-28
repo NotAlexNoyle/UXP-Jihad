@@ -359,8 +359,9 @@ int32_t ViEChannel::SetSendCodec(const VideoCodec& video_codec,
     return -1;
   }
   // Update the RTP module with the settings.
-  // Stop and Start the RTP module -> trigger new SSRC, if an SSRC hasn't been
-  // set explicitly.
+  // (The modules were stopped and started here to have a new SSRC where none had
+  // been set explicitly. WebrtcVideoConduit always sets them, and a stop says
+  // goodbye to the far side (RTCP BYE) in the middle of the stream.)
   bool restart_rtp = false;
   bool router_was_active = send_payload_router_->active();
   send_payload_router_->set_active(false);
@@ -373,11 +374,9 @@ int32_t ViEChannel::SetSendCodec(const VideoCodec& video_codec,
 
   if (rtp_rtcp_->Sending()) {
     restart_rtp = true;
-    rtp_rtcp_->SetSendingStatus(false);
     int i = 0;
     for (std::list<RtpRtcp*>::iterator it = simulcast_rtp_rtcp_.begin();
          it != simulcast_rtp_rtcp_.end(); ++it, ++i) {
-      (*it)->SetSendingStatus(false);
       (*it)->SetSendingMediaStatus(false);
       if (video_codec.simulcastStream[i].rid[0] != 0) {
         (*it)->RegisterSendRtpHeaderExtension(
@@ -579,7 +578,6 @@ int32_t ViEChannel::SetSendCodec(const VideoCodec& video_codec,
       return -1;
     }
     if (restart_rtp) {
-      rtp_rtcp_->SetSendingStatus(true);
       for (std::list<RtpRtcp*>::iterator it = simulcast_rtp_rtcp_.begin();
            it != simulcast_rtp_rtcp_.end(); ++it) {
         (*it)->SetSendingStatus(true);

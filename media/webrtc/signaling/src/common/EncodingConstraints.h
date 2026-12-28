@@ -23,7 +23,8 @@ public:
     maxMbps(0),
     maxCpb(0),
     maxDpb(0),
-    scaleDownBy(1.0)
+    scaleDownBy(1.0),
+    active(true)
   {}
 
   bool operator==(const EncodingConstraints& constraints) const
@@ -38,7 +39,8 @@ public:
       maxMbps == constraints.maxMbps &&
       maxCpb == constraints.maxCpb &&
       maxDpb == constraints.maxDpb &&
-      scaleDownBy == constraints.scaleDownBy;
+      scaleDownBy == constraints.scaleDownBy &&
+      active == constraints.active;
   }
 
   uint32_t maxWidth;
@@ -51,6 +53,7 @@ public:
   uint32_t maxCpb; // coded picture buffer size
   uint32_t maxDpb; // decoded picture buffer size
   double scaleDownBy; // To preserve resolution
+  bool active; // One of several pictures may be switched off by itself
 };
 } // namespace mozilla
 

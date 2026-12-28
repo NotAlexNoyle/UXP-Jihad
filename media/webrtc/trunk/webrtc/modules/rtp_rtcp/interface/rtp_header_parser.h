@@ -29,9 +29,12 @@ class RtpHeaderParser {
   // success, false otherwise.
   // This method is thread-safe in the sense that it can parse multiple packets
   // at once.
+  // Of an |encrypted| packet only the head can be read: how much padding there
+  // is stands in the last byte, and that is one of the signature's by then.
   virtual bool Parse(const uint8_t* packet,
                      size_t length,
-                     RTPHeader* header) const = 0;
+                     RTPHeader* header,
+                     bool encrypted = false) const = 0;
 
   // Registers an RTP header extension and binds it to |id|.
   virtual bool RegisterRtpHeaderExtension(RTPExtensionType type,

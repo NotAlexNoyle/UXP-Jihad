@@ -250,7 +250,8 @@ bool RtpHeaderParser::ParseRtcp(RTPHeader* header) const {
 }
 
 bool RtpHeaderParser::Parse(RTPHeader& header,
-                            RtpHeaderExtensionMap* ptrExtensionMap) const {
+                            RtpHeaderExtensionMap* ptrExtensionMap,
+                            bool encrypted) const {
   const ptrdiff_t length = _ptrRTPDataEnd - _ptrRTPDataBegin;
   if (length < kRtpMinParseLength) {
     return false;
@@ -288,7 +289,7 @@ bool RtpHeaderParser::Parse(RTPHeader& header,
   header.timestamp      = RTPTimestamp;
   header.ssrc           = SSRC;
   header.numCSRCs       = CC;
-  header.paddingLength  = P ? *(_ptrRTPDataEnd - 1) : 0;
+  header.paddingLength  = P && !encrypted ? *(_ptrRTPDataEnd - 1) : 0;
 
   // 12 == sizeof(RFC rtp header) == kRtpMinParseLength, each CSRC=4 bytes
   header.headerLength   = 12 + (CC * 4);
