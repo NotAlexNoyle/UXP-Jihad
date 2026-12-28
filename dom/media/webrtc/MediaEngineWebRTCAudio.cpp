@@ -473,7 +473,6 @@ nsresult
 MediaEngineWebRTCMicrophoneSource::Stop(SourceMediaStream *aSource, TrackID aID)
 {
   AssertIsOnOwningThread();
-  bool away;
   {
     MonitorAutoLock lock(mMonitor);
 
@@ -485,14 +484,11 @@ MediaEngineWebRTCMicrophoneSource::Stop(SourceMediaStream *aSource, TrackID aID)
     mSources.RemoveElementAt(sourceIndex);
     mPrincipalHandles.RemoveElementAt(sourceIndex);
     MOZ_ASSERT(mSources.Length() == mPrincipalHandles.Length());
-    away = mAwaySources.RemoveElement(aSource);   // its recording has ended already
 
     aSource->EndTrack(aID);
 
     if (!mSources.IsEmpty()) {
-      if (!away) {
-        mAudioInput->StopRecording(aSource);
-      }
+      mAudioInput->StopRecording(aSource);
       return NS_OK;
     }
     if (mState != kStarted) {
@@ -510,9 +506,7 @@ MediaEngineWebRTCMicrophoneSource::Stop(SourceMediaStream *aSource, TrackID aID)
     mListener = nullptr;
   }
 
-  if (!away) {
-    mAudioInput->StopRecording(aSource);
-  }
+  mAudioInput->StopRecording(aSource);
 
   mVoERender->DeRegisterExternalMediaProcessing(mChannel, webrtc::kRecordingPerChannel);
 
@@ -521,33 +515,6 @@ MediaEngineWebRTCMicrophoneSource::Stop(SourceMediaStream *aSource, TrackID aID)
   }
   if (mVoEBase->StopReceive(mChannel)) {
     return NS_ERROR_FAILURE;
-  }
-  return NS_OK;
-}
-
-nsresult
-MediaEngineWebRTCMicrophoneSource::SetAway(SourceMediaStream *aSource,
-                                           TrackID aID, bool aAway)
-{
-  AssertIsOnOwningThread();
-  {
-    MonitorAutoLock lock(mMonitor);
-    if (mState != kStarted ||
-        mSources.IndexOf(aSource) == mSources.NoIndex ||
-        mAwaySources.Contains(aSource) == aAway) {
-      return NS_OK;
-    }
-    if (aAway) {
-      mAwaySources.AppendElement(aSource);
-    } else {
-      mAwaySources.RemoveElement(aSource);
-    }
-  }
-  // The graph closes the input with its last recording and opens it again.
-  if (aAway) {
-    mAudioInput->StopRecording(aSource);
-  } else {
-    mAudioInput->StartRecording(aSource, mListener);
   }
   return NS_OK;
 }
@@ -561,19 +528,6 @@ MediaEngineWebRTCMicrophoneSource::NotifyPull(MediaStreamGraph *aGraph,
 {
   // Ignore - we push audio data
   LOG_FRAMES(("NotifyPull, desired = %ld", (int64_t) aDesiredTime));
-
-  // Nobody pushes for a page out of view: silence, or its track would stand.
-  MonitorAutoLock lock(mMonitor);
-  if (mState != kStarted || !mAwaySources.Contains(aSource)) {
-    return;
-  }
-  StreamTime delta = aDesiredTime - aSource->GetEndOfAppendedData(aID);
-  if (delta > 0) {
-    AudioSegment segment;
-    // the track's rate is the graph's (Start), or the segment is made longer than asked
-    segment.AppendNullData(aSource->TimeToTicksRoundUp(mSampleFrequency, delta));
-    aSource->AppendToTrack(aID, &segment);
-  }
 }
 
 void
@@ -628,7 +582,7 @@ MediaEngineWebRTCMicrophoneSource::InsertInGraph(const T* aBuffer,
 
   size_t len = mSources.Length();
   for (size_t i = 0; i < len; i++) {
-    if (!mSources[i] || mAwaySources.Contains(mSources[i].get())) {
+    if (!mSources[i]) {
       continue;
     }
     RefPtr<SharedBuffer> buffer =

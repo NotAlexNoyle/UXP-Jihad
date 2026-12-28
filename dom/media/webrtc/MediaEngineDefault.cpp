@@ -480,14 +480,6 @@ MediaEngineDefaultAudioSource::Stop(SourceMediaStream *aSource, TrackID aID)
 }
 
 nsresult
-MediaEngineDefaultAudioSource::SetAway(SourceMediaStream* aSource, TrackID aID,
-                                       bool aAway)
-{
-  mAway = aAway;
-  return NS_OK;
-}
-
-nsresult
 MediaEngineDefaultAudioSource::Restart(AllocationHandle* aHandle,
                                        const dom::MediaTrackConstraints& aConstraints,
                                        const MediaEnginePrefs &aPrefs,
@@ -524,11 +516,7 @@ MediaEngineDefaultAudioSource::NotifyPull(MediaStreamGraph* aGraph,
   TrackTicks desired = aSource->TimeToTicksRoundUp(AUDIO_RATE, aDesiredTime);
   TrackTicks delta = desired - mLastNotify;
   mLastNotify += delta;
-  if (mAway) {
-    segment.AppendNullData(delta);
-  } else {
-    AppendToSegment(segment, delta, aPrincipalHandle);
-  }
+  AppendToSegment(segment, delta, aPrincipalHandle);
   aSource->AppendToTrack(mTrackID, &segment);
 }
 

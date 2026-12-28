@@ -220,7 +220,7 @@ public:
 
   void StopSharing();
 
-  // The page went out of view, or came back: its devices rest meanwhile.
+  // The page went out of view, or came back: its camera rests meanwhile.
   void SetAway(bool aAway);
   void SendAway();
   bool IsAway() const { return mAway; }
@@ -573,9 +573,6 @@ public:
       case MEDIA_AWAY:
         {
           NS_ASSERTION(!NS_IsMainThread(), "Never call on main thread");
-          if (mAudioDevice) {
-            mAudioDevice->GetSource()->SetAway(source, kAudioTrack, mBool);
-          }
           if (mVideoDevice) {
             mVideoDevice->GetSource()->SetAway(source, kVideoTrack, mBool);
           }
@@ -3321,7 +3318,7 @@ GetUserMediaCallbackMediaStreamListener::SendAway()
   RefPtr<MediaOperationTask> mediaOperation =
     new MediaOperationTask(MEDIA_AWAY,
                            this, nullptr, nullptr,
-                           !mAudioStopped ? mAudioDevice.get() : nullptr,
+                           nullptr,
                            !mVideoStopped ? mVideoDevice.get() : nullptr,
                            mAway, mWindowID, nullptr);
   MediaManager::PostTask(mediaOperation.forget());

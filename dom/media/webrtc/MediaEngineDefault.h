@@ -11,7 +11,6 @@
 #include "nsCOMPtr.h"
 #include "DOMMediaStream.h"
 #include "nsComponentManagerUtils.h"
-#include "mozilla/Atomics.h"
 #include "mozilla/Monitor.h"
 
 #include "VideoUtils.h"
@@ -130,7 +129,6 @@ public:
   nsresult Deallocate(AllocationHandle* aHandle) override;
   nsresult Start(SourceMediaStream*, TrackID, const PrincipalHandle&) override;
   nsresult Stop(SourceMediaStream*, TrackID) override;
-  nsresult SetAway(SourceMediaStream*, TrackID, bool) override;
   nsresult Restart(AllocationHandle* aHandle,
                    const dom::MediaTrackConstraints& aConstraints,
                    const MediaEnginePrefs &aPrefs,
@@ -180,7 +178,6 @@ protected:
 
   TrackID mTrackID;
 
-  Atomic<bool> mAway{false}; // its page is out of view
   TrackTicks mLastNotify; // Accessed in ::Start(), then on NotifyPull (from MSG thread)
 
   // Created on Allocate, then accessed from NotifyPull (MSG thread)

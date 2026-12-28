@@ -285,8 +285,9 @@ public:
   virtual nsresult Stop(SourceMediaStream *aSource, TrackID aID) = 0;
 
   /* The page that has this stream went out of view (true) or came back
-   * (false). Meanwhile the stream gets silence or black from NotifyPull, its
-   * track lives on, and the device rests while no stream in view has it. */
+   * (false). A camera's stream meanwhile gets black from NotifyPull, its track
+   * lives on, and the camera rests while no stream in view has it. A
+   * microphone goes on (Jihad's owner, 2026-12-27). */
   virtual nsresult SetAway(SourceMediaStream* aSource, TrackID aID, bool aAway)
   {
     return NS_OK;

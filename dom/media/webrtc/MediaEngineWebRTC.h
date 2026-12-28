@@ -434,7 +434,6 @@ public:
                  TrackID aID,
                  const PrincipalHandle& aPrincipalHandle) override;
   nsresult Stop(SourceMediaStream* aSource, TrackID aID) override;
-  nsresult SetAway(SourceMediaStream* aSource, TrackID aID, bool aAway) override;
   nsresult Restart(AllocationHandle* aHandle,
                    const dom::MediaTrackConstraints& aConstraints,
                    const MediaEnginePrefs &aPrefs,
@@ -543,7 +542,6 @@ private:
   Monitor mMonitor;
   nsTArray<RefPtr<SourceMediaStream>> mSources;
   nsTArray<PrincipalHandle> mPrincipalHandles; // Maps to mSources.
-  nsTArray<SourceMediaStream*> mAwaySources; // Those whose pages are out of view: compared, never used.
 
   int mCapIndex;
   int mChannel;
