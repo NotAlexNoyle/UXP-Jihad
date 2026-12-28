@@ -401,6 +401,7 @@ class RTCPeerConnection {
     // Used to fire onaddstream, remove when we don't do that anymore.
     this._newStreams = [];
     this._transceivers = [];
+    this._takenBack = [];
 
     this._pc = null;
     this._closed = false;
@@ -1473,6 +1474,13 @@ class RTCPeerConnection {
   // an offer that was taken back go.
   _takeOver() {
     this._syncTransceivers();
+    for (let t of this._transceivers.filter(t => t.shouldRemove)) {
+      // Their tracks leave the streams they were put in, too (when the rest of
+      // the description has been taken in: _processTrackAdditionsAndRemovals).
+      t.receiver.setStreamIds([]);
+      t.receiver.setRemoteSendBit(false);
+      this._takenBack.push(t);
+    }
     this._transceivers = this._transceivers.filter(t => !t.shouldRemove);
   }
 
@@ -1511,7 +1519,8 @@ class RTCPeerConnection {
       trackEvents: []
     };
 
-    for (let transceiver of this._transceivers) {
+    for (let transceiver of [...this._takenBack.splice(0),
+                             ...this._transceivers]) {
       transceiver.receiver.processTrackAdditionsAndRemovals(transceiver,
                                                             postProcessing);
     }

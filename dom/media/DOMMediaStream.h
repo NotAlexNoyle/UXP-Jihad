@@ -378,6 +378,8 @@ public:
   bool Active() const;
 
   IMPL_EVENT_HANDLER(addtrack)
+  // (fired by PeerConnection.js, when the far side takes a track away)
+  IMPL_EVENT_HANDLER(removetrack)
 
   // NON-WebIDL
 
