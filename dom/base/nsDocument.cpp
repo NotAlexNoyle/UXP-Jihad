@@ -12029,7 +12029,11 @@ nsDocument::UpdateIntersectionObservations()
 void
 nsDocument::ScheduleIntersectionObserverNotification()
 {
-  if (mIntersectionObservers.IsEmpty()) {
+  bool pending = false;
+  for (auto iter = mIntersectionObservers.Iter(); !iter.Done(); iter.Next()) {
+    pending = pending || iter.Get()->GetKey()->HasQueuedEntries();
+  }
+  if (!pending) {
     return;
   }
 

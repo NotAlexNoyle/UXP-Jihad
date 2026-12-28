@@ -164,6 +164,7 @@ public:
   bool SetRootMargin(const nsAString& aString);
 
   void Update(nsIDocument* aDocument, DOMHighResTimeStamp time);
+  bool HasQueuedEntries() const { return !mQueuedEntries.IsEmpty(); }
   void Notify();
 
 protected:

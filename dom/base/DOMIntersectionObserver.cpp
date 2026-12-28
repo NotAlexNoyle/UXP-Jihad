@@ -9,6 +9,8 @@
 #include "nsIFrame.h"
 #include "nsContentUtils.h"
 #include "nsLayoutUtils.h"
+#include "nsIPresShell.h"
+#include "nsRefreshDriver.h"
 
 namespace mozilla {
 namespace dom {
@@ -164,6 +166,13 @@ DOMIntersectionObserver::Observe(Element& aTarget)
   aTarget.RegisterIntersectionObserver(this);
   mObservationTargets.AppendElement(&aTarget);
   Connect();
+  if (mDocument) {
+    if (nsIPresShell* shell = mDocument->GetShell()) {
+      if (nsRefreshDriver* driver = shell->GetRefreshDriver()) {
+        driver->EnsureIntersectionObservationsUpdateHappens();
+      }
+    }
+  }
 }
 
 void

@@ -240,6 +240,16 @@ public:
   void ScheduleFrameVisibilityUpdate() { mNeedToRecomputeVisibility = true; }
 
   /**
+   * Makes one tick happen even if nothing else asks for it, so that a new
+   * target of an IntersectionObserver is looked at on a page at rest too.
+   */
+  void EnsureIntersectionObservationsUpdateHappens()
+  {
+    mNeedToUpdateIntersectionObservations = true;
+    EnsureTimerStarted();
+  }
+
+  /**
    * Tell the refresh driver that it is done driving refreshes and
    * should stop its timer and forget about its pres context.  This may
    * be called from within a refresh.
@@ -407,7 +417,6 @@ private:
   static double GetThrottledTimerInterval();
 
   static mozilla::TimeDuration GetMinRecomputeVisibilityInterval();
-  static mozilla::TimeDuration GetMinNotifyIntersectionObserversInterval();
 
   bool HaveFrameRequestCallbacks() const {
     return mFrameRequestCallbackDocs.Length() != 0;
@@ -443,10 +452,12 @@ private:
   // flush since the last time we did it.
   const mozilla::TimeDuration mMinRecomputeVisibilityInterval;
 
-  const mozilla::TimeDuration mMinNotifyIntersectionObserversInterval;
 
   bool mThrottled;
   bool mNeedToRecomputeVisibility;
+
+  // True if an IntersectionObserver has a target nobody has looked at yet.
+  bool mNeedToUpdateIntersectionObservations;
   bool mTestControllingRefreshes;
   bool mViewManagerFlushIsPending;
   bool mInRefresh;
@@ -474,7 +485,6 @@ private:
   mozilla::TimeStamp mTickStart;
   mozilla::TimeStamp mNextThrottledFrameRequestTick;
   mozilla::TimeStamp mNextRecomputeVisibilityTick;
-  mozilla::TimeStamp mNextNotifyIntersectionObserversTick;
 
   // separate arrays for each flush type we support
   ObserverArray mObservers[3];
