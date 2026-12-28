@@ -900,13 +900,27 @@ PeerConnectionMedia::GetPrefDefaultAddressOnly() const
   return default_address_only;
 }
 
+// This device's own addresses are for pages that were given the camera or the microphone. (With the loopback of
+// the tests on, the only address there is would be hidden.)
+bool
+PeerConnectionMedia::PageMayKnowAddresses() const
+{
+  ASSERT_ON_THREAD(mMainThread);
+  return mParent->GetAllowIceLoopback() ||
+         MediaManager::Get()->IsActivelyCapturingOrHasAPermission(mParent->GetWindow()->WindowID());
+}
+
 bool
 PeerConnectionMedia::GetPrefProxyOnly() const
 {
   ASSERT_ON_THREAD(mMainThread); // will crash on STS thread
 
 #if !defined(MOZILLA_EXTERNAL_LINKAGE)
-  return Preferences::GetBool("media.peerconnection.ice.proxy_only", false);
+  // A page that was given neither the camera nor the microphone sees no way round the proxy the person set:
+  // the address a STUN server answers with is the one the proxy hides.
+  int32_t proxy = Preferences::GetInt("network.proxy.type", 0);
+  return Preferences::GetBool("media.peerconnection.ice.proxy_only", false) ||
+         ((proxy == 1 || proxy == 2) && !PageMayKnowAddresses());
 #else
   return false;
 #endif
@@ -1010,14 +1024,16 @@ PeerConnectionMedia::GatherIfReady() {
         RefPtr<PeerConnectionMedia>(this),
         &PeerConnectionMedia::EnsureIceGathering_s,
         GetPrefDefaultAddressOnly(),
-        GetPrefProxyOnly()));
+        GetPrefProxyOnly(),
+        !PageMayKnowAddresses()));
 
   PerformOrEnqueueIceCtxOperation(runnable);
 }
 
 void
 PeerConnectionMedia::EnsureIceGathering_s(bool aDefaultRouteOnly,
-                                          bool aProxyOnly) {
+                                          bool aProxyOnly,
+                                          bool aHideHost) {
   if (mProxyServer) {
     mIceCtxHdlr->ctx()->SetProxyServer(*mProxyServer);
   } else if (aProxyOnly) {
@@ -1029,7 +1045,7 @@ PeerConnectionMedia::EnsureIceGathering_s(bool aDefaultRouteOnly,
   // Start gathering, but only if there are streams
   for (size_t i = 0; i < mIceCtxHdlr->ctx()->GetStreamCount(); ++i) {
     if (mIceCtxHdlr->ctx()->GetStream(i)) {
-      mIceCtxHdlr->ctx()->StartGathering(aDefaultRouteOnly, aProxyOnly);
+      mIceCtxHdlr->ctx()->StartGathering(aDefaultRouteOnly, aProxyOnly, aHideHost);
       return;
     }
   }

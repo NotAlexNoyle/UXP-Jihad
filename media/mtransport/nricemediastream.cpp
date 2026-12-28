@@ -464,7 +464,8 @@ std::vector<std::string> NrIceMediaStream::GetCandidates() const {
 
 static nsresult GetCandidatesFromStream(
     nr_ice_media_stream *stream,
-    std::vector<NrIceCandidate> *candidates) {
+    std::vector<NrIceCandidate> *candidates,
+    bool local) {
   MOZ_ASSERT(candidates);
   nr_ice_component* comp=STAILQ_FIRST(&stream->components);
   while(comp){
@@ -477,6 +478,11 @@ static nsresult GetCandidatesFromStream(
         // yet). For the purposes of this code, this isn't a candidate we're
         // interested in, since it is not fully baked yet.
         if (ToNrIceCandidate(*cand, &new_cand)) {
+          // One the page was not told of has no address in its statistics either.
+          if (local && nr_ice_ctx_hide_candidate(stream->ctx, cand)) {
+            new_cand.cand_addr.host.clear();
+            new_cand.cand_addr.port = 0;
+          }
           candidates->push_back(new_cand);
         }
         cand=TAILQ_NEXT(cand,entry_comp);
@@ -494,7 +500,7 @@ nsresult NrIceMediaStream::GetLocalCandidates(
     return NS_ERROR_NOT_AVAILABLE;
   }
 
-  return GetCandidatesFromStream(stream_, candidates);
+  return GetCandidatesFromStream(stream_, candidates, true);
 }
 
 nsresult NrIceMediaStream::GetRemoteCandidates(
@@ -514,7 +520,7 @@ nsresult NrIceMediaStream::GetRemoteCandidates(
     return NS_ERROR_FAILURE;
   }
 
-  return GetCandidatesFromStream(peer_stream, candidates);
+  return GetCandidatesFromStream(peer_stream, candidates, false);
 }
 
 

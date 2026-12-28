@@ -311,7 +311,10 @@ class NrIceCtx {
   nsresult SetProxyServer(const NrIceProxyServer& proxy_server);
 
   // Start ICE gathering
-  nsresult StartGathering(bool default_route_only, bool proxy_only);
+  // hide_host: the page is told no address of this device, in no candidate and in
+  // no other's raddr; checks go out from them all the same.
+  nsresult StartGathering(bool default_route_only, bool proxy_only,
+                          bool hide_host = false);
 
   // Start checking
   nsresult StartChecks();
