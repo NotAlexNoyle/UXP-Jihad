@@ -235,6 +235,7 @@ class JsepVideoCodecDescription : public JsepCodecDescription {
                              clock, 0, enabled),
         mTmmbrEnabled(false),
         mRembEnabled(false),
+        mTransportCcEnabled(false),
         mFECEnabled(false),
         mPacketizationMode(0)
   {
@@ -261,6 +262,15 @@ class JsepVideoCodecDescription : public JsepCodecDescription {
     if (!mRembEnabled) {
       mRembEnabled = true;
       mOtherFbTypes.push_back({ "", SdpRtcpFbAttributeList::kRemb, "", ""});
+    }
+  }
+
+  virtual void
+  EnableTransportCc() {
+    if (!mTransportCcEnabled) {
+      mTransportCcEnabled = true;
+      mOtherFbTypes.push_back(
+        { "", SdpRtcpFbAttributeList::kTransportCc, "", ""});
     }
   }
 
@@ -705,6 +715,17 @@ class JsepVideoCodecDescription : public JsepCodecDescription {
   }
 
   virtual bool
+  RtcpFbTransportCcIsSet() const
+  {
+    for (const auto& fb : mOtherFbTypes) {
+      if (fb.type == SdpRtcpFbAttributeList::kTransportCc) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  virtual bool
   RtcpFbRembIsSet() const
   {
     for (const auto& fb : mOtherFbTypes) {
@@ -739,6 +760,7 @@ class JsepVideoCodecDescription : public JsepCodecDescription {
   std::vector<SdpRtcpFbAttributeList::Feedback> mOtherFbTypes;
   bool mTmmbrEnabled;
   bool mRembEnabled;
+  bool mTransportCcEnabled;
   bool mFECEnabled;
   uint8_t mREDPayloadType;
   uint8_t mULPFECPayloadType;

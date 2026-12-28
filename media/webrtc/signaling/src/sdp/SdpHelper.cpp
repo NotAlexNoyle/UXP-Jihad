@@ -777,6 +777,12 @@ SdpHelper::AddCommonExtmaps(
             SdpDirectionAttribute::Direction::kInactive) {
         continue;
       }
+      // Jihad (T-786): what is not said counts as both ways (RFC 8285 6): an
+      // offer without a word would have us promise what we do not send.
+      if (negotiatedExt.direction !=
+            SdpDirectionAttribute::Direction::kSendrecv) {
+        negotiatedExt.direction_specified = true;
+      }
 
       // RFC 5285 says that ids >= 4096 can be used by the offerer to
       // force the answerer to pick, otherwise the value in the offer is

@@ -895,6 +895,7 @@ class ConfigureCodec {
       mVP8MaxFr(0),
       mUseTmmbr(false),
       mUseRemb(false),
+      mUseTransportCc(false),
       mUseAudioFec(false),
       mRedUlpfecEnabled(false),
       mDtmfEnabled(false)
@@ -933,6 +934,8 @@ class ConfigureCodec {
 
       // REMB is enabled by default, but can be disabled from about:config
       branch->GetBoolPref("media.navigator.video.use_remb", &mUseRemb);
+      branch->GetBoolPref("media.navigator.video.use_transport_cc",
+                          &mUseTransportCc);
 
       branch->GetBoolPref("media.navigator.audio.use_fec", &mUseAudioFec);
 
@@ -1003,6 +1006,9 @@ class ConfigureCodec {
             if (mUseRemb) {
               videoCodec.EnableRemb();
             }
+            if (mUseTransportCc) {
+              videoCodec.EnableTransportCc();
+            }
           }
           break;
         case SdpMediaSection::kText:
@@ -1025,6 +1031,7 @@ class ConfigureCodec {
     int32_t mVP8MaxFr;
     bool mUseTmmbr;
     bool mUseRemb;
+    bool mUseTransportCc;
     bool mUseAudioFec;
     bool mRedUlpfecEnabled;
     bool mDtmfEnabled;
@@ -1085,6 +1092,14 @@ PeerConnectionImpl::ConfigureJsepSessionCodecs() {
 
   ConfigureCodec configurer(branch);
   mJsepSession->ForEachCodec(configurer);
+
+  bool transportCc = false;
+  branch->GetBoolPref("media.navigator.video.use_transport_cc", &transportCc);
+  if (transportCc) {
+    // (we tell a sender what came; our own packets do not carry the numbers)
+    mJsepSession->AddVideoRtpExtension(
+      JSEP_TRANSPORT_CC_URI, SdpDirectionAttribute::kRecvonly);
+  }
 
   // first find the red codec description
   std::vector<JsepCodecDescription*>& codecs = mJsepSession->Codecs();

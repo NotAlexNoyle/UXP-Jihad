@@ -160,8 +160,19 @@ JsepSessionImpl::AddRtpExtension(std::vector<SdpExtmapAttributeList::Extmap>& ex
     }
   }
 
+  // An id means one extension in all the sections of a bundle (RFC 8843 9.2)
+  uint16_t entry = 0, highest = 0;
+  for (const auto* list : { &mAudioRtpExtensions, &mVideoRtpExtensions, &extensions }) {
+    for (const auto& ext : *list) {
+      highest = std::max(highest, ext.entry);
+      if (ext.extensionname == extensionName) {
+        entry = ext.entry;
+      }
+    }
+  }
+
   SdpExtmapAttributeList::Extmap extmap =
-      { static_cast<uint16_t>(extensions.size() + 1),
+      { static_cast<uint16_t>(entry ? entry : highest + 1),
         direction,
         direction != SdpDirectionAttribute::kSendrecv, // do we want to specify direction?
         extensionName,

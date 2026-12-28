@@ -880,8 +880,10 @@ WebrtcVideoConduit::ConfigureRecvMediaCodecs(
       use_tmmbr = true;
     }
 
-    // Check whether REMB is requested
-    if (codecConfigList[i]->RtcpFbRembIsSet()) {
+    // Check whether REMB is requested. A sender that gets the transport's own
+    // reports reckons for itself; our estimate beside them could only hold it back.
+    if (codecConfigList[i]->RtcpFbRembIsSet() &&
+        !codecConfigList[i]->RtcpFbTransportCcIsSet()) {
       use_remb = true;
     }
 

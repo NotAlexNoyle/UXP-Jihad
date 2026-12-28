@@ -19,6 +19,10 @@
 
 namespace mozilla {
 
+// The number a sender gives each packet of a transport (transport-cc)
+#define JSEP_TRANSPORT_CC_URI \
+  "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"
+
 // Forward declarations
 class JsepCodecDescription;
 

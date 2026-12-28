@@ -17,6 +17,7 @@
 #include "mozilla/ReentrantMonitor.h"
 #include "mozilla/Atomics.h"
 #include "SrtpFlow.h"
+#include "TransportCc.h"
 #include "databuffer.h"
 #include "runnable_utils.h"
 #include "transportflow.h"
@@ -110,6 +111,13 @@ class MediaPipeline : public sigslot::has_slots<> {
   // everything but the nth ssrc
   void SelectSsrc_m(size_t ssrc_index);
   void SelectSsrc_s(size_t ssrc_index);
+
+  // Reports of what comes over the transport are to go out (transport-cc);
+  // the packets carry their numbers in header extension |id|, 0: none.
+  void SetTransportCc_m(uint8_t id);
+  void SetTransportCc_s(uint8_t id);
+  // An RTCP packet of nobody's but the transport's.
+  void SendRtcp_s(const unsigned char* data, size_t len);
 
   virtual Direction direction() const { return direction_; }
   int level() const { return level_; }
@@ -256,7 +264,12 @@ class MediaPipeline : public sigslot::has_slots<> {
   nsAutoPtr<MediaPipelineFilter> filter_;
   nsAutoPtr<webrtc::RtpHeaderParser> rtp_parser_;
 
+  // STS thread alone.
+  uint8_t transport_cc_id_;
+  RefPtr<TransportCc> transport_cc_;
+
  private:
+  void UpdateTransportCc_s();
   bool IsRtp(const unsigned char *data, size_t len);
   // Must be called on the STS thread.  Must be called after DetachMedia().
   void DetachTransport_s();

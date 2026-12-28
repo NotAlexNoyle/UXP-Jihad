@@ -1049,7 +1049,7 @@ class SdpRtcpFbAttributeList : public SdpAttribute
 public:
   SdpRtcpFbAttributeList() : SdpAttribute(kRtcpFbAttribute) {}
 
-  enum Type { kAck, kApp, kCcm, kNack, kTrrInt, kRemb };
+  enum Type { kAck, kApp, kCcm, kNack, kTrrInt, kRemb, kTransportCc };
 
   static const char* pli;
   static const char* sli;
@@ -1102,6 +1102,9 @@ inline std::ostream& operator<<(std::ostream& os,
       break;
     case SdpRtcpFbAttributeList::kRemb:
       os << "goog-remb";
+      break;
+    case SdpRtcpFbAttributeList::kTransportCc:
+      os << "transport-cc";
       break;
     default:
       MOZ_ASSERT(false);

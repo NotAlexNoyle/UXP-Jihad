@@ -214,6 +214,9 @@
           'sources': [
             './src/mediapipeline/SrtpFlow.h',
             './src/mediapipeline/SrtpFlow.cpp',
+            './src/mediapipeline/TransportCc.cpp',
+            './src/mediapipeline/TransportCc.h',
+            './src/mediapipeline/TransportCcReport.h',
           ],
           'include_dirs!': [
             '../trunk/webrtc',

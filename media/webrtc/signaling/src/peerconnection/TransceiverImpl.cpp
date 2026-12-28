@@ -818,6 +818,7 @@ JsepCodecDescToVideoCodecConfig(const JsepCodecDescription& aCodec,
   configRaw->mNackFbTypes = desc.mNackFbTypes;
   configRaw->mCcmFbTypes = desc.mCcmFbTypes;
   configRaw->mRembFbSet = desc.RtcpFbRembIsSet();
+  configRaw->mTransportCcFbSet = desc.RtcpFbTransportCcIsSet();
   configRaw->mFECFbSet = desc.mFECEnabled;
 
   *aConfig = configRaw;
@@ -913,6 +914,18 @@ TransceiverImpl::UpdateVideoConduit()
                           "VideoCodecConfigs (recv).");
       return rv;
     }
+
+    const SdpExtmapAttributeList::Extmap* transportCcExt =
+        details.GetExt(JSEP_TRANSPORT_CC_URI);
+    uint8_t transportCcId = 0;
+    if (transportCcExt && transportCcExt->entry < 15) {
+      for (const VideoCodecConfig* config : configs.values) {
+        if (config->RtcpFbTransportCcIsSet()) {
+          transportCcId = transportCcExt->entry;
+        }
+      }
+    }
+    mReceivePipeline->SetTransportCc_m(transportCcId);
 
     // Prune out stuff we cannot actually do. We should work to eliminate the
     // need for this.

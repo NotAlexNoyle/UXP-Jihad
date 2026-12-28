@@ -88,6 +88,7 @@ public:
   // Don't pass mOtherFbTypes from JsepVideoCodecDescription because we'd have
   // to drag SdpRtcpFbAttributeList::Feedback along too.
   bool mRembFbSet;
+  bool mTransportCcFbSet;
   bool mFECFbSet;
 
   EncodingConstraints mEncodingConstraints;
@@ -109,6 +110,8 @@ public:
                    const struct VideoCodecConfigH264 *h264 = nullptr) :
     mType(type),
     mName(name),
+    mRembFbSet(false),
+    mTransportCcFbSet(false),
     mFECFbSet(false),
     mEncodingConstraints(constraints),
     mProfile(0x42),
@@ -158,6 +161,8 @@ public:
   }
 
   bool RtcpFbRembIsSet() const { return mRembFbSet; }
+
+  bool RtcpFbTransportCcIsSet() const { return mTransportCcFbSet; }
 
   bool RtcpFbFECIsSet() const { return mFECFbSet; }
 

@@ -541,7 +541,8 @@ MediaPipeline::MediaPipeline(const std::string& pc,
     rtp_bytes_received_(0),
     pc_(pc),
     description_(),
-    rtp_parser_(webrtc::RtpHeaderParser::Create()) {
+    rtp_parser_(webrtc::RtpHeaderParser::Create()),
+    transport_cc_id_(0) {
   // PipelineTransport() will access this->sts_thread_; moved here for safety
   transport_ = new PipelineTransport(this);
 
@@ -579,6 +580,10 @@ MediaPipeline::DetachTransport_s()
 {
   ASSERT_ON_THREAD(sts_thread_);
 
+  if (transport_cc_) {
+    transport_cc_->Leave(this);
+    transport_cc_ = nullptr;
+  }
   disconnect_all();
   transport_->Detach();
   rtp_.Detach();
@@ -825,7 +830,51 @@ nsresult MediaPipeline::TransportReady_s(TransportInfo &info) {
 
   info.state_ = MP_OPEN;
   UpdateRtcpMuxState(info);
+  UpdateTransportCc_s();
   return NS_OK;
+}
+
+void
+MediaPipeline::SetTransportCc_m(uint8_t id)
+{
+  RUN_ON_THREAD(sts_thread_,
+                WrapRunnable(
+                    RefPtr<MediaPipeline>(this),
+                    &MediaPipeline::SetTransportCc_s,
+                    id),
+                NS_DISPATCH_NORMAL);
+}
+
+void
+MediaPipeline::SetTransportCc_s(uint8_t id)
+{
+  transport_cc_id_ = id;
+  UpdateTransportCc_s();
+}
+
+void
+MediaPipeline::UpdateTransportCc_s()
+{
+  ASSERT_ON_THREAD(sts_thread_);
+
+  if (direction_ != RECEIVE || rtp_.state_ != MP_OPEN || !rtp_.transport_) {
+    return;
+  }
+  if (transport_cc_id_) {
+    if (!transport_cc_) {
+      transport_cc_ = TransportCc::Of(rtp_.transport_, sts_thread_);
+    }
+    transport_cc_->Join(this, transport_cc_id_);
+  } else if (transport_cc_) {
+    transport_cc_->Leave(this);
+    transport_cc_ = nullptr;
+  }
+}
+
+void
+MediaPipeline::SendRtcp_s(const unsigned char* data, size_t len)
+{
+  transport_->SendRtcpPacket(data, len);
 }
 
 nsresult MediaPipeline::TransportFailed_s(TransportInfo &info) {
@@ -965,6 +1014,10 @@ void MediaPipeline::RtpPacketReceived(TransportLayer *layer,
   // Filter out everything but RTP/RTCP
   if (data[0] < 128 || data[0] > 191) {
     return;
+  }
+
+  if (transport_cc_) {
+    transport_cc_->Arrived(this, data, len);
   }
 
   webrtc::RTPHeader header;
