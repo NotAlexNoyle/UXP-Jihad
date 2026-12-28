@@ -22,6 +22,22 @@ nsLookAndFeel::NativeGetColor(ColorID aID, nscolor& aResult)
   return NS_OK;
 }
 
+nsresult
+nsLookAndFeel::GetIntImpl(IntID aID, int32_t& aResult)
+{
+  switch (aID) {
+    // The embedder brings the colour chooser (@mozilla.org/colorpicker;1). Without
+    // this answer <input type=color> is styled as a text field and stays empty.
+    case eIntID_ColorPickerAvailable:
+    // A field reached by a key (an access key) has its text selected, as with GTK.
+    case eIntID_SelectTextfieldsOnKeyFocus:
+      aResult = 1;
+      return NS_OK;
+    default:
+      return nsXPLookAndFeel::GetIntImpl(aID, aResult);
+  }
+}
+
 bool
 nsLookAndFeel::GetFontImpl(FontID aID, nsString& aFontName,
                            gfxFontStyle& aFontStyle,

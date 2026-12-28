@@ -18,6 +18,7 @@ public:
   virtual ~nsLookAndFeel();
 
   virtual nsresult NativeGetColor(ColorID aID, nscolor& aResult) override;
+  virtual nsresult GetIntImpl(IntID aID, int32_t& aResult) override;
   virtual bool GetFontImpl(FontID aID, nsString& aFontName,
                            gfxFontStyle& aFontStyle,
                            float aDevPixPerCSSPixel) override;
