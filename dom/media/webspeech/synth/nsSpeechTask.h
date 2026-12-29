@@ -146,6 +146,13 @@ private:
   SpeechSynthesisErrorCode mErrorCode;
 
   nsString mChosenVoiceURI;
+
+  // Jihad (review 64): the stream's listener knows this task by a plain pointer, and is told when the task goes
+  RefPtr<SynthStreamListener> mListener;
+
+  // Its end or its error was told. What a stream that was slow to hear of it says after that is no longer this task's:
+  // the page may have let go of it, and the next text's turn has come.
+  bool mOver;
 };
 
 } // namespace dom

@@ -40,17 +40,26 @@ public:
 
   void DoNotifyStarted()
   {
-    if (mSpeechTask) {
-      mSpeechTask->DispatchStartInner();
+    // (held: what the page does on hearing of it may let go of the task)
+    RefPtr<nsSpeechTask> task = mSpeechTask;
+    if (task) {
+      task->DispatchStartInner();
     }
   }
 
   void DoNotifyFinished()
   {
-    if (mSpeechTask) {
-      mSpeechTask->DispatchEndInner(mSpeechTask->GetCurrentTime(),
-                                    mSpeechTask->GetCurrentCharOffset());
+    RefPtr<nsSpeechTask> task = mSpeechTask;
+    if (task) {
+      task->DispatchEndInner(task->GetCurrentTime(),
+                             task->GetCurrentCharOffset());
     }
+  }
+
+  // Main thread: the task is going. What the stream has still on its way to it finds nobody.
+  void Forget()
+  {
+    mSpeechTask = nullptr;
   }
 
   void NotifyEvent(MediaStreamGraph* aGraph,
@@ -87,7 +96,7 @@ public:
         }
         break;
       case MediaStreamGraphEvent::EVENT_REMOVED:
-        mSpeechTask = nullptr;
+        // (mSpeechTask is the main thread's: the task itself says when it goes)
         // Dereference MediaStream to destroy safety
         mStream = nullptr;
         break;
@@ -115,8 +124,9 @@ public:
   }
 
 private:
-  // Raw pointer; if we exist, the stream exists,
-  // and 'mSpeechTask' exclusively owns it and therefor exists as well.
+  // Raw pointer, read and written on the main thread alone. A stream's news is
+  // on its way for a while after the task has let go of the stream, so the task
+  // takes its name out of here when it goes (Forget).
   nsSpeechTask* mSpeechTask;
   // This is KungFuDeathGrip for MediaStream
   RefPtr<MediaStream> mStream;
@@ -146,6 +156,7 @@ nsSpeechTask::nsSpeechTask(SpeechSynthesisUtterance* aUtterance)
   , mCallback(nullptr)
   , mIndirectAudio(false)
   , mErrorCode(SpeechSynthesisErrorCode::Synthesis_failed)
+  , mOver(false)
 {
   mText = aUtterance->mText;
   mVolume = aUtterance->Volume();
@@ -161,12 +172,17 @@ nsSpeechTask::nsSpeechTask(float aVolume, const nsAString& aText)
   , mCallback(nullptr)
   , mIndirectAudio(false)
   , mErrorCode(SpeechSynthesisErrorCode::Synthesis_failed)
+  , mOver(false)
 {
 }
 
 nsSpeechTask::~nsSpeechTask()
 {
   LOG(LogLevel::Debug, ("~nsSpeechTask"));
+  if (mListener) {
+    mListener->Forget();
+    mListener = nullptr;
+  }
   if (mStream) {
     if (!mStream->IsDestroyed()) {
       mStream->Destroy();
@@ -227,7 +243,8 @@ nsSpeechTask::Setup(nsISpeechTaskCallback* aCallback,
   // mStream is set up in Init() that should be called before this.
   MOZ_ASSERT(mStream);
 
-  mStream->AddListener(new SynthStreamListener(this, mStream));
+  mListener = new SynthStreamListener(this, mStream);
+  mStream->AddListener(mListener);
 
   // XXX: Support more than one channel
   if(NS_WARN_IF(!(aChannels == 1))) {
@@ -239,7 +256,21 @@ nsSpeechTask::Setup(nsISpeechTaskCallback* aCallback,
   AudioSegment* segment = new AudioSegment();
   mStream->AddAudioTrack(AUDIO_TRACK, aRate, 0, segment);
   mStream->AddAudioOutput(this);
-  mStream->SetAudioOutputVolume(this, mVolume);
+  // The window's own loudness from the first sample on: the audio channel agent comes with "start", a moment after
+  // the sound has begun, and until then a muted or a held window was heard.
+  float volume = mVolume;
+  if (mUtterance) {
+    RefPtr<AudioChannelService> service = AudioChannelService::GetOrCreate();
+    nsCOMPtr<nsPIDOMWindowInner> window = mUtterance->GetOwner();
+    if (service && window && window->GetOuterWindow()) {
+      AudioPlaybackConfig config =
+        service->GetMediaConfig(window->GetOuterWindow(),
+                                static_cast<uint32_t>(AudioChannelService::GetDefaultAudioChannel()));
+      volume = config.mMuted || config.mSuspend != nsISuspendedTypes::NONE_SUSPENDED
+                 ? 0.0f : config.mVolume * mVolume;
+    }
+  }
+  mStream->SetAudioOutputVolume(this, volume);
 
   return NS_OK;
 }
@@ -378,6 +409,9 @@ nsSpeechTask::DispatchStart()
 nsresult
 nsSpeechTask::DispatchStartInner()
 {
+  if (mOver) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
   nsSynthVoiceRegistry::GetInstance()->SetIsSpeaking(true);
   return DispatchStartImpl();
 }
@@ -422,8 +456,14 @@ nsSpeechTask::DispatchEnd(float aElapsedTime, uint32_t aCharIndex)
 nsresult
 nsSpeechTask::DispatchEndInner(float aElapsedTime, uint32_t aCharIndex)
 {
+  // Once: a stream's "it is over" may come after the text was taken back, and would send the next text's turn on.
+  if (mOver) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  mOver = true;
+
   if (!mPreCanceled) {
-    nsSynthVoiceRegistry::GetInstance()->SpeakNext();
+    nsSynthVoiceRegistry::GetInstance()->SpeakNextAfter(this);
   }
 
   return DispatchEndImpl(aElapsedTime, aCharIndex);
@@ -536,8 +576,13 @@ nsSpeechTask::DispatchError(float aElapsedTime, uint32_t aCharIndex)
 
   // A direct audio service may say so too: nobody else can tell the page that its text will not be heard, and the next text
   // would wait for this one for ever. (One no voice was found for never stood in the registry's queue.)
+  if (mOver) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+  mOver = true;
+
   if (!mPreCanceled && mInited) {
-    nsSynthVoiceRegistry::GetInstance()->SpeakNext();
+    nsSynthVoiceRegistry::GetInstance()->SpeakNextAfter(this);
   }
 
   return DispatchErrorImpl(aElapsedTime, aCharIndex);

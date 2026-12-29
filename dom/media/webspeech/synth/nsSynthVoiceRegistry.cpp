@@ -606,9 +606,9 @@ nsSynthVoiceRegistry::FindBestMatch(const nsAString& aUri,
   // Try finding a match for given voice.
   if (!aLang.IsVoid() && !aLang.IsEmpty()) {
     if (FindVoiceByLang(aLang, &retval)) {
+      // (what the page gave as its language is the page's: not in a log)
       LOG(LogLevel::Debug,
-          ("nsSynthVoiceRegistry::FindBestMatch - Matched language (%s ~= %s)",
-           NS_ConvertUTF16toUTF8(aLang).get(),
+          ("nsSynthVoiceRegistry::FindBestMatch - Matched language (%s)",
            NS_ConvertUTF16toUTF8(retval->mLang).get()));
 
       return retval;
@@ -735,17 +735,18 @@ nsSynthVoiceRegistry::Speak(const nsAString& aText,
   aTask->SetChosenVoiceURI(voice->mUri);
 
   if (mUseGlobalQueue || MediaPrefs::WebSpeechForceGlobal()) {
+    // (no word a page has read aloud goes into a log, nor the language it named)
     LOG(LogLevel::Debug,
-        ("nsSynthVoiceRegistry::Speak queueing text='%s' lang='%s' uri='%s' rate=%f pitch=%f",
-         NS_ConvertUTF16toUTF8(aText).get(), NS_ConvertUTF16toUTF8(aLang).get(),
-         NS_ConvertUTF16toUTF8(aUri).get(), aRate, aPitch));
+        ("nsSynthVoiceRegistry::Speak queueing %u characters uri='%s' rate=%f pitch=%f",
+         aText.Length(), NS_ConvertUTF16toUTF8(voice->mUri).get(), aRate, aPitch));
     RefPtr<GlobalQueueItem> item = new GlobalQueueItem(voice, aTask, aText,
                                                          aVolume, aRate, aPitch);
     mGlobalQueue.AppendElement(item);
 
-    if (mGlobalQueue.Length() == 1) {
-      SpeakImpl(item->mVoice, item->mTask, item->mText, item->mVolume, item->mRate,
-                item->mPitch);
+    // The one being read stands first. Where the first only waits (paused before it began, say), nothing is being
+    // read, and this one need not wait for it.
+    if (!mGlobalQueue.ElementAt(0)->mTask->IsInited()) {
+      SpeakWaiting();
     }
   } else {
     SpeakImpl(voice, aTask, aText, aVolume, aRate, aPitch);
@@ -768,18 +769,7 @@ nsSynthVoiceRegistry::SpeakNext()
 
   mGlobalQueue.RemoveElementAt(0);
 
-  while (!mGlobalQueue.IsEmpty()) {
-    RefPtr<GlobalQueueItem> item = mGlobalQueue.ElementAt(0);
-    if (item->mTask->IsPreCanceled()) {
-      mGlobalQueue.RemoveElementAt(0);
-      continue;
-    }
-    if (!item->mTask->IsPrePaused()) {
-      SpeakImpl(item->mVoice, item->mTask, item->mText, item->mVolume,
-                item->mRate, item->mPitch);
-    }
-    break;
-  }
+  SpeakWaiting();
 }
 
 void
@@ -799,11 +789,7 @@ nsSynthVoiceRegistry::ResumeQueue()
     return;
   }
 
-  RefPtr<GlobalQueueItem> item = mGlobalQueue.ElementAt(0);
-  if (!item->mTask->IsPrePaused()) {
-    SpeakImpl(item->mVoice, item->mTask, item->mText, item->mVolume,
-              item->mRate, item->mPitch);
-  }
+  SpeakWaiting();
 }
 
 bool
@@ -837,8 +823,8 @@ nsSynthVoiceRegistry::SpeakImpl(VoiceData* aVoice,
                                 const float& aPitch)
 {
   LOG(LogLevel::Debug,
-      ("nsSynthVoiceRegistry::SpeakImpl queueing text='%s' uri='%s' rate=%f pitch=%f",
-       NS_ConvertUTF16toUTF8(aText).get(), NS_ConvertUTF16toUTF8(aVoice->mUri).get(),
+      ("nsSynthVoiceRegistry::SpeakImpl queueing %u characters uri='%s' rate=%f pitch=%f",
+       aText.Length(), NS_ConvertUTF16toUTF8(aVoice->mUri).get(),
        aRate, aPitch));
 
   SpeechServiceType serviceType;
@@ -855,6 +841,52 @@ nsSynthVoiceRegistry::SpeakImpl(VoiceData* aVoice,
   if (NS_FAILED(aVoice->mService->Speak(aText, aVoice->mUri, aVolume, aRate,
                                         aPitch, aTask))) {
     TellErrorSoon(aTask, SpeechSynthesisErrorCode::Synthesis_failed);
+  }
+}
+
+// A task is over: ended, taken back, or not to be read. Only the one that is being read (it stands first) hands on to
+// the next. Any other leaves its place, if it has one, and the one being read is not touched: a stream may say "over"
+// of a text that was taken back long ago.
+void
+nsSynthVoiceRegistry::SpeakNextAfter(nsSpeechTask* aTask)
+{
+  MOZ_ASSERT(XRE_IsParentProcess());
+
+  if (!mGlobalQueue.IsEmpty() && mGlobalQueue.ElementAt(0)->mTask != aTask) {
+    for (uint32_t i = 1; i < mGlobalQueue.Length(); i++) {
+      if (mGlobalQueue.ElementAt(i)->mTask == aTask) {
+        mGlobalQueue.RemoveElementAt(i);
+        break;
+      }
+    }
+    return;
+  }
+
+  SpeakNext();
+}
+
+// The first text that waits and may be read is read. Those taken back while they waited are gone. One that was paused
+// before it began keeps its place among those that wait and holds up nobody: the one read stands first from then on.
+void
+nsSynthVoiceRegistry::SpeakWaiting()
+{
+  for (uint32_t i = 0; i < mGlobalQueue.Length();) {
+    RefPtr<GlobalQueueItem> item = mGlobalQueue.ElementAt(i);
+    if (item->mTask->IsPreCanceled()) {
+      mGlobalQueue.RemoveElementAt(i);
+      continue;
+    }
+    if (item->mTask->IsPrePaused()) {
+      i++;
+      continue;
+    }
+    if (i) {
+      mGlobalQueue.RemoveElementAt(i);
+      mGlobalQueue.InsertElementAt(0, item);
+    }
+    SpeakImpl(item->mVoice, item->mTask, item->mText, item->mVolume,
+              item->mRate, item->mPitch);
+    return;
   }
 }
 

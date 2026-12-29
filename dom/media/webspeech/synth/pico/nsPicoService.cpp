@@ -131,6 +131,7 @@ public:
     , mCancelled(false)
     , mPaused(false)
     , mMade(0)
+    , mTakenBack(false)
   {}
 
   NS_IMETHOD Run() override;
@@ -182,6 +183,22 @@ private:
   TimeDuration mPlayed; // what was heard before that
 
   uint64_t mMade; // samples; the speech thread's own
+
+public:
+  // Main thread, once all of it is made: seconds of its sound still to come; 0 when it is over or was taken back,
+  // less than 0 while it is paused (nobody knows how long)
+  double Left()
+  {
+    MonitorAutoLock lock(mMonitor);
+    if (mTakenBack) {
+      return 0;
+    }
+    double left = double(mMade) / PICO_SAMPLE_RATE - Played();
+    return left <= 0 ? 0 : mPaused ? -1 : left;
+  }
+
+private:
+  bool mTakenBack; // under mMonitor
 };
 
 NS_IMPL_ISUPPORTS_INHERITED(PicoJob, Runnable, nsISpeechTaskCallback)
@@ -339,7 +356,12 @@ PicoJob::OnResume()
 NS_IMETHODIMP
 PicoJob::OnCancel()
 {
+  {
+    MonitorAutoLock lock(mMonitor);
+    mTakenBack = true;
+  }
   Drop();
+  mService->Rest(); // (where this was the last sound, quiet begins now)
   return NS_OK;
 }
 
@@ -357,13 +379,27 @@ Readable(const nsAString& aText, nsACString& aOut)
   in.Trim(" \t\r\n");
   bool markup = StringBeginsWith(in, NS_LITERAL_STRING("<?xml")) || StringBeginsWith(in, NS_LITERAL_STRING("<speak"));
   nsAutoString out;
+  out.SetCapacity(in.Length() + in.Length() / 64 + 8);
+  // What has no end for longer than any word has is no word: the synthesiser's buffers are made for 255 letters. A
+  // space goes in as the text is written out, once through. (It was put in afterwards, and each one moved all the
+  // text behind it.)
+  uint32_t run = 0;
+  auto put = [&out, &run](char16_t aLetter) {
+    if (aLetter == ' ' || aLetter == '\n') {
+      run = 0;
+    } else if (++run == 80) {
+      out.Append(' ');
+      run = 1;
+    }
+    out.Append(aLetter);
+  };
   bool inMark = false;
   for (uint32_t i = 0; i < in.Length(); i++) {
     char16_t c = in[i];
     if (markup) { // SSML: read what stands between its marks
       if (c == '<') {
         inMark = true;
-        out.Append(' ');
+        put(' ');
       }
       if (inMark) {
         inMark = c != '>';
@@ -372,35 +408,32 @@ Readable(const nsAString& aText, nsACString& aOut)
     }
     if (c == '<' || (c < 0x20 && c != '\n') || (c >= 0x7F && c <= 0xA0) || (c >= 0x2000 && c <= 0x200A) ||
         c == 0x202F || c == 0x205F || c == 0x3000 || c == 0x2022 || (c >= 0xD800 && c <= 0xDFFF)) {
-      out.Append(' ');
+      put(' ');
     } else if (c == 0xAD || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || c == 0x2060 ||
                c == 0xFEFF || (c >= 0xFE00 && c <= 0xFE0F)) {
       continue;
     } else if (c == 0x2018 || c == 0x2019 || c == 0x201B || c == 0x02BC || c == 0x2032) {
-      out.Append('\'');
+      put('\'');
     } else if ((c >= 0x201C && c <= 0x201F) || c == 0x201A || c == 0xAB || c == 0xBB) {
-      out.Append('"');
+      put('"');
     } else if (c == 0x2010 || c == 0x2011) {
-      out.Append('-');
+      put('-');
     } else if (c >= 0x2012 && c <= 0x2015) {
-      out.AppendLiteral(" - ");
+      put(' ');
+      put('-');
+      put(' ');
     } else if (c == 0x2026) {
-      out.AppendLiteral("...");
+      put('.');
+      put('.');
+      put('.');
     } else if (c == 0xFB01) {
-      out.AppendLiteral("fi");
+      put('f');
+      put('i');
     } else if (c == 0xFB02) {
-      out.AppendLiteral("fl");
+      put('f');
+      put('l');
     } else {
-      out.Append(c);
-    }
-  }
-  // What has no end for longer than any word has is no word: the synthesiser's buffers are made for 255 letters.
-  uint32_t run = 0;
-  for (uint32_t i = 0; i < out.Length(); i++) {
-    run = out[i] == ' ' || out[i] == '\n' ? 0 : run + 1;
-    if (run == 80) {
-      out.Insert(' ', i);
-      run = 0;
+      put(c);
     }
   }
   CopyUTF16toUTF8(out, aOut);
@@ -417,6 +450,7 @@ nsPicoService::nsPicoService()
   , mEngine(nullptr)
   , mTa(nullptr)
   , mSg(nullptr)
+  , mTurn(0)
 {
 }
 
@@ -510,6 +544,8 @@ nsPicoService::Speak(const nsAString& aText, const nsAString& aUri, float aVolum
   if (mTimer) {
     mTimer->Cancel();
   }
+  mTurn++;
+  mLast = nullptr;
 
   nsAutoCString text;
   Readable(aText, text);
@@ -549,20 +585,28 @@ nsPicoService::Over(PicoJob* aJob)
   if (mJob || mEnded) {
     return;
   }
-  if (!mTimer) {
-    mTimer = do_CreateInstance(NS_TIMER_CONTRACTID);
-  }
-  if (mTimer) {
-    mTimer->InitWithCallback(this, QUIET_MS, nsITimer::TYPE_ONE_SHOT);
-  }
+  mLast = aJob;
+  Rest();
 }
 
 NS_IMETHODIMP
 nsPicoService::Notify(nsITimer* aTimer)
 {
-  if (!mJob && mThread) {
-    mThread->Dispatch(NewRunnableMethod(this, &nsPicoService::UnloadEngine), NS_DISPATCH_NORMAL);
+  if (mJob || mEnded || !mThread) {
+    return NS_OK;
   }
+  if (mLast && mLast->Left() != 0) {
+    Rest(); // still heard, or paused: quiet has not begun
+    return NS_OK;
+  }
+  mLast = nullptr;
+  // The voice is let go of on its own thread, and then the thread too, if nothing has come for it meanwhile.
+  RefPtr<nsPicoService> self = this;
+  uint32_t turn = mTurn;
+  mThread->Dispatch(NS_NewRunnableFunction([self, turn] {
+    self->UnloadEngine();
+    NS_DispatchToMainThread(NS_NewRunnableFunction([self, turn] { self->Retire(turn); }));
+  }), NS_DISPATCH_NORMAL);
   return NS_OK;
 }
 
@@ -582,6 +626,7 @@ nsPicoService::End()
     RefPtr<PicoJob> job = mJob.forget();
     job->Drop();
   }
+  mLast = nullptr;
   if (mThread) {
     mThread->Dispatch(NewRunnableMethod(this, &nsPicoService::UnloadEngine), NS_DISPATCH_NORMAL);
     mThread->Shutdown();
@@ -666,6 +711,38 @@ void
 nsPicoService::Shutdown()
 {
   sSingleton = nullptr;
+}
+
+// Quiet is counted from the end of the last text's sound: up to ten seconds of it are made ahead, and a paused one
+// stands as long as its page likes. The timer comes when the quiet is over, or looks again.
+void
+nsPicoService::Rest()
+{
+  MOZ_ASSERT(NS_IsMainThread());
+  if (mJob || mEnded) {
+    return;
+  }
+  double left = mLast ? mLast->Left() : 0;
+  if (!mTimer) {
+    mTimer = do_CreateInstance(NS_TIMER_CONTRACTID);
+  }
+  if (mTimer) {
+    mTimer->InitWithCallback(this, left < 0 ? QUIET_MS : QUIET_MS + uint32_t(left * 1000),
+                             nsITimer::TYPE_ONE_SHOT);
+  }
+}
+
+// The speech thread has let go of the voice and has nothing more to do: it ends, unless a text came meanwhile (the
+// next one makes a thread again). Nothing of the speech stays behind then but the list of voices.
+void
+nsPicoService::Retire(uint32_t aTurn)
+{
+  MOZ_ASSERT(NS_IsMainThread());
+  if (mEnded || mJob || !mThread || aTurn != mTurn) {
+    return;
+  }
+  nsCOMPtr<nsIThread> thread = mThread.forget();
+  thread->AsyncShutdown();
 }
 
 } // namespace dom

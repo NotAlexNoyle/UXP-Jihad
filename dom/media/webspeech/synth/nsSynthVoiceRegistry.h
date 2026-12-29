@@ -100,6 +100,15 @@ private:
   nsTArray<RefPtr<GlobalQueueItem>> mGlobalQueue;
 
   bool mIsSpeaking;
+
+public:
+  // Jihad (review 64): a task is over. Only the one that is being read hands on to the next; one that waited leaves
+  // its place and nothing else moves.
+  void SpeakNextAfter(nsSpeechTask* aTask);
+
+private:
+  // The first text that waits and may be read is read, and stands first from then on.
+  void SpeakWaiting();
 };
 
 } // namespace dom

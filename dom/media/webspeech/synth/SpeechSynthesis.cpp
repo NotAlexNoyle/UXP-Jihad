@@ -59,6 +59,7 @@ SpeechSynthesis::SpeechSynthesis(nsPIDOMWindowInner* aParent)
   : DOMEventTargetHelper(aParent)
   , mHoldQueue(false)
   , mInnerID(aParent->WindowID())
+  , mDisconnected(false)
 {
   MOZ_ASSERT(aParent->IsInnerWindow());
   MOZ_ASSERT(NS_IsMainThread());
@@ -99,13 +100,10 @@ SpeechSynthesis::Pending() const
 bool
 SpeechSynthesis::Speaking() const
 {
-  if (!mSpeechQueue.IsEmpty() &&
-      mSpeechQueue.ElementAt(0)->GetState() == SpeechSynthesisUtterance::STATE_SPEAKING) {
-    return true;
-  }
-
-  // Returns global speaking state if global queue is enabled. Or false.
-  return nsSynthVoiceRegistry::GetInstance()->IsSpeaking();
+  // Its own texts alone. (The state of the queue all pages share stood here too: a page could tell when another
+  // card, a private one as well, was reading aloud.)
+  return !mSpeechQueue.IsEmpty() &&
+         mSpeechQueue.ElementAt(0)->GetState() == SpeechSynthesisUtterance::STATE_SPEAKING;
 }
 
 bool
@@ -168,6 +166,12 @@ SpeechSynthesis::Speak(SpeechSynthesisUtterance& aUtterance)
   }
   aUtterance.mPaused = false;
 
+  // Whoever kept this object of a page that is gone speaks through it no more, whatever the setting for sound by
+  // itself allows.
+  if (!Live()) {
+    Refuse(aUtterance, SpeechSynthesisErrorCode::Synthesis_unavailable);
+    return;
+  }
   if (aUtterance.mText.Length() > 32767) {
     Refuse(aUtterance, SpeechSynthesisErrorCode::Text_too_long);
     return;
@@ -180,9 +184,10 @@ SpeechSynthesis::Speak(SpeechSynthesisUtterance& aUtterance)
   mSpeechQueue.AppendElement(&aUtterance);
   aUtterance.mState = SpeechSynthesisUtterance::STATE_PENDING;
 
-  // If we only have one item in the queue, we aren't pre-paused, and
-  // we have voices available, speak it.
-  if (mSpeechQueue.Length() == 1 && !mCurrentTask && !mHoldQueue && HasVoices()) {
+  // If we only have one item in the queue and we aren't pre-paused, speak it.
+  // Without a voice too: the voices are all known once the registry stands, and where there is none (the speech
+  // files are not there) the text is told so by the registry, and the next. It used to wait for a voice for ever.
+  if (mSpeechQueue.Length() == 1 && !mCurrentTask && !mHoldQueue) {
     AdvanceQueue();
   }
 }
@@ -193,11 +198,19 @@ SpeechSynthesis::AdvanceQueue()
   LOG(LogLevel::Debug,
       ("SpeechSynthesis::AdvanceQueue length=%d", mSpeechQueue.Length()));
 
-  if (mSpeechQueue.IsEmpty()) {
-    return;
+  // A text may have been changed while it waited: the limit is for what is read.
+  RefPtr<SpeechSynthesisUtterance> utterance;
+  for (;;) {
+    if (mSpeechQueue.IsEmpty()) {
+      return;
+    }
+    utterance = mSpeechQueue.ElementAt(0);
+    if (utterance->mText.Length() <= 32767) {
+      break;
+    }
+    mSpeechQueue.RemoveElementAt(0);
+    Refuse(*utterance, SpeechSynthesisErrorCode::Text_too_long);
   }
-
-  RefPtr<SpeechSynthesisUtterance> utterance = mSpeechQueue.ElementAt(0);
 
   nsAutoString docLang;
   nsCOMPtr<nsPIDOMWindowInner> window = GetOwner();
@@ -224,8 +237,10 @@ SpeechSynthesis::AdvanceQueue()
 void
 SpeechSynthesis::Cancel()
 {
-  // What waited and is taken out may be asked for again.
-  for (auto& utterance : mSpeechQueue) {
+  // What waited and is taken out may be asked for again. The one a task has is the task's to settle: it alone knows
+  // whether its sound ever began, and a text that was never heard gets no "end".
+  for (uint32_t i = mCurrentTask ? 1 : 0; i < mSpeechQueue.Length(); i++) {
+    SpeechSynthesisUtterance* utterance = mSpeechQueue.ElementAt(i);
     if (utterance->GetState() == SpeechSynthesisUtterance::STATE_PENDING) {
       utterance->mState = SpeechSynthesisUtterance::STATE_NONE;
     }
@@ -279,6 +294,9 @@ void
 SpeechSynthesis::OnEnd(const nsSpeechTask* aTask)
 {
   MOZ_ASSERT(mCurrentTask == aTask);
+  if (mCurrentTask != aTask) {
+    return;
+  }
 
   if (!mSpeechQueue.IsEmpty()) {
     mSpeechQueue.RemoveElementAt(0);
@@ -338,6 +356,7 @@ SpeechSynthesis::ForceEnd()
 }
 
 void SpeechSynthesis::DisconnectFromOwner() {
+  mDisconnected = true;
   Pause();
   Cancel();
   DOMEventTargetHelper::DisconnectFromOwner();
@@ -359,6 +378,7 @@ SpeechSynthesis::Observe(nsISupports* aSubject, const char* aTopic,
     NS_ENSURE_SUCCESS(rv, rv);
 
     if (innerID == mInnerID) {
+      mDisconnected = true;
       Cancel();
 
       nsCOMPtr<nsIObserverService> obs = mozilla::services::GetObserverService();
@@ -376,6 +396,13 @@ SpeechSynthesis::Observe(nsISupports* aSubject, const char* aTopic,
   }
 
   return NS_OK;
+}
+
+bool
+SpeechSynthesis::Live() const
+{
+  nsPIDOMWindowInner* window = GetOwner();
+  return !mDisconnected && window && window->HasActiveDocument();
 }
 
 } // namespace dom

@@ -84,6 +84,12 @@ private:
   bool mHoldQueue;
 
   uint64_t mInnerID;
+
+  // Jihad (review 64): its document is gone, or going: set before anything of the page's is told of it
+  bool mDisconnected;
+
+  // Whether a page that lives stands behind it
+  bool Live() const;
 };
 
 } // namespace dom

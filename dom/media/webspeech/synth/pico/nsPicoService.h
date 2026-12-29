@@ -79,6 +79,13 @@ private:
   pico_Resource mSg;
 
   static StaticRefPtr<nsPicoService> sSingleton;
+
+  // On the main thread (review 64): quiet begins when the last text's sound is over, not when its last sample was
+  // made; and after it the thread goes too
+  void Rest();
+  void Retire(uint32_t aTurn);
+  RefPtr<PicoJob> mLast;
+  uint32_t mTurn;
 };
 
 } // namespace dom
