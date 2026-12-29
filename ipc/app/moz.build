@@ -70,3 +70,11 @@ if CONFIG['GNU_CXX']:
     CXXFLAGS += ['-Wshadow']
 
 DEFINES['MOZ_PLUGIN_CONTAINER'] = 1;
+
+# JihadPluginPrivate.c (T-872): the private cards' player process leaves the mount namespace and puts a file
+# system that lives in memory over the player's two folders, before the plugin library is opened. Called from
+# plugin-container.cpp, so it is in this link like the two above; added here, at the file's end, so that no
+# line above moves.
+SOURCES += [
+    '../contentproc/JihadPluginPrivate.c',
+]

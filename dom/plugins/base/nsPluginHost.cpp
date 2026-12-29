@@ -302,7 +302,7 @@ nsPluginHost::nsPluginHost()
     mozilla::services::GetObserverService();
   if (obsService) {
     obsService->AddObserver(this, NS_XPCOM_SHUTDOWN_OBSERVER_ID, false);
-    obsService->AddObserver(this, "blocklist-updated", false);
+    obsService->AddObserver(this, "blocklist-updated", false); obsService->AddObserver(this, "last-pb-context-exited", false);   // Jihad T-872: the last private card closed (JihadEndPrivateModules)
   }
 
 #ifdef PLUGIN_LOGGING
@@ -403,7 +403,7 @@ nsresult nsPluginHost::ReloadPlugins()
     next = p->mNext;
 
     // only remove our plugin from the list if it's not running.
-    if (!IsRunningPlugin(p)) {
+    if (!IsRunningPlugin(p) && !p->mJihadPrivatePlugin) {   // Jihad T-872: a tag whose private cards' module lives stays listed, or its instances would have no tag
       if (p == mPlugins)
         mPlugins = next;
       else
@@ -732,7 +732,7 @@ void nsPluginHost::OnPluginInstanceDestroyed(nsPluginTag* aPluginTag)
 #ifdef MOZ_ENABLE_NPAPI
   bool hasInstance = false;
   for (uint32_t i = 0; i < mInstances.Length(); i++) {
-    if (TagForPlugin(mInstances[i]->GetPlugin()) == aPluginTag) {
+    if (JihadOrdinaryTagForPlugin(mInstances[i]->GetPlugin()) == aPluginTag) {   // Jihad T-872: the unload timer is the ordinary module's, and a private card's instance does not hold it loaded
       hasInstance = true;
       break;
     }
@@ -901,7 +901,7 @@ nsPluginHost::TagForPlugin(nsNPAPIPlugin* aPlugin)
 {
   nsPluginTag* pluginTag;
   for (pluginTag = mPlugins; pluginTag; pluginTag = pluginTag->mNext) {
-    if (pluginTag->mPlugin == aPlugin) {
+    if (pluginTag->mPlugin == aPlugin || (aPlugin && pluginTag->mJihadPrivatePlugin == aPlugin)) {   // Jihad T-872: the private cards' module has its file's tag
       return pluginTag;
     }
   }
@@ -966,7 +966,7 @@ nsPluginHost::TrySetUpPluginInstance(const nsACString &aMimeType,
 #endif
 
   RefPtr<nsNPAPIPlugin> plugin;
-  nsresult jihadGetRv = GetPlugin(aMimeType, getter_AddRefs(plugin));
+  nsresult jihadGetRv = JihadGetPluginFor(aOwner, aMimeType, getter_AddRefs(plugin));   // Jihad T-872: GetPlugin for an ordinary card's owner, the private cards' own module for a private one's
   // JIHAD DIAGNOSTIC (R7): GetPlugin -> CreateNPAPIPlugin -> nsNPAPIPlugin::CreatePlugin, which
   // for an OOP build is PluginModuleParent::LoadModule (the plugin-container launch). Its rv is
   // DISCARDED here; only the null check survives, so a launch failure is invisible.
@@ -999,14 +999,14 @@ nsPluginHost::TrySetUpPluginInstance(const nsACString &aMimeType,
   nsresult rv = instance->Initialize(plugin.get(), aOwner, aMimeType);
   fprintf(stderr, "[jihad-npapi] instance->Initialize rv=0x%x\n", (unsigned)rv);
   if (NS_FAILED(rv)) {
-    mInstances.RemoveElement(instance.get());
+    mInstances.RemoveElement(instance.get()); JihadPrivateInstanceGone(plugin);   // Jihad T-872: a private cards' module made for this instance alone is not left without its unload timer
     aOwner->SetInstance(nullptr);
     return rv;
   }
 
   // Cancel the plugin unload timer since we are creating
   // an instance for it.
-  if (pluginTag->mUnloadTimer) {
+  JihadPrivateMovieCame(pluginTag, plugin); if (pluginTag->mUnloadTimer && plugin == pluginTag->mPlugin) {   // Jihad T-872: each module's unload timer is stopped by its own instances: a private card's movie stops the private cards' module's and leaves the ordinary one's running
     pluginTag->mUnloadTimer->Cancel();
   }
 
@@ -3468,9 +3468,9 @@ nsPluginHost::StopPluginInstance(nsNPAPIPluginInstance* aInstance)
     if (StoppedInstanceCount() >= cachedInstanceLimit) {
       nsNPAPIPluginInstance *oldestInstance = FindOldestStoppedInstance();
       if (oldestInstance) {
-        nsPluginTag* pluginTag = TagForPlugin(oldestInstance->GetPlugin());
+        RefPtr<nsNPAPIPlugin> jihadOf = oldestInstance->GetPlugin(); nsPluginTag* pluginTag = JihadOrdinaryTagForPlugin(jihadOf);   // Jihad T-872: null for the private cards' module, whose unload timer is its own (two lines down)
         oldestInstance->Destroy();
-        mInstances.RemoveElement(oldestInstance);
+        mInstances.RemoveElement(oldestInstance); JihadPrivateInstanceGone(jihadOf);
         // TODO: Remove this check once bug 752422 was investigated
         if (pluginTag) {
           OnPluginInstanceDestroyed(pluginTag);
@@ -3478,9 +3478,9 @@ nsPluginHost::StopPluginInstance(nsNPAPIPluginInstance* aInstance)
       }
     }
   } else {
-    nsPluginTag* pluginTag = TagForPlugin(aInstance->GetPlugin());
+    RefPtr<nsNPAPIPlugin> jihadOf = aInstance->GetPlugin(); nsPluginTag* pluginTag = JihadOrdinaryTagForPlugin(jihadOf);   // Jihad T-872: null for the private cards' module, whose unload timer is its own (two lines down)
     aInstance->Destroy();
-    mInstances.RemoveElement(aInstance);
+    mInstances.RemoveElement(aInstance); JihadPrivateInstanceGone(jihadOf);
     // TODO: Remove this check once bug 752422 was investigated
     if (pluginTag) {
       OnPluginInstanceDestroyed(pluginTag);
@@ -3544,7 +3544,7 @@ NS_IMETHODIMP nsPluginHost::Observe(nsISupports *aSubject,
       LoadPlugins();
     }
   }
-  if (!strcmp("blocklist-updated", aTopic)) {
+  if (!strcmp("last-pb-context-exited", aTopic)) { JihadEndPrivateModules(); } if (!strcmp("blocklist-updated", aTopic)) {   // Jihad T-872: the private cards' player ends with the last of them
     nsPluginTag* plugin = mPlugins;
     while (plugin) {
       plugin->InvalidateBlocklistState();
@@ -3864,7 +3864,7 @@ NS_IMETHODIMP nsPluginHost::Notify(nsITimer* timer)
 {
   RefPtr<nsPluginTag> pluginTag = mPlugins;
   while (pluginTag) {
-    if (pluginTag->mUnloadTimer == timer) {
+    if (pluginTag->mJihadPrivateUnloadTimer == timer) { JihadEndPrivateModule(pluginTag, true); return NS_OK; } if (pluginTag->mUnloadTimer == timer) {   // Jihad T-872: the private cards' module's own unload timer
       if (!IsRunningPlugin(pluginTag)) {
         pluginTag->TryUnloadPlugin(false);
       }
@@ -3930,7 +3930,7 @@ nsPluginHost::PluginCrashed(nsNPAPIPlugin* aPlugin,
                             const nsAString& pluginDumpID,
                             const nsAString& browserDumpID)
 {
-  nsPluginTag* crashedPluginTag = TagForPlugin(aPlugin);
+  nsPluginTag* crashedPluginTag = TagForPlugin(aPlugin); if (!crashedPluginTag) return;   // Jihad T-872: a private cards' module let go already (JihadEndPrivateModules): its instances are gone, and no tag names it
   MOZ_ASSERT(crashedPluginTag);
 
   // Notify the app's observer that a plugin crashed so it can submit
@@ -3982,7 +3982,7 @@ nsPluginHost::PluginCrashed(nsNPAPIPlugin* aPlugin,
 
       instance->Destroy();
       mInstances.RemoveElement(instance);
-      OnPluginInstanceDestroyed(crashedPluginTag);
+      if (crashedPluginTag->mJihadPrivatePlugin != aPlugin) OnPluginInstanceDestroyed(crashedPluginTag);   // Jihad T-872: the unload timer is the ordinary module's
     }
   }
 
@@ -3990,7 +3990,7 @@ nsPluginHost::PluginCrashed(nsNPAPIPlugin* aPlugin,
   // out nsPluginTag.mPlugin. The next time we try to create an
   // instance of this plugin we reload it (launch a new plugin process).
 
-  crashedPluginTag->mPlugin = nullptr;
+  if (crashedPluginTag->mJihadPrivatePlugin == aPlugin) crashedPluginTag->mJihadPrivatePlugin = nullptr; else crashedPluginTag->mPlugin = nullptr;   // Jihad T-872: the module that crashed, not its neighbour
   crashedPluginTag->mContentProcessRunningCount = 0;
 
 #ifdef XP_WIN
@@ -4066,7 +4066,7 @@ nsPluginHost::DestroyRunningInstances(nsPluginTag* aPluginTag)
       instance->Stop();
 
       // Get rid of all the instances without the possibility of caching.
-      nsPluginTag* pluginTag = TagForPlugin(instance->GetPlugin());
+      RefPtr<nsNPAPIPlugin> jihadOf = instance->GetPlugin(); nsPluginTag* pluginTag = TagForPlugin(jihadOf);   // Jihad T-872: whose instance this is, for the unload timer below
       instance->SetWindow(nullptr);
 
       nsCOMPtr<nsIDOMElement> domElement;
@@ -4077,7 +4077,7 @@ nsPluginHost::DestroyRunningInstances(nsPluginTag* aPluginTag)
       instance->Destroy();
 
       mInstances.RemoveElement(instance);
-      OnPluginInstanceDestroyed(pluginTag);
+      if (!JihadPrivateInstanceGone(jihadOf)) { OnPluginInstanceDestroyed(pluginTag); }   // Jihad T-872: the private cards' module's instance starts that module's timer, every other the ordinary one as before
 
       // Notify owning content that we destroyed its plugin out from under it
       if (objectContent) {
@@ -4343,3 +4343,349 @@ jihad_plugin_palm_page_focus(nsIDocShell* aDocShell, int aGain)
   return 0;
 #endif
 }
+
+// ── Jihad T-872 (cavekit-private-cards.md): A PLAYER PROCESS OF THEIR OWN FOR THE PRIVATE CARDS ──────────────
+//
+// WHY. The engine tells a plugin that its page is private (NPNVprivateModeBool), and the device's Flash player
+// keeps its stored objects on the disc all the same, in two folders whose names are fixed in its file: what a
+// private card's movie stored was read by the ordinary cards' movies, and was on the disc after its card closed.
+// One module of a plugin file serves every card (nsPluginTag::mPlugin), so the player cannot be given other
+// folders for some of its instances. So a private card's instances get a second module of the same file, the
+// twin (nsPluginTag::mJihadPrivatePlugin), in a process of its own that is marked at its launch
+// (PluginProcessParent::Launch); in that process, before the plugin library is opened, the two folders are
+// empty file systems that live in memory (ipc/contentproc/JihadPluginPrivate.c). The ordinary cards' module,
+// its process and its unload timer are what they were.
+//
+// IT FAILS CLOSED. A private owner never gets the ordinary module: when the twin cannot be made (the launch
+// fails, or its process refuses because a step of its set-up failed) the instance is not created, and the
+// page shows what it shows for a plugin that did not start. A plugin that runs inside this process has no
+// second copy to give, and is refused to a private card.
+//
+// ITS LIFE. The twin is unloaded as the ordinary module is: when its last instance has gone, a timer of its
+// own (the same dom.ipc.plugins.unloadTimeoutSecs) ends it unless a private card's movie starts before
+// (JihadPrivateInstanceGone, JihadPrivateMovieCame, Notify). So what a private card's movie stored lasts as
+// long as a private movie's player lives, the movies and the unload time after the last of them, and not as
+// long as the private session: the daemon holds the speaker's amplifier while any player process lives
+// (Jihad-Browser render/goanna/BrowserPageGoanna.cpp, T-657), and a second player holds memory, which a twin
+// idling until the last private card closed would have kept for hours. A twin that is alive also ends with
+// the last private card (the docshell's "last-pb-context-exited") and at the daemon's end
+// (nsPluginTag::TryUnloadPlugin). Its field is emptied at once every time, so the next private movie gets a
+// new process with empty folders. Each module's timer sees its own instances only.
+#include "nsILoadContext.h"
+#include "nsPIDOMWindow.h"
+#include <limits.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+#ifdef MOZ_ENABLE_NPAPI
+namespace mozilla {
+namespace plugins {
+// dom/plugins/ipc/PluginModuleParent.cpp, at its end: the module shut down from the event loop, once none of
+// its code is on the stack. Takes the reference over.
+void JihadEndModuleOffStack(already_AddRefed<nsNPAPIPlugin> aPlugin);
+// The same file: the module's child process, 0 when there is none to name.
+int32_t JihadModuleChildPid(PluginLibrary* aLibrary);
+} // namespace plugins
+} // namespace mozilla
+
+// HAS THE TWIN'S PROCESS MADE ITS VIEW? (review 66, F-002) The daemon's half of this is in libxul.so and the
+// child's in the plugin-container program: an older program beside a newer library does not know the mark,
+// starts as an ordinary player with the real folders, and connects like any other. So a process counts as
+// the private cards' only after its own list of mounts shows, at each of the player's folders, the file
+// system in memory that ipc/contentproc/JihadPluginPrivate.c puts there (source "jihad-private", type
+// tmpfs, the last mount at that place). The folders are the ones the child reads: the player's two, and for
+// a daemon that is not root (the proof on a PC) what $JIHAD_PLUGIN_PRIVATE_DIRS names. A pid that cannot be
+// had, a list that cannot be read and a folder that is not covered are all a "no".
+static bool
+JihadTwinCovered(int32_t aPid)
+{
+  nsTArray<nsCString> folders;
+  const char* named = geteuid() != 0 ? getenv("JIHAD_PLUGIN_PRIVATE_DIRS") : nullptr;
+  if (named && *named) {
+    // (as the child's strtok_r: empty pieces are passed over)
+    for (const char* p = named; *p; ) {
+      const size_t len = strcspn(p, ":");
+      if (len) {
+        folders.AppendElement(nsCString(p, len));
+      }
+      p += len;
+      if (*p == ':') {
+        p++;
+      }
+    }
+  } else {
+    folders.AppendElement(NS_LITERAL_CSTRING("/var/palm/data/.macromedia"));
+    folders.AppendElement(NS_LITERAL_CSTRING("/var/palm/data/.adobe"));
+  }
+  if (aPid <= 0 || folders.IsEmpty()) {
+    return false;
+  }
+  // a mount is listed at the place's own name, with no link in it
+  nsTArray<bool> covered;
+  for (uint32_t i = 0; i < folders.Length(); i++) {
+    char real[PATH_MAX];
+    if (!realpath(folders[i].get(), real)) {
+      return false;
+    }
+    folders[i].Assign(real);
+    covered.AppendElement(false);
+  }
+
+  char path[64];
+  snprintf(path, sizeof(path), "/proc/%d/mounts", (int)aPid);
+  FILE* mounts = fopen(path, "r");
+  if (!mounts) {
+    return false;
+  }
+  // A line is "source place type options 0 0"; a space, a tab, a line end or a backslash inside a name is
+  // written as a backslash and three octal digits. A line longer than the buffer comes in pieces, and only
+  // its first piece is read.
+  char line[1024];
+  bool atStart = true;
+  while (fgets(line, sizeof(line), mounts)) {
+    const bool whole = strchr(line, '\n') != nullptr;
+    if (atStart) {
+      char* save = nullptr;
+      const char* source = strtok_r(line, " \n", &save);
+      char* place = strtok_r(nullptr, " \n", &save);
+      const char* type = strtok_r(nullptr, " \n", &save);
+      if (source && place && type) {
+        char* out = place;
+        for (const char* in = place; *in; ) {
+          if (in[0] == '\\' && in[1] >= '0' && in[1] <= '3' && in[2] >= '0' && in[2] <= '7' && in[3] >= '0' && in[3] <= '7') {
+            *out++ = (char)(((in[1] - '0') << 6) | ((in[2] - '0') << 3) | (in[3] - '0'));
+            in += 4;
+          } else {
+            *out++ = *in++;
+          }
+        }
+        *out = 0;
+        for (uint32_t i = 0; i < folders.Length(); i++) {
+          if (folders[i].Equals(place)) {
+            covered[i] = !strcmp(source, "jihad-private") && !strcmp(type, "tmpfs");
+          }
+        }
+      }
+    }
+    atStart = whole;
+  }
+  fclose(mounts);
+  for (uint32_t i = 0; i < covered.Length(); i++) {
+    if (!covered[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Is the document this instance will belong to a private card's? The same walk as
+// nsNPAPIPluginInstance::IsPrivateBrowsing. A document that cannot be asked counts as private: the ordinary
+// player keeps what it is given, and a wrong "ordinary" cannot be taken back.
+static bool
+JihadOwnerIsPrivate(nsPluginInstanceOwner* aOwner)
+{
+  nsCOMPtr<nsIDocument> doc;
+  if (!aOwner || NS_FAILED(aOwner->GetDocument(getter_AddRefs(doc))) || !doc) {
+    return true;
+  }
+  nsCOMPtr<nsPIDOMWindowOuter> window = doc->GetWindow();
+  nsCOMPtr<nsIDocShell> docShell = window ? window->GetDocShell() : nullptr;
+  nsCOMPtr<nsILoadContext> loadContext = do_QueryInterface(docShell);
+  return !loadContext || loadContext->UsePrivateBrowsing();
+}
+
+// TagForPlugin for the callers that go on to the ordinary module's unload timer: the private cards' module has
+// a timer of its own (JihadPrivateInstanceGone), so its tag is not given to them. For every other module, and
+// for none at all, this is TagForPlugin.
+nsPluginTag*
+nsPluginHost::JihadOrdinaryTagForPlugin(nsNPAPIPlugin* aPlugin)
+{
+  nsPluginTag* pluginTag = TagForPlugin(aPlugin);
+  if (pluginTag && aPlugin && pluginTag->mJihadPrivatePlugin == aPlugin) {
+    return nullptr;
+  }
+  return pluginTag;
+}
+
+// GetPlugin for an instance about to be made: the ordinary module for an ordinary card's owner, exactly as
+// before; the twin for a private card's, made here when there is none.
+nsresult
+nsPluginHost::JihadGetPluginFor(nsPluginInstanceOwner* aOwner,
+                                const nsACString& aMimeType,
+                                nsNPAPIPlugin** aPlugin)
+{
+  if (!JihadOwnerIsPrivate(aOwner)) {
+    return GetPlugin(aMimeType, aPlugin);
+  }
+
+  *aPlugin = nullptr;
+
+  // If plugins haven't been scanned yet, do so now
+  LoadPlugins();
+
+  nsPluginTag* pluginTag = FindNativePluginForType(aMimeType, true);
+  if (!pluginTag) {
+    return NS_ERROR_FAILURE;
+  }
+
+  if (!nsNPAPIPlugin::RunPluginOOP(pluginTag)) {
+    fprintf(stderr, "[jihad-npapi] private: %s runs inside this process and has no second copy: "
+                    "not started in a private card\n", pluginTag->FileName().get());
+    return NS_ERROR_FAILURE;
+  }
+
+  if (!pluginTag->mJihadPrivatePlugin) {
+    RefPtr<nsNPAPIPlugin> twin;
+    // LoadModule reads this while it launches the process: the mark is given to this one child alone
+    pluginTag->mJihadLoadingPrivate = true;
+    nsresult rv = CreateNPAPIPlugin(pluginTag, getter_AddRefs(twin));
+    pluginTag->mJihadLoadingPrivate = false;
+    if (NS_FAILED(rv) || !twin) {
+      // (a child that refused has said why, on the line that begins "[jihad-npapi-child] private: REFUSED")
+      fprintf(stderr, "[jihad-npapi] private: no player of their own for the private cards (rv=0x%x): "
+                      "the movie is not started, and never in the ordinary player\n", (unsigned)rv);
+      return NS_FAILED(rv) ? rv : NS_ERROR_FAILURE;
+    }
+    // Made and connected: has it put the folders in memory? Asked here, before any instance can use it; a
+    // process that has not is ended as every twin is ended, and never becomes the tag's twin.
+    if (!JihadTwinCovered(mozilla::plugins::JihadModuleChildPid(twin->GetLibrary()))) {
+      fprintf(stderr, "[jihad-npapi] private: the player's process did not put its folders in memory: "
+                      "it is ended, the movie is not started\n");
+      mozilla::plugins::JihadEndModuleOffStack(twin.forget());
+      return NS_ERROR_FAILURE;
+    }
+    pluginTag->mJihadPrivatePlugin = twin;
+    fprintf(stderr, "[jihad-npapi] private: a player of their own for the private cards (%s)\n",
+            pluginTag->FileName().get());
+  }
+
+  NS_ADDREF(*aPlugin = pluginTag->mJihadPrivatePlugin);
+  return NS_OK;
+}
+
+// An instance has gone whose module was aPlugin. When that is a twin with no instance left, its own unload
+// timer is started: the ordinary module's wait (OnPluginInstanceDestroyed), by the same preference, on the
+// twin's own timer; a value of 0 ends it at the loop's next turn. Returns whether aPlugin is a twin, so that
+// the caller leaves the ordinary module's timer alone.
+bool
+nsPluginHost::JihadPrivateInstanceGone(nsNPAPIPlugin* aPlugin)
+{
+  nsPluginTag* pluginTag = nullptr;
+  for (nsPluginTag* tag = mPlugins; aPlugin && tag; tag = tag->mNext) {
+    if (tag->mJihadPrivatePlugin == aPlugin) {
+      pluginTag = tag;
+      break;
+    }
+  }
+  if (!pluginTag) {
+    return false;
+  }
+  for (uint32_t i = 0; i < mInstances.Length(); i++) {
+    if (mInstances[i]->GetPlugin() == aPlugin) {
+      return true;
+    }
+  }
+
+  if (pluginTag->mJihadPrivateUnloadTimer) {
+    pluginTag->mJihadPrivateUnloadTimer->Cancel();
+  } else {
+    pluginTag->mJihadPrivateUnloadTimer = do_CreateInstance(NS_TIMER_CONTRACTID);
+  }
+  if (!pluginTag->mJihadPrivateUnloadTimer) {
+    return true;
+  }
+  uint32_t unloadTimeout = Preferences::GetUint(kPrefUnloadPluginTimeoutSecs,
+                                                kDefaultPluginUnloadingTimeout);
+  pluginTag->mJihadPrivateUnloadTimer->InitWithCallback(this,
+                                                        1000 * unloadTimeout,
+                                                        nsITimer::TYPE_ONE_SHOT);
+  pluginTag->mJihadPrivateUnloadArmed = true;
+  fprintf(stderr, "[jihad-npapi] private: no private movie is left: their player ends in %u s unless one starts\n",
+          (unsigned)unloadTimeout);
+  return true;
+}
+
+// An instance of aPlugin has started: when that is the tag's twin, its unload timer is stopped (as
+// TrySetUpPluginInstance stops the ordinary module's for an ordinary instance).
+void
+nsPluginHost::JihadPrivateMovieCame(nsPluginTag* aPluginTag, nsNPAPIPlugin* aPlugin)
+{
+  if (!aPluginTag || !aPlugin || aPluginTag->mJihadPrivatePlugin != aPlugin ||
+      !aPluginTag->mJihadPrivateUnloadArmed || !aPluginTag->mJihadPrivateUnloadTimer) {
+    return;
+  }
+  aPluginTag->mJihadPrivateUnloadTimer->Cancel();
+  aPluginTag->mJihadPrivateUnloadArmed = false;
+  fprintf(stderr, "[jihad-npapi] private: a private movie started in time: their player stays\n");
+}
+
+// One tag's twin ends, and what its movies stored with it: its unload timer has fired (aByTimer; a twin with
+// a running instance is left, as Notify leaves the ordinary module), or the last private card has closed.
+// What is left of its instances goes first, while its tag still names it (a closing card's instances are
+// stopped by an event of their own, which may not have run yet; an instance that was stopped and kept is
+// still listed): as DestroyRunningInstances does it. Then the field is emptied, at once, and the module is
+// shut down from the event loop.
+void
+nsPluginHost::JihadEndPrivateModule(nsPluginTag* aPluginTag, bool aByTimer)
+{
+  if (aByTimer) {
+    aPluginTag->mJihadPrivateUnloadArmed = false;
+  }
+  RefPtr<nsNPAPIPlugin> twin = aPluginTag->mJihadPrivatePlugin;
+  if (!twin) {
+    return;
+  }
+
+  // a copy: an instance's end can take others out of the list
+  nsTArray<RefPtr<nsNPAPIPluginInstance>> left;
+  for (uint32_t i = 0; i < mInstances.Length(); i++) {
+    if (mInstances[i]->GetPlugin() == twin) {
+      if (aByTimer && mInstances[i]->IsRunning()) {
+        return;
+      }
+      left.AppendElement(mInstances[i]);
+    }
+  }
+  for (uint32_t i = 0; i < left.Length(); i++) {
+    nsNPAPIPluginInstance* instance = left[i];
+    if (!mInstances.Contains(instance)) {
+      continue;
+    }
+    if (instance->IsRunning()) {
+      instance->SetWindow(nullptr);
+      instance->Stop();
+    }
+
+    nsCOMPtr<nsIDOMElement> domElement;
+    instance->GetDOMElement(getter_AddRefs(domElement));
+    nsCOMPtr<nsIObjectLoadingContent> objectContent = do_QueryInterface(domElement);
+
+    instance->Destroy();
+    mInstances.RemoveElement(instance);
+
+    // Notify owning content that we destroyed its plugin out from under it
+    if (objectContent) {
+      objectContent->PluginDestroyed();
+    }
+  }
+
+  if (aPluginTag->mJihadPrivateUnloadTimer) {
+    aPluginTag->mJihadPrivateUnloadTimer->Cancel();
+  }
+  aPluginTag->mJihadPrivateUnloadArmed = false;
+  aPluginTag->mJihadPrivatePlugin = nullptr;
+  fprintf(stderr, "[jihad-npapi] private: %s: their player ends (%u instance(s) with it)\n",
+          aByTimer ? "no private movie for the unload time" : "the last private card closed",
+          (unsigned)left.Length());
+  mozilla::plugins::JihadEndModuleOffStack(twin.forget());
+}
+
+// The last private card has closed: every twin that is alive ends.
+void
+nsPluginHost::JihadEndPrivateModules()
+{
+  for (RefPtr<nsPluginTag> pluginTag = mPlugins; pluginTag; pluginTag = pluginTag->mNext) {
+    JihadEndPrivateModule(pluginTag, false);
+  }
+}
+#endif // MOZ_ENABLE_NPAPI

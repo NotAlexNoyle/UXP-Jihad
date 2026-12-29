@@ -448,7 +448,7 @@ PluginModuleChromeParent::LoadModule(const char* aFilePath, uint32_t aPluginId,
                                          aPluginTag->mSandboxLevel,
                                          aPluginTag->mSupportsAsyncInit));
     UniquePtr<LaunchCompleteTask> onLaunchedRunnable(new LaunchedTask(parent));
-    parent->mSubprocess->SetCallRunnableImmediately(!parent->mIsStartingAsync);
+    parent->mSubprocess->SetCallRunnableImmediately(!parent->mIsStartingAsync); parent->mSubprocess->JihadSetPrivate(aPluginTag->mJihadLoadingPrivate);   // Jihad T-872: nsPluginHost::JihadGetPluginFor is making the private cards' module
     bool launched = parent->mSubprocess->Launch(Move(onLaunchedRunnable),
                                                 aPluginTag->mSandboxLevel);
     fprintf(stderr, "[jihad-npapi] LoadModule path=%s async=%d launched=%d\n",
@@ -1213,7 +1213,7 @@ PluginModuleChromeParent::OnHangUIContinue()
 #endif // XP_WIN
 
 // Defined with the rest of the Jihad CPU-boost helpers further down this file.
-namespace { void JihadCpuBoostReleaseAll(); }
+namespace { void JihadCpuBoostReleaseAll(); void JihadCpuBoostReleaseModule(const void* aModule); void JihadCpuBoostOwner(NPP aInstance, const void* aModule); }   // (T-872: the last two are at the end of this file)
 
 void
 PluginModuleParent::ActorDestroy(ActorDestroyReason why)
@@ -1224,7 +1224,7 @@ PluginModuleParent::ActorDestroy(ActorDestroyReason why)
     // would leak — device-observed 2026-08-10, tunables still at 40/50000 after navigation with
     // no release logged. This runs for every ActorDestroyReason, normal and abnormal, which also
     // covers a plugin crash.
-    JihadCpuBoostReleaseAll();
+    JihadCpuBoostReleaseModule(this);   // T-872: this module's instances; with one player process alive that is every instance, as it was
 
     switch (why) {
     case AbnormalShutdown: {
@@ -2587,7 +2587,7 @@ PluginModuleParent::NPP_NewInternal(NPMIMEType pluginType, NPP instance,
     // return above this point either deletes |parentInstance| itself or hands it to NPP_Destroy,
     // and a boost acquired on one of those paths would never be released — which on this device
     // means leaving the WHOLE system tuned for battery burn with nothing owning it.
-    JihadCpuBoostAcquire(instance);
+    JihadCpuBoostAcquire(instance); JihadCpuBoostOwner(instance, this);   // T-872: and whose it is, for ActorDestroy
 
     return NS_OK;
 }
@@ -2923,3 +2923,105 @@ PluginModuleChromeParent::AnswerGetKeyState(const int32_t& aVirtKey,
     return PluginModuleParent::AnswerGetKeyState(aVirtKey, aRet);
 #endif
 }
+
+// ── Jihad T-872 (cavekit-private-cards.md): TWO PLAYER PROCESSES ALIVE AT ONCE ───────────────────────────────
+// The private cards' movies run in a module and a process of their own (nsPluginHost::JihadGetPluginFor), so
+// two modules can be alive, where everything above knew one.
+#include "base/task.h"
+
+namespace {
+
+// THE CPU BOOST, WHOSE INSTANCE IS WHOSE. ActorDestroy released the boost for every instance (ReleaseAll): with
+// two modules, the private cards' player ending (by its unload timer, or with the last private card) took the
+// boost from an ordinary card's movie that was still playing. An instance's module is noted when it takes the boost, and a module's
+// end releases its own instances. With one module alive every instance is its own, and the release is
+// JihadCpuBoostReleaseAll as before, line for line.
+struct JihadBoostOwner { NPP instance; const void* module; };
+nsTArray<JihadBoostOwner> gJihadBoostOwners;
+
+void
+JihadCpuBoostOwner(NPP aInstance, const void* aModule)
+{
+    // Only what holds the boost now is kept: an instance that left by NPP_Destroy, whose address a later
+    // instance of another module may be given, is dropped here.
+    for (uint32_t i = gJihadBoostOwners.Length(); i > 0; i--) {
+        const JihadBoostOwner& o = gJihadBoostOwners[i - 1];
+        if (o.instance == aInstance || !gJihadBoostedInstances.Contains(o.instance)) {
+            gJihadBoostOwners.RemoveElementAt(i - 1);
+        }
+    }
+    if (gJihadBoostedInstances.Contains(aInstance)) {
+        JihadBoostOwner o = { aInstance, aModule };
+        gJihadBoostOwners.AppendElement(o);
+    }
+}
+
+void
+JihadCpuBoostReleaseModule(const void* aModule)
+{
+    // the instances of the other modules that hold the boost
+    nsTArray<NPP> others;
+    for (uint32_t i = gJihadBoostOwners.Length(); i > 0; i--) {
+        const JihadBoostOwner o = gJihadBoostOwners[i - 1];
+        if (o.module == aModule) {
+            gJihadBoostOwners.RemoveElementAt(i - 1);
+        } else if (gJihadBoostedInstances.Contains(o.instance)) {
+            others.AppendElement(o.instance);
+        }
+    }
+    if (others.IsEmpty()) {
+        JihadCpuBoostReleaseAll();
+        return;
+    }
+    for (uint32_t i = gJihadBoostedInstances.Length(); i > 0; i--) {
+        if (!others.Contains(gJihadBoostedInstances[i - 1])) {
+            gJihadBoostedInstances.RemoveElementAt(i - 1);
+        }
+    }
+    fprintf(stderr, "[jihad-npapi] cpu boost kept (a module gone, %u instance(s) of another hold it)\n",
+            (unsigned)gJihadBoostedInstances.Length());
+    fflush(stderr);
+}
+
+} // anonymous namespace
+
+namespace mozilla {
+namespace plugins {
+
+// THE PRIVATE CARDS' MODULE, ENDED FROM THE EVENT LOOP. nsPluginHost::JihadEndPrivateModule is called by the
+// module's unload timer and from inside the last private docshell's destruction, and a module is destroyed
+// with its last reference
+// (~PluginModuleChromeParent aborts the process when its own code is on the stack). So the shutdown and the
+// release wait for the loop; and when the loop is one that turns inside a call of this module, they wait for
+// that call to come back, as CleanupFromTimeout and NotifyPluginCrashed do.
+static void
+JihadEndModuleNow(nsNPAPIPlugin* aPlugin)
+{
+    PluginLibrary* library = aPlugin->GetLibrary();
+    if (library && library->IsOOP() && !static_cast<PluginModuleParent*>(library)->OkToCleanup()) {
+        MessageLoop::current()->PostDelayedTask(NewRunnableFunction(&JihadEndModuleNow, aPlugin), 10);
+        return;
+    }
+    aPlugin->Shutdown();
+    NS_RELEASE(aPlugin);   // the last reference: the module goes with it, and its process with the module
+}
+
+void
+JihadEndModuleOffStack(already_AddRefed<nsNPAPIPlugin> aPlugin)
+{
+    MessageLoop::current()->PostTask(NewRunnableFunction(&JihadEndModuleNow, aPlugin.take()));
+}
+
+// The module's child process, for the daemon's look at that process's own list of mounts before the private
+// cards use it (nsPluginHost.cpp, JihadTwinCovered; review 66, F-002). 0: no process to name.
+int32_t
+JihadModuleChildPid(PluginLibrary* aLibrary)
+{
+    if (!aLibrary || !aLibrary->IsOOP()) {
+        return 0;
+    }
+    return (int32_t)static_cast<PluginModuleParent*>(aLibrary)->OtherPid();
+}
+
+} // namespace plugins
+} // namespace mozilla

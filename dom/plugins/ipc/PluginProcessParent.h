@@ -72,7 +72,7 @@ public:
     virtual void OnChannelConnected(int32_t peer_pid) override;
     virtual void OnChannelError() override;
 
-    bool IsConnected();
+    bool IsConnected(); void JihadSetPrivate(bool aPrivate) { mJihadPrivate = aPrivate; }   // Jihad T-872: before Launch, for the private cards' module alone
 
 private:
     void RunLaunchCompleteTask();
@@ -81,7 +81,7 @@ private:
     ipc::TaskFactory<PluginProcessParent> mTaskFactory;
     UniquePtr<LaunchCompleteTask> mLaunchCompleteTask;
     MessageLoop* mMainMsgLoop;
-    bool mRunCompleteTaskImmediately;
+    bool mRunCompleteTaskImmediately; bool mJihadPrivate = false;   // Jihad T-872: this child is given the mark (Launch)
 
     DISALLOW_EVIL_CONSTRUCTORS(PluginProcessParent);
 };

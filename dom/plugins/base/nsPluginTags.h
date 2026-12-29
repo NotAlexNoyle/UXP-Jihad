@@ -142,7 +142,7 @@ public:
               bool aFromExtension,
               int32_t aSandboxLevel);
 
-  void TryUnloadPlugin(bool inShutdown);
+  void TryUnloadPlugin(bool inShutdown); void JihadEndPrivatePlugin();   // Jihad T-872: the twin's end, defined at the end of nsPluginTags.cpp
 
   // plugin is enabled and not blocklisted
   bool IsActive();
@@ -171,7 +171,7 @@ public:
 
   PRLibrary     *mLibrary;
 #ifdef MOZ_ENABLE_NPAPI
-  RefPtr<nsNPAPIPlugin> mPlugin;
+  RefPtr<nsNPAPIPlugin> mPlugin; RefPtr<nsNPAPIPlugin> mJihadPrivatePlugin; bool mJihadLoadingPrivate = false; nsCOMPtr<nsITimer> mJihadPrivateUnloadTimer; bool mJihadPrivateUnloadArmed = false;   // Jihad T-872: a second module of the same file for private cards' instances (nsPluginHost::JihadGetPluginFor), the note LoadModule reads while that one is being made, and that module's own unload timer with whether it is running (nsPluginHost::JihadPrivateInstanceGone)
 #endif
   bool          mIsJavaPlugin;
   bool          mIsFlashPlugin;

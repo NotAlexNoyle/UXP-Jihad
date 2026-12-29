@@ -11,7 +11,7 @@
 // JihadPmLogSem.c — C, and deliberately carries no header, so it drops unchanged into both
 // this build and the daemon's. Declared here rather than in one because that is the entire
 // interface: one call whose only job is to keep the archive member in the link.
-extern "C" int jihad_pmlog_sem_installed(void);
+extern "C" int jihad_pmlog_sem_installed(void); extern "C" int jihad_plugin_private(int aArgc, char** aArgv);   // JihadPluginPrivate.c (T-872), in ipc/app/moz.build like the other two
 
 #ifdef XP_WIN
 #include <windows.h>
@@ -271,7 +271,7 @@ content_process_main(int argc, char* argv[])
 
 #if defined(XP_LINUX)
     if (XRE_GetProcessType() == GeckoProcessType_Plugin) {
-      jihad_join_player_cgroup();
+      jihad_join_player_cgroup(); jihad_plugin_private(argc, argv);   // T-872: the private cards' player gets the player's two folders in memory here, one thread and no plugin library yet, or ends
     }
 #endif
 

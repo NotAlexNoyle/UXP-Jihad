@@ -533,7 +533,7 @@ NS_IMETHODIMP nsPluginInstanceOwner::GetURL(const char *aURL,
     if (web && gesture && rootShell) {
       gJihadNewWindowShell = rootShell.get();
       gJihadNewWindowUrl = spec;
-      fprintf(stderr, "[jihad-bs] plugin link to a new window: to a new card (%s)\n", spec.get());
+      fprintf(stderr, "[jihad-bs] plugin link to a new window: to a new card (%u bytes)\n", (unsigned)spec.Length());   // (review 66, F-001: no address in the log, a private card's or any other's; its length alone)
     } else {
       fprintf(stderr, "[jihad-bs] plugin link to a new window refused (%s, %u ms after a pen event)\n",
               web ? "no tap on the movie" : "not a web address", gJihadPenMs ? nowMs - gJihadPenMs : 0);

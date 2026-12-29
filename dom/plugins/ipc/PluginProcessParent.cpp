@@ -82,7 +82,7 @@ PluginProcessParent::Launch(mozilla::UniquePtr<LaunchCompleteTask> aLaunchComple
     mLaunchCompleteTask = mozilla::Move(aLaunchCompleteTask);
 
     vector<string> args;
-    args.push_back(MungePluginDsoPath(mPluginFilePath));
+    args.push_back(MungePluginDsoPath(mPluginFilePath)); if (mJihadPrivate) args.push_back("-jihad-private-plugin");   // Jihad T-872: the mark, an argument of this one child (ipc/contentproc/JihadPluginPrivate.c reads it); never the environment, which every later child would inherit
 
     bool result = AsyncLaunch(args, selectedArchitecture);
     if (!result) {

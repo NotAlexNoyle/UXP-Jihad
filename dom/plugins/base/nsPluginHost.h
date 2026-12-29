@@ -252,7 +252,7 @@ public:
                                      nsPluginInstanceOwner** aOwner);
 
   // Does not accept nullptr and should never fail.
-  nsPluginTag* TagForPlugin(nsNPAPIPlugin* aPlugin);
+  nsPluginTag* TagForPlugin(nsNPAPIPlugin* aPlugin); nsPluginTag* JihadOrdinaryTagForPlugin(nsNPAPIPlugin* aPlugin); nsresult JihadGetPluginFor(nsPluginInstanceOwner* aOwner, const nsACString& aMimeType, nsNPAPIPlugin** aPlugin); void JihadEndPrivateModules(); void JihadEndPrivateModule(nsPluginTag* aPluginTag, bool aByTimer); bool JihadPrivateInstanceGone(nsNPAPIPlugin* aPlugin); void JihadPrivateMovieCame(nsPluginTag* aPluginTag, nsNPAPIPlugin* aPlugin);   // Jihad T-872: the private cards' player process, at the end of nsPluginHost.cpp
 #endif
 
   nsPluginTag* PluginWithId(uint32_t aId);

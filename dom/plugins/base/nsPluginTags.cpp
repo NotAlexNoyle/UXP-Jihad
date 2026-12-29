@@ -703,7 +703,7 @@ void nsPluginTag::TryUnloadPlugin(bool inShutdown)
 {
   // We never want to send NPP_Shutdown to an in-process plugin unless
   // this process is shutting down.
-  if (!mPlugin) {
+  if (inShutdown) { JihadEndPrivatePlugin(); } if (!mPlugin) {   // Jihad T-872: the daemon's end takes the private cards' module too
     return;
   }
   if (inShutdown || mPlugin->GetLibrary()->IsOOP()) {
@@ -1022,4 +1022,23 @@ nsFakePluginTag::GetLoaded(bool* ret)
 {
   *ret = true;
   return NS_OK;
+}
+
+// Jihad T-872 (cavekit-private-cards.md): the twin, a second module of this tag's file in a process of its own for the
+// private cards' instances (nsPluginHost::JihadGetPluginFor), ended here and now. The field is empty before the
+// shutdown is asked for, so no instance can join a process on its way out. This is the daemon's end, where every
+// instance has been destroyed already; while the daemon runs, the host ends a twin itself, off the stack, by the
+// twin's own unload timer or with the last private card (nsPluginHost::JihadEndPrivateModule).
+void nsPluginTag::JihadEndPrivatePlugin()
+{
+#ifdef MOZ_ENABLE_NPAPI
+  if (mJihadPrivateUnloadTimer) {
+    mJihadPrivateUnloadTimer->Cancel();
+  }
+  mJihadPrivateUnloadArmed = false;
+  RefPtr<nsNPAPIPlugin> twin = mJihadPrivatePlugin.forget();
+  if (twin) {
+    twin->Shutdown();
+  }
+#endif
 }
