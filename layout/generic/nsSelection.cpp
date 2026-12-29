@@ -2211,9 +2211,9 @@ nsFrameSelection::CommonPageMove(bool aForward,
                              nsIScrollableFrame::PAGES,
                              nsIScrollableFrame::SMOOTH);
 
-  // place the caret
-  HandleClick(offsets.content, offsets.offset,
-              offsets.offset, aExtend, false, CARET_ASSOCIATE_AFTER);
+  // place the caret (Jihad: inside the editable block it is in; the lines are long to keep this file's line numbers, see the note at its end)
+  bool jihadOut = mAncestorLimiter && !nsContentUtils::ContentIsDescendantOf(offsets.content, mAncestorLimiter); uint32_t jihadEdge = jihadOut && aForward ? mAncestorLimiter->GetChildCount() : 0;
+  if (jihadOut) HandleClick(mAncestorLimiter, jihadEdge, jihadEdge, aExtend, false, aForward ? CARET_ASSOCIATE_BEFORE : CARET_ASSOCIATE_AFTER); else HandleClick(offsets.content, offsets.offset, offsets.offset, aExtend, false, CARET_ASSOCIATE_AFTER);
 }
 
 nsresult
@@ -7107,3 +7107,9 @@ SelectionChangeListener::NotifySelectionChanged(nsIDOMDocument* aDoc,
 
   return NS_OK;
 }
+
+// Jihad, nsFrameSelection::CommonPageMove: a caret in an editable block stays in it. The place a page up or
+// down lies outside a block that is shorter than the page, and HandleClick lets go of the block's limit for a
+// place outside it: the caret left the block, the focus with it, and the next letter typed went nowhere until
+// the block was tapped again. The block's first or last place instead, as later Geckos have it. (Written into
+// the function's own lines, so that no line of this file moved: the build's profile goes by line numbers.)
