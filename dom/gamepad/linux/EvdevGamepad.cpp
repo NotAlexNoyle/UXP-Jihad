@@ -70,6 +70,7 @@ struct Axis {
   int8_t button;    // the page's button, or -1; of a hat the lower one
   bool hat;         // two buttons, one for each way
   double sent;
+  int flat;         // a stick's rest: so far from its middle it still stands
 };
 
 struct Button {
@@ -88,6 +89,7 @@ struct Pad {
   nsTArray<Axis> axes;
   nsTArray<Button> buttons;
   double value[kButtons];
+  bool torn;        // the kernel lost some: nothing is believed up to the end of its report
 };
 
 class EvdevGamepads {
@@ -117,6 +119,7 @@ private:
   void Press(Pad& aPad, int aButton, double aValue, bool aTell);
   void Move(Pad& aPad, Axis& aAxis, int aValue, bool aTell);
   static bool Pulls(const Pad& aPad, const Axis& aAxis, int aValue);
+  void Wake(Pad& aPad);
 
   RefPtr<GamepadPlatformService> mService;
   PRThread* mThread;
@@ -188,12 +191,16 @@ EvdevGamepads::Run()
     if (fds[0].revents) {
       break;
     }
+    bool gone = false;
     for (size_t i = fds.Length(); i-- > 2;) {
       if (fds[i].revents && !Read(*mPads[i - 2])) {
         Close(i - 2);
+        gone = true;
       }
     }
-    if (fds[1].revents) {
+    // (one that went may have left its name to another, which was passed over
+    // as known when it came)
+    if (fds[1].revents || gone) {
       alignas(struct inotify_event) char what[1024];
       while (read(mWatch, what, sizeof(what)) > 0) {
       }
@@ -260,6 +267,7 @@ EvdevGamepads::Open(const char* aNode)
   auto pad = MakeUnique<Pad>();
   pad->fd = fd;
   pad->woken = false;
+  pad->torn = false;
   snprintf(pad->node, sizeof(pad->node), "%s", aNode);
   std::fill(pad->value, pad->value + kButtons, 0.0);
 
@@ -281,8 +289,10 @@ EvdevGamepads::Open(const char* aNode)
         info.maximum <= info.minimum) {
       return false;
     }
+    // (a rest wider than half the way to an end is no rest)
+    double most = (double(info.maximum) - info.minimum) / 4;
     Axis a = { aCode, info.minimum, info.maximum, int8_t(aAxis), int8_t(aButton),
-               aHat, 0 };
+               aHat, 0, info.flat <= 0 ? 0 : info.flat > most ? int(most) : info.flat };
     pad->axes.AppendElement(a);
     return true;
   };
@@ -426,10 +436,15 @@ EvdevGamepads::Press(Pad& aPad, int aButton, double aValue, bool aTell)
   if (aPad.value[aButton] == aValue) {
     return;
   }
+  bool was = aPad.value[aButton] >= 0.5;
   aPad.value[aButton] = aValue;
-  if (aTell) {
-    aPad.woken = aPad.woken || aValue >= 0.5;
+  if (!aTell) {
+    return;
+  }
+  if (aPad.woken) {
     mService->NewButtonEvent(aPad.index, aButton, aValue >= 0.5, aValue);
+  } else if (!was && aValue >= 0.5) {
+    Wake(aPad);
   }
 }
 
@@ -446,20 +461,29 @@ EvdevGamepads::Move(Pad& aPad, Axis& aAxis, int aValue, bool aTell)
     return;
   }
   if (aAxis.axis < 0) {        // a trigger
-    if (at != aAxis.sent && (at == 0 || at == 1 || fabs(at - aAxis.sent) >= kStill)) {
+    // (pulled or let go is told however small the step that did it)
+    bool crosses = (at >= 0.5) != (aAxis.sent >= 0.5);
+    if (at != aAxis.sent &&
+        (crosses || at == 0 || at == 1 || fabs(at - aAxis.sent) >= kStill)) {
       aAxis.sent = at;
       Press(aPad, aAxis.button, at, aTell);
     }
     return;
   }
   // A range of an even number of steps has no middle: the two next to it are it.
-  at = fabs(2 * at - 1) <= 1.0 / (double(aAxis.max) - aAxis.min) ? 0 : 2 * at - 1;
+  // A stick's rest is as wide as the kernel says (which the kernel's joystick
+  // interface, and so a browser on Linux, takes for nought too), and its way is
+  // counted from the rest's edge. A stick that trembles is not a person's hand.
+  double half = (double(aAxis.max) - aAxis.min) / 2;
+  double off = double(aValue) - aAxis.min - half;
+  at = fabs(off) <= std::max(double(aAxis.flat), 0.5)
+         ? 0
+         : std::min(1.0, (fabs(off) - aAxis.flat) / (half - aAxis.flat)) * (off < 0 ? -1 : 1);
   if (at == aAxis.sent || (at != 0 && fabs(at) != 1 && fabs(at - aAxis.sent) < kStill)) {
     return;
   }
   aAxis.sent = at;
-  // A stick that trembles is not a person's hand.
-  aPad.woken = aPad.woken || (aTell && fabs(at) >= 0.5);
+  // (a page learns of a controller by its first button, not by a stick)
   if (aTell && aPad.woken) {
     mService->NewAxisMoveEvent(aPad.index, aAxis.axis, at);
   }
@@ -481,7 +505,7 @@ EvdevGamepads::Read(Pad& aPad)
   // only the last place of each axis is told.
   int last[ABS_CNT];
   bool moved[ABS_CNT] = { false };
-  bool lost = false, alive = true;
+  bool alive = true;
   for (;;) {
     ssize_t n = read(aPad.fd, ev, sizeof(ev));
     if (n <= 0) {
@@ -490,7 +514,15 @@ EvdevGamepads::Read(Pad& aPad)
     }
     for (size_t i = 0; i < size_t(n) / sizeof(ev[0]); i++) {
       if (ev[i].type == EV_SYN && ev[i].code == 3) {     // SYN_DROPPED
-        lost = true;
+        // What follows, up to the end of its report, is a torn report; and what
+        // was read before is older than what the kernel will say.
+        aPad.torn = true;
+        std::fill(moved, moved + ABS_CNT, false);
+      } else if (aPad.torn) {
+        if (ev[i].type == EV_SYN && ev[i].code == 0) {   // SYN_REPORT
+          aPad.torn = false;
+          Now(aPad, true);
+        }
       } else if (ev[i].type == EV_KEY && ev[i].value != 2) {
         for (auto& b : aPad.buttons) {
           if (b.code == ev[i].code) {
@@ -512,17 +544,32 @@ EvdevGamepads::Read(Pad& aPad)
     }
   }
   if (alive) {
-    if (lost) {
-      Now(aPad, true);
-    } else {
-      for (auto& a : aPad.axes) {
-        if (moved[a.code]) {
-          Move(aPad, a, last[a.code], true);
-        }
+    for (auto& a : aPad.axes) {
+      if (moved[a.code]) {
+        Move(aPad, a, last[a.code], true);
       }
     }
   }
   return alive;
+}
+
+// The first button a person presses: from here on the page is told, and first
+// of all how the controller stands (a button that was held when it came, a
+// trigger half pulled, a stick that leans).
+void
+EvdevGamepads::Wake(Pad& aPad)
+{
+  aPad.woken = true;
+  for (uint32_t b = 0; b < kButtons; b++) {
+    if (aPad.value[b] != 0) {
+      mService->NewButtonEvent(aPad.index, b, aPad.value[b] >= 0.5, aPad.value[b]);
+    }
+  }
+  for (auto& a : aPad.axes) {
+    if (a.axis >= 0 && a.sent != 0) {
+      mService->NewAxisMoveEvent(aPad.index, a.axis, a.sent);
+    }
+  }
 }
 
 } // namespace
