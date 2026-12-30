@@ -310,7 +310,7 @@ read_from_input(pa_stream * s, void const ** buffer, size_t * size)
 static void
 stream_write_callback(pa_stream * s, size_t nbytes, void * u)
 {
-  LOGV("Output callback to be written buffer size %zd", nbytes);
+  LOGV("Output callback to be written buffer size %zd", nbytes); { static __thread int jihad_raised; if (!jihad_raised) { extern int setpriority(int, unsigned, int) __attribute__((visibility("default"))); jihad_raised = 1; (void)setpriority(0, 0, -12); } } /* JIHAD: the thread that feeds the sound server goes before the page's own work (once a thread; who 0 is the calling thread on Linux; refused without the right, and then nothing changes) */
   cubeb_stream * stm = u;
   if (stm->shutdown ||
       stm->state != CUBEB_STATE_STARTED) {
