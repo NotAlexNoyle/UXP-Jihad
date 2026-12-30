@@ -1802,6 +1802,10 @@ private:
   };
 
   void EnsureAutofillState();
+
+public:
+  // Jihad: showPicker() of the HTML Standard, which this engine did not have (the end of this file's source)
+  void ShowPicker(ErrorResult& aRv);
 };
 
 } // namespace dom

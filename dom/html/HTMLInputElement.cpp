@@ -9010,6 +9010,35 @@ HTMLInputElement::GetLabels()
   return nsGenericHTMLElement::Labels();
 }
 
+// Jihad: HTMLInputElement.showPicker() (HTML Standard), which this engine did not have: the picker a tap on the field opens, asked for by the page's
+// own script, and only while the person's tap or key is being handled. A site's own "attach" button calls it on a file field nobody sees; without
+// it the call threw and the button did nothing. A date's and a time's picker are the embedder's, which opens them when the field is focused.
+void
+HTMLInputElement::ShowPicker(ErrorResult& aRv)
+{
+  if (IsDisabled() ||
+      (mType != NS_FORM_INPUT_FILE && mType != NS_FORM_INPUT_COLOR &&
+       HasAttr(kNameSpaceID_None, nsGkAtoms::readonly))) {
+    aRv.Throw(NS_ERROR_DOM_INVALID_STATE_ERR);
+    return;
+  }
+  // (the same sign a window opened by the page is judged by: set while an event of the person's own is handled)
+  nsCOMPtr<nsPIDOMWindowOuter> win = OwnerDoc()->GetWindow();
+  if (!win || win->GetPopupControlState() > openControlled) {
+    aRv.Throw(NS_ERROR_DOM_NOT_ALLOWED_ERR);
+    return;
+  }
+  if (mType == NS_FORM_INPUT_FILE) {
+    InitFilePicker((IsWebkitDirPickerEnabled() && HasAttr(kNameSpaceID_None, nsGkAtoms::webkitdirectory))
+                   ? FILE_PICKER_DIRECTORY : FILE_PICKER_FILE);
+  } else if (mType == NS_FORM_INPUT_COLOR) {
+    InitColorPicker();
+  } else if (mType == NS_FORM_INPUT_DATE || mType == NS_FORM_INPUT_TIME || mType == NS_FORM_INPUT_MONTH ||
+             mType == NS_FORM_INPUT_WEEK || mType == NS_FORM_INPUT_DATETIME_LOCAL) {
+    Focus(FocusOptions(), aRv);
+  }
+}
+
 } // namespace dom
 } // namespace mozilla
 

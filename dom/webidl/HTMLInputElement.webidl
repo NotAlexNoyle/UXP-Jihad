@@ -287,3 +287,9 @@ partial interface HTMLInputElement {
    BinaryName="getStepBaseAsDouble"]
   double getStepBase();
 };
+
+// Jihad: https://html.spec.whatwg.org/multipage/input.html#dom-input-showpicker
+partial interface HTMLInputElement {
+  [Throws]
+  void showPicker();
+};
