@@ -56,7 +56,7 @@ IdleDeadline::TimeRemaining()
     return 0.0;
   }
 
-  return std::max(mDeadline - performance->Now(), 0.0);
+  return std::max(double(int64_t(mDeadline / 2.0)) * 2.0 - performance->Now(), 0.0);   // Jihad: the deadline on the clock's own grid of 2 ms: a whole deadline less a rounded-down now gave up to 52 ms where 50 is the most
 }
 
 bool
