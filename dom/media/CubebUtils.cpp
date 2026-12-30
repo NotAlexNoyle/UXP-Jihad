@@ -123,7 +123,7 @@ void PrefChanged(const char* aPref, void* aClosure)
     StaticMutexAutoLock lock(sMutex);
     sCubebPlaybackLatencyInMilliseconds = std::min<uint32_t>(std::max<uint32_t>(value, 1), 1000);
   } else if (strcmp(aPref, PREF_CUBEB_LATENCY_MSG) == 0) {
-    sCubebMSGLatencyPrefSet = Preferences::HasUserValue(aPref);
+    sCubebMSGLatencyPrefSet = Preferences::HasUserValue(aPref) || Preferences::GetUint(aPref, 0u) > 0u; // JIHAD: an embedder's default counts as a person's own value does
     uint32_t value = Preferences::GetUint(aPref, CUBEB_NORMAL_LATENCY_FRAMES);
     StaticMutexAutoLock lock(sMutex);
     // 128 is the block size for the Web Audio API, which limits how low the
