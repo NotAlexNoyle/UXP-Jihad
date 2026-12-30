@@ -209,7 +209,7 @@ static const char kFontDejaVuSerif[] = "DejaVu Serif";
 static const char kFontFreeSans[] = "FreeSans";
 static const char kFontFreeSerif[] = "FreeSerif";
 static const char kFontTakaoPGothic[] = "TakaoPGothic";
-static const char kFontTwemojiMozilla[] = "Twemoji Mozilla";
+static const char kFontTwemojiMozilla[] = "Twemoji Mozilla"; static const char kJihadEmojiAsText[] = "OpenMoji Black"; static const char kJihadEmojiInColour[] = "OpenMoji Color";   // Jihad: the embedder's two emoji fonts, by their families (below)
 static const char kFontDroidSansFallback[] = "Droid Sans Fallback";
 static const char kFontWenQuanYiMicroHei[] = "WenQuanYi Micro Hei";
 static const char kFontNanumGothic[] = "NanumGothic";
@@ -228,10 +228,10 @@ gfxPlatformHeadless::GetCommonFallbackFonts(uint32_t aCh, uint32_t aNextCh,
         aFontList.AppendElement(kFontTwemojiMozilla);
     }
 
-    aFontList.AppendElement(kFontDejaVuSerif);
+    if (aNextCh == kVariationSelector15) { aFontList.AppendElement(kJihadEmojiAsText); } aFontList.AppendElement(kFontDejaVuSerif);   // Jihad: a sign asked for as text (U+FE0E follows) that no font for text has comes from the emoji drawn in black lines, not from the search over all fonts, which ended at the colour font: a picture where a letter was asked for
     aFontList.AppendElement(kFontFreeSerif);
     aFontList.AppendElement(kFontDejaVuSans);
-    aFontList.AppendElement(kFontFreeSans);
+    aFontList.AppendElement(kFontFreeSans); if (aNextCh != kVariationSelector15) { aFontList.AppendElement(kJihadEmojiInColour); }   // Jihad: and any other sign only the emoji fonts have stays the colour font's, as it was while there was one emoji font: the search over all fonts would take either
 
     // add fonts for CJK ranges
     // xxx - this isn't really correct, should use the same CJK font ordering
