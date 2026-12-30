@@ -1219,7 +1219,7 @@ pulse_source_info_cb(pa_context * context, const pa_source_info * info,
     devinfo->vendor_name = strdup(prop);
 
   devinfo->type = CUBEB_DEVICE_TYPE_INPUT;
-  devinfo->state = pulse_get_state_from_source_port(info->active_port);
+  devinfo->state = getenv("JIHAD_PULSE_SOURCE") ? (strcmp(info->name, getenv("JIHAD_PULSE_SOURCE")) == 0 ? CUBEB_DEVICE_STATE_ENABLED : CUBEB_DEVICE_STATE_DISABLED) : pulse_get_state_from_source_port(info->active_port);   /* Jihad: webOS's sources have no ports, so every one of them read as disabled and a page was told there is no microphone; the daemon names the one that is the microphone */
   devinfo->preferred = strcmp(info->name, list_data->default_source_name) == 0;
 
   devinfo->format = CUBEB_DEVICE_FMT_ALL;
