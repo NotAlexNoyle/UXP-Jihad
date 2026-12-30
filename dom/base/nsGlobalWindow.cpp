@@ -1983,7 +1983,7 @@ nsGlobalWindow::FreeInnerObjects(bool aForDocumentOpen)
   }
 
   mIdleObservers.Clear();
-
+  { nsCOMPtr<nsIDeviceSensors> ac = do_GetService(NS_DEVICE_SENSORS_CONTRACTID); if (ac) { ac->RemoveWindowAsListener(this); } } // JIHAD: a window given up listens no more (it did until it was collected, and the device's sensors ran for nobody)
   DisableIdleCallbackRequests();
 
   mChromeEventHandler = nullptr;
