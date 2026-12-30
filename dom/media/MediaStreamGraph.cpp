@@ -492,7 +492,7 @@ MediaStreamGraphImpl::AudioTrackPresent(bool& aNeedsAEC)
       }
     }
     if (source) {
-      audioTrackPresent = source->HasPendingAudioTrack();
+      audioTrackPresent = audioTrackPresent || source->HasPendingAudioTrack();   // Jihad: a track the source stream already holds counts as much as one it waits to add (a text read aloud by Pico, its track added at once, was "no audio": the graph stayed on the clock and nothing was played)
     }
   }
 
