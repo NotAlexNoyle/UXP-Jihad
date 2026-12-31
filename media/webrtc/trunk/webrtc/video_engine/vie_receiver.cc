@@ -434,7 +434,7 @@ void ViEReceiver::NotifyReceiverOfFecPacket(const RTPHeader& header) {
 
 int ViEReceiver::InsertRTCPPacket(const uint8_t* rtcp_packet,
                                   size_t rtcp_packet_length) {
-  {
+  std::list<RtpRtcp*> simulcast; {   // Jihad (T-879): the simulcast modules are told of the packet with receive_cs_ let go, from a copy of the list taken under it
     CriticalSectionScoped cs(receive_cs_.get());
     if (!receiving_rtcp_) {
       return -1;
@@ -444,12 +444,12 @@ int ViEReceiver::InsertRTCPPacket(const uint8_t* rtcp_packet,
       rtp_dump_->DumpPacket(rtcp_packet, rtcp_packet_length);
     }
 
-    std::list<RtpRtcp*>::iterator it = rtp_rtcp_simulcast_.begin();
-    while (it != rtp_rtcp_simulcast_.end()) {
-      RtpRtcp* rtp_rtcp = *it++;
-      rtp_rtcp->IncomingRtcpPacket(rtcp_packet, rtcp_packet_length);
-    }
+    simulcast = rtp_rtcp_simulcast_;
+  }   // (held across the calls it met ViEChannel::SetSendCodec, which holds rtp_rtcp_cs_ and waits for receive_cs_ to register the modules here, while a module told of a report asks ViEChannel::ProtectionRequest, which takes rtp_rtcp_cs_: a daemon hung for good in a call whose sender's size a page changed, 2026-12-30)
+  for (RtpRtcp* rtp_rtcp : simulcast) {   // (a module taken out meanwhile lives on in the channel's removed list until the channel itself goes, which the caller's hold on the channel manager prevents)
+    rtp_rtcp->IncomingRtcpPacket(rtcp_packet, rtcp_packet_length);
   }
+  // (one packet more may reach a module just taken out of the list: harmless)
   assert(rtp_rtcp_);  // Should be set by owner at construction time.
   int ret = rtp_rtcp_->IncomingRtcpPacket(rtcp_packet, rtcp_packet_length);
   if (ret != 0) {
