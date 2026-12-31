@@ -585,7 +585,7 @@ ScriptLoader::ProcessFetchedModuleSource(ModuleLoadRequest* aRequest)
 
   if (!aRequest->mModuleScript->HasParseError()) {
     StartFetchingModuleDependencies(aRequest);
-  }
+  } else { aRequest->ModuleErrored(); }   // Jihad: a module that did not compile, or whose names could not be looked up (this file's end)
 
   return NS_OK;
 }
@@ -653,7 +653,7 @@ ScriptLoader::CreateModuleScript(ModuleLoadRequest* aRequest)
       }
 
       moduleScript->SetParseError(error);
-      aRequest->ModuleErrored();
+      /* Jihad: its ModuleErrored() comes from ProcessFetchedModuleSource too, once the module map has the script (this file's end) */
       return NS_OK;
     }
 
@@ -663,7 +663,7 @@ ScriptLoader::CreateModuleScript(ModuleLoadRequest* aRequest)
     // the same as a parse error.
     rv = ResolveRequestedModules(aRequest, nullptr);
     if (NS_FAILED(rv)) {
-      aRequest->ModuleErrored();
+      /* Jihad: its ModuleErrored() comes from ProcessFetchedModuleSource, once the module map has the script (this file's end) */
       return NS_OK;
     }
   }
@@ -3368,7 +3368,7 @@ ScriptLoader::RegisterImportMap(UniquePtr<ImportMap> aImportMap)
 
   // Step 8. Set element's node document's import map to import map parse
   // result's import map.
-  mImportMap = std::move(aImportMap);
+  mImportMap = std::move(aImportMap); JihadForgetModulesFetchedAhead();   // Jihad: see this file's end
 }
 
 // https://html.spec.whatwg.org/multipage/webappapis.html#resolve-a-module-integrity-metadata
@@ -3398,3 +3398,49 @@ ScriptLoader::ComputeModuleIntegrity(nsIURI* aURI)
 
 } // dom namespace
 } // mozilla namespace
+
+// Jihad (T-829): GitHub's repository page stayed grey on the TouchPad: its module scripts ended in "TypeError: Error resolving module specifier:
+// react", a name the page's import map gives. The map is the page's first script, but the parser reads ahead and has the module scripts after it
+// fetched (PreloadURI) before the map's own element is run; with the files in the cache one was fetched and compiled, and its imports were
+// looked up (CreateModuleScript does it at once), before the map was registered. That module, with its error on it, was the one its element then
+// took from the preloads, and the one the module map kept for everybody else (rounds g4 to g6 of 2026-12-31: a first visit filled the page, every
+// later one did not; a PC runs the map's element first).
+//
+// Until an import map is registered the only module loads there can be are those fetched ahead: a module's own element, an inline module and a
+// dynamic import each disallow further maps before they begin. So when a map is registered, what was MADE ahead of it is let go: a preload that
+// has its module already, or whose address is no longer among the fetches under way (one that ended with a file of its imports missing has
+// no module any more; one that was told its file is there has none yet), leaves the preload list (its element begins a load of its own,
+// checked as any, which looks its imports up with the map), and the module map forgets every module fetched so far. A preload whose file has
+// not come yet, or is still being compiled, stays in the list: its module is made with the map there, and its element takes it over by the
+// same path as ever, with that path's checks (the
+// element's content policy, the map's integrity). To let those go too would have had the element's load wait for the preload's fetch through
+// the module map, where neither check is made (the Fable inspector's review of this change, 2026-12-31). The requests let go are not
+// cancelled; they run to their end by themselves. In a debug build an old request that is told of a module the map has forgotten trips
+// GetFetchedModule's assertion; a release build gives it none, and it ends in an error nobody sees.
+//
+// With it, in ProcessFetchedModuleSource: a module that does not compile, or whose names cannot be looked up, was told so (ModuleErrored)
+// inside CreateModuleScript, before the module map had its script. ModuleErrored can run a script of the page's, and a script that registers
+// the map there had this function clear the module map just before the script with the error was put into it. Both are told after the map
+// has it now, whatever the request's state (one cancelled while it was compiled off the main thread still has the load event to let go).
+//
+// (Two forms before this one: the tree builder kept from fetching a module ahead once it had seen a map, which Codex's review found two ways
+// around; and the modules' dependencies kept waiting until no map could come, which did not help, the names being looked up before that, and
+// which the next review found to hold the document for good.)
+namespace mozilla {
+namespace dom {
+
+void
+ScriptLoader::JihadForgetModulesFetchedAhead()
+{
+  for (uint32_t i = mPreloads.Length(); i-- > 0; ) {
+    ScriptLoadRequest* request = mPreloads[i].mRequest;
+    if (request->IsModuleRequest() &&
+        (request->AsModuleRequest()->mModuleScript || !mFetchingModules.Contains(request->mURI))) {
+      mPreloads.RemoveElementAt(i);
+    }
+  }
+  mFetchedModules.Clear();
+}
+
+} // namespace dom
+} // namespace mozilla

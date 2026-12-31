@@ -825,7 +825,7 @@ private:
   nsRefPtrHashtable<nsURIHashKey, mozilla::GenericPromise::Private> mFetchingModules;
   nsRefPtrHashtable<nsURIHashKey, ModuleScript> mFetchedModules;
 
-  nsCOMPtr<nsIConsoleReportCollector> mReporter;
+  nsCOMPtr<nsIConsoleReportCollector> mReporter;   /* Jihad (T-829), on this one line so that no line below moves; see ScriptLoader.cpp's end */ void JihadForgetModulesFetchedAhead();
 };
 
 class nsAutoScriptLoaderDisabler
