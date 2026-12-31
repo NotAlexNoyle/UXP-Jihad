@@ -2055,7 +2055,7 @@ RegExpParser<CharT>::ParseDisjunction()
                 Advance(2);
                 widechar value;
                 if (ParseUnicodeEscape(&value)) {
-                  builder->AddUnicodeCharacter(value, ignore_case_);
+                  if (unicode_) builder->AddUnicodeCharacter(value, ignore_case_); else builder->AddCharacter(static_cast<char16_t>(value));   // Jihad: see the note at this file's end
                 } else if (!unicode_) {
                   builder->AddCharacter('u');
                 } else {
@@ -2244,3 +2244,10 @@ irregexp::ParsePatternSyntax(frontend::TokenStream& ts, LifoAlloc& alloc, JSAtom
            ? ::ParsePatternSyntax(ts, alloc, str->latin1Chars(nogc), str->length(), unicode, dotall)
            : ::ParsePatternSyntax(ts, alloc, str->twoByteChars(nogc), str->length(), unicode, dotall);
 }
+
+// Jihad (T-856's proof on the PC found it, 2026-12-31): /\ud83d\ude80/.test("\ud83d\ude80") was false. Since the escapes' parsing was made one for
+// both modes, a \uXXXX that names half of a pair was added as unicode mode's lone surrogate also where the expression has no u flag: a first half
+// that matches only when no second half follows, a second half only when no first half stands before it. Without the flag an expression is matched
+// code unit by code unit, and such an escape is that one unit (the line marked above); every expression that writes an emoji as two escapes, or one
+// half and a class of the others (the libraries that find emoji all do), found nothing. Characters written as themselves were right, and so are
+// escapes in a class.
