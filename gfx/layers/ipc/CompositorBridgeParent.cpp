@@ -1834,7 +1834,7 @@ JihadCpuMeets(const gfx::IntRect& aOb, const int aBands[2][2], int aW, int aH)
 static ImageHost*
 JihadCpuVideoHost(Layer* aLayer)
 {
-  if (aLayer->GetType() != Layer::TYPE_IMAGE || !aLayer->AsLayerComposite()) return nullptr;
+  if ((aLayer->GetType() != Layer::TYPE_IMAGE && aLayer->GetType() != Layer::TYPE_CANVAS) || !aLayer->AsLayerComposite()) return nullptr;   // T-886: or a canvas layer's
   CompositableHost* h = aLayer->AsLayerComposite()->GetCompositableHost();
   return (h && h->GetType() == CompositableType::IMAGE) ? static_cast<ImageHost*>(h) : nullptr;
 }
@@ -1870,7 +1870,7 @@ JihadCpuVideoPicture(Layer* aLayer, TextureHost* aHost, const gfx::IntRect& aPic
   const uint64_t need = std::max(std::max(d.yOffset() + ySz, d.cbOffset() + cSz), d.crOffset() + cSz);
   if ((uint64_t)bh->GetBufferSize() < need) return false;
   if (aPic.IsEmpty() || !gfx::IntRect(0, 0, yW, yH).Contains(aPic)) return false;
-  if (static_cast<ImageLayer*>(aLayer)->GetSamplingFilter() == gfx::SamplingFilter::POINT) return false;
+  if ((aLayer->GetType() == Layer::TYPE_CANVAS ? static_cast<CanvasLayer*>(aLayer)->GetSamplingFilter() : static_cast<ImageLayer*>(aLayer)->GetSamplingFilter()) == gfx::SamplingFilter::POINT) return false;
   if (aHost->GetFlags() & TextureFlags::ORIGIN_BOTTOM_LEFT) { *aGeom = true; return false; }
   return true;
 }
@@ -1957,7 +1957,7 @@ JihadCpuCollect(Layer* aLayer, const RenderTargetIntRect& aParentClip, bool aRoo
   if (!aRoot && aLayer->IsBackfaceHidden()) return true;
   // drawn invisible (a part hidden for a frame without its parts); T-697: an image layer under JIHAD_GPU_CPU_VIDEO
   // goes to JihadCpuCollectVideo, which skips it the same way unless its next picture's composite is to be asked for
-  const bool videoLeaf = aLayer->GetType() == Layer::TYPE_IMAGE && JihadCpuVideoWanted();
+  const bool videoLeaf = (aLayer->GetType() == Layer::TYPE_IMAGE || aLayer->GetType() == Layer::TYPE_CANVAS) && JihadCpuVideoWanted();   // T-886: a canvas's own layer too (its host is an image host: JihadCpuDrawRgb's note)
   if (aLayer->GetEffectiveOpacity() <= 0.0f && !videoLeaf) return true;
   // the root's scissor is the frame within its own clip (LayerManagerComposite::Render's), a child's its
   // CalculateScissorRect from its container's
@@ -1988,8 +1988,8 @@ JihadCpuCollect(Layer* aLayer, const RenderTargetIntRect& aParentClip, bool aRoo
   const Layer::LayerType t = aLayer->GetType();
   // T-697: an image layer under JIHAD_GPU_CPU_VIDEO=1 is a video leaf when it can be (JihadCpuCollectVideo)
   if (videoLeaf) return JihadCpuCollectVideo(aLayer, clip, aBands, aW, aH, aLeaves, aN);
-  // an image or a canvas layer anywhere in the tree: a composite's traversal keeps their timed frames and
-  // notifications going even off the bands (review F10); such a tree stays on the GPU
+  // an image or a canvas layer anywhere in the tree, without JIHAD_GPU_CPU_VIDEO (with it both went to the leaf's collector above): a composite's
+  // traversal keeps their timed frames and notifications going even off the bands (review F10); such a tree stays on the GPU
   if (t == Layer::TYPE_IMAGE || t == Layer::TYPE_CANVAS) { aN.other++; return false; }
   if (!aLayer->IsVisible() || clip.IsEmpty()) return true;
   const gfx::IntRect vb = aLayer->GetLocalVisibleRegion().GetBounds().ToUnknownRect();
@@ -2397,14 +2397,14 @@ JihadCpuDrawVideo(uint8_t* aDest, int aStride, const JihadCpuLeaf& aLf, const gf
 static void
 JihadCpuDraw(JihadFrameRequest* aReq, const nsTArray<JihadCpuLeaf>& aLeaves, const int aBands[2][2], int aW, int aH, JihadCpuCount& aN)
 {
-  uint8_t* dest = aReq->dest;
+  uint8_t* const frame = aReq->dest; uint8_t* dest = frame; static uint8_t* sBand = nullptr; static size_t sBandLen = 0;   // T-886: each band composed in memory of our own (sBand, kept between frames and never given back: this runs on the compositor's thread alone) and its rows written to the frame once, below
   const int stride = aReq->stride;
   nsTArray<uint8_t> rowBuf;   // a row composed here and written to the frame once (write-through memory)
   for (int b = 0; b < 2; b++) {
     const int lo = std::max(0, aBands[b][0]), hi = std::min(aH, aBands[b][1]);
     if (hi <= lo) continue;
     const gfx::IntRect band(0, lo, aW, hi - lo);
-    memset(dest + (size_t)lo * stride, 0xFF, (size_t)(hi - lo) * stride);
+    { const size_t need = (size_t)(hi - lo) * stride; if (need > sBandLen) { free(sBand); sBand = (uint8_t*)malloc(need); sBandLen = sBand ? need : 0; } dest = sBand ? sBand - (size_t)lo * stride : frame; } memset(dest + (size_t)lo * stride, 0xFF, (size_t)(hi - lo) * stride);   // T-886: dest is the band's own memory from here on, addressed by the frame's rows (the frame itself where there is no memory to be had)
     for (size_t k = 0; k < aLeaves.Length(); k++) {
       const JihadCpuLeaf& lf = aLeaves[k];
       Layer* l = lf.layer;
@@ -2512,7 +2512,7 @@ JihadCpuDraw(JihadFrameRequest* aReq, const nsTArray<JihadCpuLeaf>& aLeaves, con
     for (int y = lo; y < hi; y++) {
       uint8_t* p = dest + (size_t)y * stride + 3;
       for (int x = 0; x < aW; x++, p += 4) *p = 0xFF;
-    }
+      if (dest != frame) memcpy(frame + (size_t)y * stride, dest + (size_t)y * stride, (size_t)aW * 4); }   // T-886: the row to the frame, once (JihadCpuDrawRgb's note at the file's end says what the four passes cost)
   }
 }
 
@@ -5049,8 +5049,9 @@ JihadCpuRgbPicture(Layer* aLayer, TextureHost* aHost, const gfx::IntRect& aPic, 
   const int32_t stride = ImageDataSerializer::GetRGBStride(d);
   if (stride < w * 4 || (uint64_t)bh->GetBufferSize() < (uint64_t)stride * h) return false;
   if (aPic.IsEmpty() || !gfx::IntRect(0, 0, w, h).Contains(aPic)) return false;
-  if (aHost->GetFlags() & TextureFlags::NON_PREMULTIPLIED) return false;
-  if (static_cast<ImageLayer*>(aLayer)->GetSamplingFilter() == gfx::SamplingFilter::POINT) return false;
+  if (aHost->GetFlags() & (TextureFlags::NON_PREMULTIPLIED | TextureFlags::RB_SWAPPED)) return false;
+  if (aLayer->GetType() == Layer::TYPE_CANVAS && !aHost->GetReadLock()) return false;   // (the note on a canvas's own layer, below)
+  if ((aLayer->GetType() == Layer::TYPE_CANVAS ? static_cast<CanvasLayer*>(aLayer)->GetSamplingFilter() : static_cast<ImageLayer*>(aLayer)->GetSamplingFilter()) == gfx::SamplingFilter::POINT) return false;
   if (aHost->GetFlags() & TextureFlags::ORIGIN_BOTTOM_LEFT) { *aGeom = true; return false; }
   // at most twice its size each way (the samples' place, above), which also keeps the quad within what the scaler's
   // own arithmetic holds (a picture of 8192 at twice: 16384 pixels; the review's finding 3: nothing accepted here is
@@ -5134,5 +5135,26 @@ JihadCpuDrawRgb(uint8_t* aDest, int aStride, const JihadCpuLeaf& aLf, const gfx:
   sDiag++;
 }
 
+
+// THE BAND IN MEMORY OF OUR OWN (2026-12-30, with the above): the frame's rows are write-through memory, where a
+// store goes to memory at once (round r7: a video's rows written at 60 to 120 MB/s). JihadCpuDraw cleared a band
+// there, copied its tiles there, drew its leaves there and then set every pixel's alpha byte there one byte at a
+// time: four passes over the band, and a frame whose own picture took 5 to 11 ms to scale was 25 ms in the composing
+// (r7's timeline, the job's "composed in"). The band is now composed in ordinary memory (JihadCpuDraw's sBand, as
+// large as the largest band so far, never given back, with no destructor to run at the process's end) by the same code at the same row addresses, and each row is
+// copied to the frame once at the end. What reads the standing pixels for an "over" reads the band's own memory,
+// which holds what the frame's would have held.
+//
+// A CANVAS'S OWN LAYER (2026-12-30, later the same day): a 2D canvas drawn in the page is a layer whose compositable is
+// an image host with one picture, a B8G8R8A8 or B8G8R8X8 buffer the page's side writes anew for each frame, drawn by
+// CanvasLayerComposite at the layer's effective transform (the base class's GetEffectiveTransformForBuffer is that
+// transform, and both passes draw the picture's whole rect at it). The collector refused a tree with a canvas layer anywhere in it
+// ("not tiled or colour"), so a page that draws a canvas at every turn (a game, a call's test picture) had every
+// frame go to the GPU pass with the canvas uploaded as a texture each time; round r7 found the leaf above never
+// reached for it. Under JIHAD_GPU_CPU_VIDEO such a layer is a leaf by the same rules and the same draw; a WebGL
+// canvas is not one (its picture is not in a buffer, or its origin is at the bottom: the GPU's as before).
+// One whose picture has no read lock is not one either (the review of 2026-12-30: a canvas shown again with no draw
+// between is sent with none, and the page's next draw writes that buffer in place while a frame may read it; the tiles'
+// leaf asks the same). The census counts a canvas drawn here among its "video" frames.
 } // namespace layers
 } // namespace mozilla
