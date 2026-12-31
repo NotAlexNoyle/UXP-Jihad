@@ -5112,9 +5112,12 @@ JihadCpuDrawRgb(uint8_t* aDest, int aStride, const JihadCpuLeaf& aLf, const gfx:
       uint8_t* d = aDest + (size_t)(dr.y + y0 + y) * aStride + (size_t)dr.x * 4;
       const uint8_t* r = rows + (size_t)y * scaledBytes + (size_t)cx * 4;
       // a row with no pixel that lets what is beneath through is written as it is (a canvas's capture carries alpha
-      // in its format and 255 in every pixel: the review's finding 5)
+      // in its format and 255 in every pixel: the review's finding 5). 253 and more count as none let through: libyuv's
+      // column filter weighs two samples by 127ths and gives 253 for two of 255, so every scaled row of an opaque picture
+      // read as letting through and was blended a pixel at a time (round r8 of 2026-12-31: 14 ms for a picture whose
+      // twin without alpha took 7)
       bool over = false;
-      if (alpha) { for (int x = 0; x < dr.width && !over; x++) over = r[x * 4 + 3] != 0xFF; }
+      if (alpha) { for (int x = 0; x < dr.width && !over; x++) over = r[x * 4 + 3] < 253; }
       if (over) {
         memcpy(under, d, rowBytes); JihadCpuOver(under, r, dr.width); memcpy(d, under, rowBytes);
       } else {
