@@ -1767,7 +1767,7 @@ JihadCpuVideoWanted()
 }
 // T-697 (F2): the instant a job's video pictures are chosen at, by its diff (JihadDiffNow) and by its CPU band frame
 // alike, so that what the diff found changed is what the frame draws; null when the job took no diff
-static TimeStamp sJihadVideoTime;
+static TimeStamp sJihadVideoTime; struct JihadCpuLeaf; struct JihadCpuCount; static bool JihadCpuIsPicture(TextureHost*); static bool JihadCpuRgbPicture(Layer*, TextureHost*, const gfx::IntRect&, bool*); static void JihadCpuDrawRgb(uint8_t*, int, const JihadCpuLeaf&, const gfx::IntRect&, JihadCpuCount&);   // T-886: at the file's end
 
 struct JihadCpuLeaf {
   Layer* layer;
@@ -1859,7 +1859,7 @@ JihadCpuVideoPicture(Layer* aLayer, TextureHost* aHost, const gfx::IntRect& aPic
 {
   *aGeom = false;
   BufferTextureHost* bh = aHost ? aHost->AsBufferTextureHost() : nullptr;
-  if (!bh || bh->GetBufferDescriptor().type() != BufferDescriptor::TYCbCrDescriptor || !bh->GetBuffer()) return false;
+  if (!bh || bh->GetBufferDescriptor().type() != BufferDescriptor::TYCbCrDescriptor || !bh->GetBuffer()) return bh && bh->GetBufferDescriptor().type() == BufferDescriptor::TRGBDescriptor && JihadCpuRgbPicture(aLayer, aHost, aPic, aGeom);   // T-886: a picture in an RGB buffer has its own check, at the file's end
   const YCbCrDescriptor& d = bh->GetBufferDescriptor().get_YCbCrDescriptor();
   const int yW = d.ySize().width, yH = d.ySize().height;
   if (yW <= 0 || yH <= 0 || yW > 8192 || yH > 8192 ||
@@ -1884,7 +1884,7 @@ JihadCpuHasVideo(Layer* aRoot)
     ImageHost* ih = found ? nullptr : JihadCpuVideoHost(l);
     RefPtr<TextureHost> host;
     gfx::IntRect pic;
-    if (ih && ih->JihadCpuImage(&host, &pic) && JihadCpuIsYCbCr(host)) {
+    if (ih && ih->JihadCpuImage(&host, &pic) && JihadCpuIsPicture(host)) {   // T-886: or one in an RGB buffer
       found = true;
     }
   });
@@ -1923,7 +1923,7 @@ JihadCpuCollectVideo(Layer* aLayer, const RenderTargetIntRect& aClip, const int 
   ob = ob.Intersect(leaf.clip);
   const bool invisible = aLayer->GetEffectiveOpacity() <= 0.0f;
   if (invisible || !JihadCpuMeets(ob, aBands, aW, aH)) {
-    if (invisible && !(pic && JihadCpuIsYCbCr(leaf.vhost))) return true;
+    if (invisible && !(pic && JihadCpuIsPicture(leaf.vhost))) return true;   // T-886: or one in an RGB buffer
     if (leaf.video) aLeaves.AppendElement(leaf);
     return true;
   }
@@ -2409,7 +2409,7 @@ JihadCpuDraw(JihadFrameRequest* aReq, const nsTArray<JihadCpuLeaf>& aLeaves, con
       const JihadCpuLeaf& lf = aLeaves[k];
       Layer* l = lf.layer;
       if (lf.video) {   // T-697: a video leaf (one off the bands is drawn nowhere)
-        if (lf.vdraw) JihadCpuDrawVideo(dest, stride, lf, band, aN);
+        if (lf.vdraw) { if (JihadCpuIsYCbCr(lf.vhost)) JihadCpuDrawVideo(dest, stride, lf, band, aN); else JihadCpuDrawRgb(dest, stride, lf, band, aN); }   // T-886: a picture in an RGB buffer
         continue;
       }
       if (l->GetType() == Layer::TYPE_COLOR) {
@@ -5010,6 +5010,128 @@ CompositorBridgeParent::RecvAllPluginsCaptured()
     "CompositorBridgeParent::RecvAllPluginsCaptured calls unexpected.");
   return false;
 #endif
+}
+
+
+// Jihad (T-886, 2026-12-30): THE VIDEO LEAF FOR A PICTURE IN AN RGB BUFFER. A <video> that shows a canvas's capture (a
+// call's own picture in a test, a shared screen) is an image layer whose picture is B8G8R8A8 or B8G8R8X8, not planar
+// YCbCr: under JIHAD_GPU_CPU_VIDEO it sent every band frame to the GPU band pass all the same, and with it the
+// planar video beside it. What that pass costs for such a picture on the TouchPad (round p2 of 2026-12-30, the
+// compositor's thread at 58 to 68 % of a core in a call): the GL driver tiles the texture on the CPU (_rb_tile, a
+// quarter of the thread's time), cleans the cache after it by a system call (another quarter), and the frame is read
+// back. Here the picture is scaled straight into the band's rows instead (libyuv ARGBScaleClip, bilinear, NEON) and
+// laid "over" what is under it when its format carries alpha (premultiplied, as the compositor blends).
+//
+// Its place is the planar leaf's: the pixels whose centres the quad covers. Its samples are libyuv's own scale of the
+// whole picture to that many pixels, not the GPU's at each pixel's centre. Made smaller, libyuv samples at centres too:
+// up to half a pixel apart at an edge where the quad's corners are not on whole pixels. Made larger, libyuv lays the
+// first sample on the first pixel and the last on the last, which is half a frame pixel off at the edges at twice the
+// size and more beyond (1 at three times, 3.7 at eight): a picture drawn at more than twice its size stays the GPU's
+// (the review of 2026-12-30, finding 2).
+} // namespace layers
+} // namespace mozilla
+#include "libyuv/scale_argb.h"
+namespace mozilla {
+namespace layers {
+
+// the picture is one this leaf draws: 8 bits a channel in the slot's own byte order, premultiplied, its rect within
+// the buffer, a linear filter, not upside down (the planar leaf's rules, JihadCpuVideoPicture)
+static bool
+JihadCpuRgbPicture(Layer* aLayer, TextureHost* aHost, const gfx::IntRect& aPic, bool* aGeom)
+{
+  *aGeom = false;
+  BufferTextureHost* bh = aHost ? aHost->AsBufferTextureHost() : nullptr;
+  if (!bh || bh->GetBufferDescriptor().type() != BufferDescriptor::TRGBDescriptor || !bh->GetBuffer()) return false;
+  const RGBDescriptor& d = bh->GetBufferDescriptor().get_RGBDescriptor();
+  if (d.format() != gfx::SurfaceFormat::B8G8R8A8 && d.format() != gfx::SurfaceFormat::B8G8R8X8) return false;
+  const int w = d.size().width, h = d.size().height;
+  if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return false;
+  const int32_t stride = ImageDataSerializer::GetRGBStride(d);
+  if (stride < w * 4 || (uint64_t)bh->GetBufferSize() < (uint64_t)stride * h) return false;
+  if (aPic.IsEmpty() || !gfx::IntRect(0, 0, w, h).Contains(aPic)) return false;
+  if (aHost->GetFlags() & TextureFlags::NON_PREMULTIPLIED) return false;
+  if (static_cast<ImageLayer*>(aLayer)->GetSamplingFilter() == gfx::SamplingFilter::POINT) return false;
+  if (aHost->GetFlags() & TextureFlags::ORIGIN_BOTTOM_LEFT) { *aGeom = true; return false; }
+  // at most twice its size each way (the samples' place, above), which also keeps the quad within what the scaler's
+  // own arithmetic holds (a picture of 8192 at twice: 16384 pixels; the review's finding 3: nothing accepted here is
+  // left undrawn by JihadCpuDrawRgb)
+  gfx::Matrix m;
+  if (!aLayer->GetEffectiveTransformForBuffer().Is2D(&m) || m._11 > 2.0f || m._22 > 2.0f) { *aGeom = true; return false; }
+  return true;
+}
+
+// a texture host holding a picture one of the two leaves may draw: a planar YCbCr buffer or an RGB one in the slot's
+// byte order (the census of frames with a video, and the invisible layer's rule in JihadCpuCollectVideo)
+static bool
+JihadCpuIsPicture(TextureHost* aHost)
+{
+  BufferTextureHost* bh = aHost ? aHost->AsBufferTextureHost() : nullptr;
+  if (!bh) return false;
+  if (bh->GetBufferDescriptor().type() == BufferDescriptor::TYCbCrDescriptor) return true;
+  if (bh->GetBufferDescriptor().type() != BufferDescriptor::TRGBDescriptor) return false;
+  const gfx::SurfaceFormat f = bh->GetBufferDescriptor().get_RGBDescriptor().format();
+  return f == gfx::SurfaceFormat::B8G8R8A8 || f == gfx::SurfaceFormat::B8G8R8X8;
+}
+
+static void
+JihadCpuDrawRgb(uint8_t* aDest, int aStride, const JihadCpuLeaf& aLf, const gfx::IntRect& aBand, JihadCpuCount& aN)
+{
+  const TimeStamp t0 = TimeStamp::Now();
+  BufferTextureHost* bh = aLf.vhost->AsBufferTextureHost();
+  const uint8_t* buf = bh ? bh->GetBuffer() : nullptr;
+  if (!buf) return;
+  const RGBDescriptor& desc = bh->GetBufferDescriptor().get_RGBDescriptor();
+  const int32_t srcStride = ImageDataSerializer::GetRGBStride(desc);
+  const bool alpha = desc.format() == gfx::SurfaceFormat::B8G8R8A8 && !(aLf.layer->GetContentFlags() & Layer::CONTENT_OPAQUE);
+  const gfx::IntRect& pic = aLf.vpic;
+  const gfx::IntRect quad = JihadCoveredPixels(gfx::Rect(aLf.vx0, aLf.vy0, pic.width * aLf.vsx, pic.height * aLf.vsy));
+  const gfx::IntRect dr = quad.Intersect(aLf.clip).Intersect(aBand);
+  if (dr.IsEmpty()) return;
+  // Scaled a strip of rows at a time into memory of our own (the frame's is write-through, JihadCpuDraw's note; some
+  // 64 KB, so that no megabyte is mapped and given back for every frame), each strip then written to the frame once.
+  // ARGBScaleClip writes the clip's rows at dst + clip_y * stride: the whole quad's origin is given, so that the
+  // strip's first row is our first byte (an address only: nothing outside our memory is written). The clip always
+  // begins at the quad's first column, and the columns left of the frame's part are scaled and not used: with a clip
+  // that begins further right libyuv moves its source on and still clamps its row's read against the whole width, so
+  // a picture made smaller with its left cut and its last rows in the band was read up to twelve bytes past its
+  // buffer's end (the review of 2026-12-30, finding 1).
+  const int cx = dr.x - quad.x, cy = dr.y - quad.y, cols = cx + dr.width, scaledBytes = cols * 4, rowBytes = dr.width * 4;
+  const int strip = std::max(1, std::min(dr.height, 65536 / scaledBytes));
+  nsTArray<uint8_t> mem;
+  mem.SetLength((size_t)scaledBytes * strip + (alpha ? rowBytes : 0));
+  uint8_t* rows = mem.Elements();
+  uint8_t* under = alpha ? rows + (size_t)scaledBytes * strip : nullptr;
+  const uint8_t* src = buf + (size_t)pic.y * srcStride + (size_t)pic.x * 4;
+  for (int y0 = 0; y0 < dr.height; y0 += strip) {
+    const int n = std::min(strip, dr.height - y0);
+    uint8_t* origin = (uint8_t*)((uintptr_t)rows - (uintptr_t)(cy + y0) * scaledBytes);
+    if (libyuv::ARGBScaleClip(src, srcStride, pic.width, pic.height, origin, scaledBytes, quad.width, quad.height,
+                              0, cy + y0, cols, n, libyuv::kFilterBilinear) != 0) break;
+    for (int y = 0; y < n; y++) {
+      uint8_t* d = aDest + (size_t)(dr.y + y0 + y) * aStride + (size_t)dr.x * 4;
+      const uint8_t* r = rows + (size_t)y * scaledBytes + (size_t)cx * 4;
+      // a row with no pixel that lets what is beneath through is written as it is (a canvas's capture carries alpha
+      // in its format and 255 in every pixel: the review's finding 5)
+      bool over = false;
+      if (alpha) { for (int x = 0; x < dr.width && !over; x++) over = r[x * 4 + 3] != 0xFF; }
+      if (over) {
+        memcpy(under, d, rowBytes); JihadCpuOver(under, r, dr.width); memcpy(d, under, rowBytes);
+      } else {
+        memcpy(d, r, rowBytes);
+      }
+    }
+  }
+  aLf.vdrawn = true;
+  aN.vdrawn++;
+  aN.rects++;
+  static uint32_t sDiag = 0;
+  if (sDiag < 8 || (sDiag % 300) == 0) {
+    JIHAD_GPU_LOG("[jihad-gpu] cpu rgb leaf %u: picture %dx%d at %d,%d of a %dx%d buffer, quad %d,%d %dx%d (scale %.4f x %.4f), drawn %d..%d x %d..%d (%d px) in band rows %d..%d, %s, %.2f ms\n",
+                  sDiag, pic.width, pic.height, pic.x, pic.y, desc.size().width, desc.size().height, quad.x, quad.y, quad.width, quad.height,
+                  aLf.vsx, aLf.vsy, dr.x, dr.XMost(), dr.y, dr.YMost(), dr.width * dr.height, aBand.y, aBand.YMost(),
+                  alpha ? "laid over" : "opaque", (TimeStamp::Now() - t0).ToMilliseconds());
+  }
+  sDiag++;
 }
 
 } // namespace layers
