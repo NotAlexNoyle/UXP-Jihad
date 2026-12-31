@@ -3072,3 +3072,18 @@ PuppetWidget::OnWindowedPluginKeyEvent(const NativeEventData& aKeyEventData,
 
 } // namespace widget
 } // namespace mozilla
+
+// T-886: the request count the compose job that writes to aDest began with, when that job is the last main-lane one of
+// this widget's bridge (CompositorBridgeParent.cpp, "what a job took in"). 1 and the count when known, else 0.
+namespace mozilla { namespace layers { bool JihadConsumedSeq(const void* aBridge, const void* aDest, uint32_t* aSeq); } }
+extern "C" {
+MOZ_EXPORT int
+jihad_offscreen_composed_seq(nsIWidget* aWidget, const void* aDest, uint32_t* aSeq)
+{
+  if (!aWidget || !aDest || !aSeq) {
+    return 0;
+  }
+  mozilla::layers::CompositorBridgeParent* bridge = static_cast<mozilla::widget::PuppetWidget*>(aWidget)->JihadBridge();
+  return bridge && mozilla::layers::JihadConsumedSeq(bridge, aDest, aSeq) ? 1 : 0;
+}
+} // extern "C"

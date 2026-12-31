@@ -3102,7 +3102,7 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
   // read; the daemon shifts the rest of its buffer in place.
   const uint32_t seqNow = JihadRequests();
   const bool treeChanged = !mJihadSeqKnown || seqNow != mJihadSeqAtLast;
-  mJihadSeqAtLast = seqNow; mJihadSeqKnown = true;
+  mJihadSeqAtLast = seqNow; mJihadSeqKnown = true; { void JihadNoteConsumed(const void*, uint32_t, bool, const void*); JihadNoteConsumed(this, seqNow, !aReq->bandsOnly && !aReq->verify, aReq->dest); }   // (T-886: the note at the file's end)
   const bool scrollOnly = scrollChanged && !viewChanged && !treeChanged;
   // T-505 (E2): a frame without its parts: their list, signature and the card's hold set from this job's tree state,
   // and their picture read here when the daemon holds none of this signature (CompositorOGL.h, partsDest)
@@ -5179,5 +5179,43 @@ JihadCpuDrawRgb(uint8_t* aDest, int aStride, const JihadCpuLeaf& aLf, const gfx:
 // bands alone (flag 16, the express lane's: it keeps the whole path's full-width read). The first way written, the
 // frame treated as a scroll-only one, dropped the diff: the review of 2026-12-31 (Codex) found a job that hides the
 // parts after one that showed them would have lost their rows. JIHAD_GPU_STILL_BANDS=0 turns it off.
+// T-886 (2026-12-31), what a job took in. The daemon pulls a frame when the request count moves, and judged a job
+// by the count it read when it POSTED the job: a request that came between the post and the job's start (a video's
+// picture after the canvas's transaction) is in that job's frame, yet the daemon took it for the next frame's and
+// asked again: the still frame above, one in six on a call's page, published as a copy of the one before. Here each
+// bridge's last main-lane job (not the express lane's bands-only jobs, not a verify) leaves the count it began with
+// and the memory it writes to; the daemon asks with that memory when the job is done (jihad_offscreen_composed_seq,
+// widget/PuppetWidget.cpp) and asks for another frame only for what came after. The memory names the job: with two
+// jobs on their way the older one's question finds the newer one's entry and reads "not known", so no job is credited
+// with what another took in (the review of 2026-12-31). A few bridges at most live at once; a ninth takes the
+// oldest's place, and a bridge not found reads as not known (the daemon then judges as before).
+static struct { Atomic<uintptr_t> who; Atomic<uint32_t> seq; Atomic<uintptr_t> dest; } sJihadConsumed[8];
+
+void
+JihadNoteConsumed(const void* aBridge, uint32_t aSeq, bool aMainLane, const void* aDest)
+{
+  if (!aMainLane || !aDest) return;
+  static uint32_t sNext = 0;   // (the compositor's thread alone writes)
+  int k = -1;
+  for (int i = 0; i < 8 && k < 0; i++) if (sJihadConsumed[i].who == (uintptr_t)aBridge) k = i;
+  if (k < 0) k = sNext++ % 8;
+  // (the memory first cleared: a reader between the two writes finds no job, never one job's memory with another's count)
+  sJihadConsumed[k].dest = 0; sJihadConsumed[k].who = (uintptr_t)aBridge; sJihadConsumed[k].seq = aSeq; sJihadConsumed[k].dest = (uintptr_t)aDest;
+}
+
+bool
+JihadConsumedSeq(const void* aBridge, const void* aDest, uint32_t* aSeq)
+{
+  if (!aDest) return false;
+  for (int i = 0; i < 8; i++) {
+    if (sJihadConsumed[i].who != (uintptr_t)aBridge || sJihadConsumed[i].dest != (uintptr_t)aDest) continue;
+    const uint32_t seq = sJihadConsumed[i].seq;
+    if (sJihadConsumed[i].who != (uintptr_t)aBridge || sJihadConsumed[i].dest != (uintptr_t)aDest) return false;   // (it changed under the read)
+    *aSeq = seq;
+    return true;
+  }
+  return false;
+}
+
 } // namespace layers
 } // namespace mozilla
