@@ -44,7 +44,7 @@ public:
   void SetImage(const RefPtr<layers::Image>& aImage)
   {
     MutexAutoLock lock(mMutex);
-    mImage = aImage; { void JihadCanvasGave(); JihadCanvasGave(); }   // (T-886: counted, the note at the file's end)
+    mImage = aImage; { void JihadCanvasGave(); JihadCanvasGave(); } if (mJihadWaiting.Length() >= 3) mJihadWaiting.RemoveElementAt(0); mJihadWaiting.AppendElement(aImage);   // (T-886: counted, and kept for the graph's next pull: the notes at the file's end)
   }
 
   void NotifyPull(MediaStreamGraph* aGraph, StreamTime aDesiredTime) override
@@ -58,7 +58,8 @@ public:
       RefPtr<Image> image = mImage; { void JihadCanvasTook(const void*, int32_t); JihadCanvasTook(this, image ? image->GetSerial() : -1); }
       IntSize size = image ? image->GetSize() : IntSize(0, 0);
       VideoSegment segment;
-      segment.AppendFrame(image.forget(), delta, size, mPrincipalHandle);
+      StreamTime left = delta; for (uint32_t i = 0, n = mJihadWaiting.Length(); n > 1 && i + 1 < n && left > 1; i++) { RefPtr<Image> w = mJihadWaiting[i]; if (!w || w == image || w->GetSize() != size) continue; const StreamTime part = std::max<StreamTime>(1, delta / n); const IntSize ws = w->GetSize(); { void JihadCanvasTook(const void*, int32_t); JihadCanvasTook(nullptr, w->GetSerial()); } segment.AppendFrame(w.forget(), part, ws, mPrincipalHandle); left -= part; } mJihadWaiting.Clear();   // (T-886: the pictures captured before the newest, each a share of the time)
+      segment.AppendFrame(image.forget(), left, size, mPrincipalHandle);
 
       mSourceStream->AppendToTrack(mTrackId, &segment);
     }
@@ -80,6 +81,7 @@ private:
   Mutex mMutex;
   // The below members are protected by mMutex.
   RefPtr<layers::Image> mImage;
+  nsTArray<RefPtr<layers::Image>> mJihadWaiting;   // T-886: the pictures captured since the graph's last pull, oldest first (three at most)
 };
 
 OutputStreamDriver::OutputStreamDriver(SourceMediaStream* aSourceStream,
@@ -310,6 +312,7 @@ JihadCanvasGave()
 void
 JihadCanvasTook(const void* aWho, int32_t aSerial)
 {
+  if (!aWho) { if (aSerial >= 0) ++sJihadCanvasTook; return; }   // (a picture that waited for this pull: counted, and not the stream's newest)
   // (a graph's thread comes here, one graph at a time in this daemon: the table and the clock need no lock. Past eight
   // captures at once the table's turns evict one another and the same picture counts again: a reading's limit)
   static struct { const void* who; int32_t serial; } sLast[8];
@@ -335,6 +338,17 @@ JihadCanvasTook(const void* aWho, int32_t aSerial)
   }
 }
 
+// T-886 (2026-12-31), every captured picture handed on. SetImage kept the newest picture alone and the stream graph
+// took whatever stood there at its next pull, so of two pictures captured between two pulls the first was never sent
+// (the note above; the counts of round r12 say how many). The pictures captured since the last pull now wait in order
+// (three at most: more than that between two pulls is a graph that does not run, and the oldest goes), and a pull
+// hands on each of them with a share of the time it appends, the newest last, which stands until the next pull as
+// before. Behind the graph each is a picture of its own: a sender's converter makes it, a video shows it for its share.
+// A waiting picture of another size than the newest is left out (a canvas resized and resized back between two pulls
+// showed its consumers the last size alone, and a recorder ends its session on a size it did not begin with: the
+// review of 2026-12-31). And a sender's converter that throws the newest picture away now forgets that it saw it
+// (MediaPipeline.cpp, the throttle), so the next pull's repeat of it is made: it used to be taken for a picture
+// already sent, and the far side stood on the one before until the canvas was drawn again.
 } // namespace dom
 } // namespace mozilla
 
