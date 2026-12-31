@@ -44,7 +44,7 @@ public:
   void SetImage(const RefPtr<layers::Image>& aImage)
   {
     MutexAutoLock lock(mMutex);
-    mImage = aImage;
+    mImage = aImage; { void JihadCanvasGave(); JihadCanvasGave(); }   // (T-886: counted, the note at the file's end)
   }
 
   void NotifyPull(MediaStreamGraph* aGraph, StreamTime aDesiredTime) override
@@ -55,7 +55,7 @@ public:
       MutexAutoLock lock(mMutex);
       MOZ_ASSERT(mSourceStream);
 
-      RefPtr<Image> image = mImage;
+      RefPtr<Image> image = mImage; { void JihadCanvasTook(const void*, int32_t); JihadCanvasTook(this, image ? image->GetSerial() : -1); }
       IntSize size = image ? image->GetSize() : IntSize(0, 0);
       VideoSegment segment;
       segment.AppendFrame(image.forget(), delta, size, mPrincipalHandle);
@@ -292,6 +292,47 @@ CanvasCaptureMediaStream::StopCapture()
 
   mOutputStreamDriver->Forget();
   mOutputStreamDriver = nullptr;
+}
+
+// T-886 (2026-12-31): where a captured canvas's pictures go, counted (JIHAD_CALL_COUNTS=1 prints them, every five
+// seconds, to the daemon's log). A picture captured at a turn of the screen is not queued: SetImage keeps the newest
+// one alone, and the stream graph takes whatever stands there when it next pulls (NotifyPull, every 10 ms or so when
+// its thread gets the core). Two pictures captured between two pulls are one for everything behind: the encoder never
+// sees the first. Round r11 read an encoder GIVEN 21 pictures a second by a page that drew and captured 26.
+static Atomic<uint32_t> sJihadCanvasGave(0), sJihadCanvasTook(0);
+
+void
+JihadCanvasGave()
+{
+  ++sJihadCanvasGave;
+}
+
+void
+JihadCanvasTook(const void* aWho, int32_t aSerial)
+{
+  // (a graph's thread comes here, one graph at a time in this daemon: the table and the clock need no lock. Past eight
+  // captures at once the table's turns evict one another and the same picture counts again: a reading's limit)
+  static struct { const void* who; int32_t serial; } sLast[8];
+  static TimeStamp sSince;
+  static const bool sOn = getenv("JIHAD_CALL_COUNTS") != nullptr;
+  int k = -1;
+  for (int i = 0; i < 8 && k < 0; i++) if (sLast[i].who == aWho) k = i;
+  if (k < 0) {
+    static uint32_t sNext = 0;
+    k = sNext++ % 8; sLast[k].who = aWho; sLast[k].serial = -1;
+  }
+  if (aSerial >= 0 && aSerial != sLast[k].serial) { sLast[k].serial = aSerial; ++sJihadCanvasTook; }
+  if (!sOn) return;
+  const TimeStamp now = TimeStamp::Now();
+  if (sSince.IsNull()) { sSince = now; return; }
+  const double ms = (now - sSince).ToMilliseconds();
+  if (ms < 5000.0) return;
+  const uint32_t gave = sJihadCanvasGave.exchange(0), took = sJihadCanvasTook.exchange(0);
+  sSince = now;
+  if (gave || took) {
+    fprintf(stderr, "[jihad-webrtc] canvas capture: %u pictures captured in %.0f ms (%.1f a second), the stream graph took %u (%.1f a second)\n",
+            gave, ms, gave * 1000.0 / ms, took, took * 1000.0 / ms);
+  }
 }
 
 } // namespace dom

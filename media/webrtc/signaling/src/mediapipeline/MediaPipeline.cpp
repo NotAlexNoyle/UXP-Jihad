@@ -144,13 +144,13 @@ public:
     if (serial == last_img_) {
       return;
     }
-    last_img_ = serial;
+    last_img_ = serial; { void JihadConverterCount(int); JihadConverterCount(0); }   // (T-886: counted, the note at the file's end)
 
     // A throttling limit of 1 allows us to convert 2 frames concurrently.
     // It's short enough to not build up too significant a delay, while
     // giving us a margin to not cause some machines to drop every other frame.
     const int32_t queueThrottlingLimit = 1;
-    if (mLength > queueThrottlingLimit) {
+    if (mLength > queueThrottlingLimit) { { void JihadConverterCount(int); JihadConverterCount(1); }
       MOZ_MTLOG(ML_DEBUG, "VideoFrameConverter " << this << " queue is full." <<
                           " Throttling by throwing away a frame.");
 #ifdef DEBUG
@@ -2576,6 +2576,29 @@ MediaPipelineReceiveVideo::Stop()
     listener_->RemoveSelf();
   }
   conduit_->StopReceiving();
+}
+
+// T-886 (2026-12-31): the pictures a sender's converter is handed, counted (JIHAD_CALL_COUNTS=1 prints them every
+// five seconds; dom/media/CanvasCaptureMediaStream.cpp counts what was captured before the stream graph). The
+// converter makes at most two pictures at a time and throws a third away (the throttle above): 0 is a new picture
+// come to it, 1 one thrown away. More than one thread comes here (the graph's, and a played film's own when its
+// stream is sent: the review of 2026-12-31), so the counts are atomics and the five seconds are claimed by one caller.
+void
+JihadConverterCount(int aWhat)
+{
+  static Atomic<uint32_t> sNew(0), sThrown(0), sSinceMs(0);
+  static const bool sOn = getenv("JIHAD_CALL_COUNTS") != nullptr;
+  if (aWhat == 0) ++sNew; else ++sThrown;
+  if (!sOn) return;
+  static const TimeStamp sStart = TimeStamp::Now();
+  const uint32_t nowMs = (uint32_t)(TimeStamp::Now() - sStart).ToMilliseconds() + 1;
+  const uint32_t since = sSinceMs;
+  if (nowMs - since < 5000) return;
+  if (!sSinceMs.compareExchange(since, nowMs)) return;   // (another caller took this turn)
+  const uint32_t n = sNew.exchange(0), t = sThrown.exchange(0);
+  if (since == 0) return;   // (the first turn only starts the clock)
+  fprintf(stderr, "[jihad-webrtc] the converter: %u new pictures in %u ms (%.1f a second), %u of them thrown away (two in the making)\n",
+          n, nowMs - since, n * 1000.0 / (nowMs - since), t);
 }
 
 }  // end namespace
