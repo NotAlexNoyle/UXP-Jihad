@@ -3250,8 +3250,8 @@ CompositorBridgeParent::JihadComposeAndRead(JihadFrameRequest* aReq, float aScal
   int dfShift = 0, dfInvLo = 0, dfInvHi = 0, dfFixLo = 0, dfFixHi = 0, dfInvX0 = 0, dfInvX1 = 0;
   sJihadVideoTime = TimeStamp();   // T-697 (F2): this job's own, set by its diff if it takes one
   {
-    static const bool sNoDiffFirst = getenv("JIHAD_GPU_NO_DIFF_FIRST") != nullptr;
-    if (!aReq->verify && treeChanged && !viewChanged && !sNoDiffFirst && ogl->JihadBandMaxRows() > 0 && aReq->dest &&
+    static const bool sNoDiffFirst = getenv("JIHAD_GPU_NO_DIFF_FIRST") != nullptr; static const bool sJihadStill = !(getenv("JIHAD_GPU_STILL_BANDS") && atoi(getenv("JIHAD_GPU_STILL_BANDS")) == 0);   // (a still frame: the note at the file's end, T-886)
+    if (!aReq->verify && (treeChanged || (sJihadStill && !scrollChanged && !aReq->bandsOnly && !aReq->overview && !aReq->overviewParts)) && !viewChanged && !sNoDiffFirst && ogl->JihadBandMaxRows() > 0 && aReq->dest &&
         aReq->stride == aWidth * 4 && !getenv("JIHAD_GPU_READ_THREAD") && mCompositionManager &&
         mLayerManager->GetRoot()) {
       mLayerManager->JihadCompensateScroll((aReq->src != nullptr && aReq->engineShift) || ownComp);
@@ -5117,7 +5117,7 @@ JihadCpuDrawRgb(uint8_t* aDest, int aStride, const JihadCpuLeaf& aLf, const gfx:
       // read as letting through and was blended a pixel at a time (round r8 of 2026-12-31: 14 ms for a picture whose
       // twin without alpha took 7)
       bool over = false;
-      if (alpha) { for (int x = 0; x < dr.width && !over; x++) over = r[x * 4 + 3] < 253; }
+      if (alpha) { const uint8_t full = quad.width == pic.width && quad.height == pic.height ? 255 : 253; for (int x = 0; x < dr.width && !over; x++) over = r[x * 4 + 3] < full; }   // (a picture at its own size went through no filter: 255 alone is opaque there, the review of 2026-12-31)
       if (over) {
         memcpy(under, d, rowBytes); JihadCpuOver(under, r, dr.width); memcpy(d, under, rowBytes);
       } else {
@@ -5162,5 +5162,22 @@ JihadCpuDrawRgb(uint8_t* aDest, int aStride, const JihadCpuLeaf& aLf, const gfx:
 // One whose picture has no read lock is not one either (the review of 2026-12-30: a canvas shown again with no draw
 // between is sent with none, and the page's next draw writes that buffer in place while a frame may read it; the tiles'
 // leaf asks the same). The census counts a canvas drawn here among its "video" frames.
+// T-886 (2026-12-31), a still frame. A frame may be asked for when nothing has changed since the last composite: no
+// layer transaction, no picture, no animation step (the request count is the same), the card's scroll and the view as
+// they were. The daemon asks all the same, for the rows its buffer of this turn lacks (three buffers go round, and a
+// change drawn into one is owed to the other two). Such a frame was neither a scroll-only frame nor one whose tree
+// changed, so it took the whole path: the whole frame's layers given to the GPU, every video's and canvas's picture
+// uploaded as a texture again (with the CPU's leaves nothing else uploads them), and the rows read back. On a call's
+// page that was one frame in six (round r11: 161 of 1032 jobs, 125 of them for the 62 rows of two small pictures),
+// 50 to 64 ms each where the band frames around them took 3 to 6, and the pictures behind waited.
+// Such a frame now takes the diff first, as a frame whose tree changed does: the diff is taken for real (so what did
+// change without a request is found: the parts hidden or shown for this job, a shift the engine decides), the rows
+// asked for and whatever the diff found become the bands, and when they fit the band pass composes them, by the CPU
+// where the tree allows it. A frame that asks for nothing and changed nothing draws nothing (the quiet frame); one
+// that does not fit takes the whole path with its diff taken, as a tree-changed frame does. Never a verify frame (the
+// GPU's own whole composite is what a verify compares with), nor an overview's window, nor a job that reads its
+// bands alone (flag 16, the express lane's: it keeps the whole path's full-width read). The first way written, the
+// frame treated as a scroll-only one, dropped the diff: the review of 2026-12-31 (Codex) found a job that hides the
+// parts after one that showed them would have lost their rows. JIHAD_GPU_STILL_BANDS=0 turns it off.
 } // namespace layers
 } // namespace mozilla
