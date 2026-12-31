@@ -553,8 +553,8 @@ int32_t ViEChannel::SetSendCodec(const VideoCodec& video_codec,
         rtp_rtcp->RegisterSendChannelRtpStatisticsCallback(
             rtp_rtcp_->GetSendChannelRtpStatisticsCallback());
       }
-      // |RegisterSimulcastRtpRtcpModules| resets all old weak pointers and old
-      // modules can be deleted after this step.
+      // |RegisterSimulcastRtpRtcpModules| resets all old weak pointers. (Jihad, T-879: an RTCP packet on its way may
+      // still reach an old module from the receiver's copy of the list; old modules are deleted with the channel only.)
       vie_receiver_.RegisterSimulcastRtpRtcpModules(simulcast_rtp_rtcp_);
     } else {
       while (!simulcast_rtp_rtcp_.empty()) {
