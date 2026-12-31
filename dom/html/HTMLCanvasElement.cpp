@@ -49,7 +49,7 @@ using namespace mozilla::gfx;
 NS_IMPL_NS_NEW_HTML_ELEMENT(Canvas)
 
 namespace mozilla {
-namespace dom {
+namespace dom { static already_AddRefed<gfx::DataSourceSurface> JihadCaptureSurface(const gfx::IntSize& aSize, gfx::SurfaceFormat aFormat, int32_t aStride);   // Jihad: see this file's end
 
 class RequestedFrameRefreshObserver : public nsARefreshObserver
 {
@@ -79,7 +79,7 @@ public:
     }
 
     RefPtr<DataSourceSurface> copy =
-      Factory::CreateDataSourceSurfaceWithStride(data->GetSize(),
+      JihadCaptureSurface(data->GetSize(),
                                                  data->GetFormat(),
                                                  read.GetStride());
     if (!copy) {
@@ -168,7 +168,7 @@ public:
     MOZ_ASSERT(mRefreshDriver);
     if (mRefreshDriver) {
       mRefreshDriver->RemoveRefreshObserver(this, Flush_Display);
-      mRegistered = false;
+      mRegistered = false; RefPtr<DataSourceSurface> none = JihadCaptureSurface(gfx::IntSize(), gfx::SurfaceFormat::UNKNOWN, -1);   // Jihad: the kept buffers are let go
     }
   }
 
@@ -1439,6 +1439,71 @@ HTMLCanvasElement::InvalidateFromAsyncCanvasRenderer(AsyncCanvasRenderer *aRende
   }
 
   element->InvalidateCanvasContent(nullptr);
+}
+
+} // namespace dom
+} // namespace mozilla
+
+// Jihad (T-886): a captured canvas took a fresh buffer for every picture (CopySurface above): 1.2 MB for 640x480, which the allocator hands back to
+// the system when the picture is let go and asks for again a thirtieth of a second later. Each time its 300 pages are faulted in anew (8000 page
+// faults a second on the main thread while a canvas is captured, rounds r17 and r18 of 2026-12-31), and each giving back stops the other threads'
+// page faults for its moment. A picture's buffer that nobody holds any more is used again instead: up to four are kept, each with a reference of
+// its own, and one is free when that reference is the only one left (a picture still shown, sent or waiting holds its own). They are let go when the
+// last listener of a capture is gone (Unregister: a size of nothing and a stride of -1; a track that is stopped ends there, the canvas living on).
+// The main thread alone comes here. Not while drawing is recorded (gfx.2d.recording): the recorder knows a surface by its address and would
+// take a buffer used again for the picture it has (Codex's review, 2026-12-31). JIHAD_CAPTURE_REUSE=0: as before.
+namespace mozilla {
+namespace dom {
+
+static already_AddRefed<gfx::DataSourceSurface>
+JihadCaptureSurface(const gfx::IntSize& aSize, gfx::SurfaceFormat aFormat, int32_t aStride)
+{
+  static const bool sOn = !(getenv("JIHAD_CAPTURE_REUSE") && atoi(getenv("JIHAD_CAPTURE_REUSE")) == 0) &&
+                          !Preferences::GetBool("gfx.2d.recording", false);
+  static gfx::DataSourceSurface* sKept[4] = { nullptr, nullptr, nullptr, nullptr };   // each holds one reference
+  static uint32_t sNext = 0;
+  if (aStride < 0) {
+    for (auto& kept : sKept) {
+      if (kept) {
+        kept->Release();
+        kept = nullptr;
+      }
+    }
+    return nullptr;
+  }
+  if (!sOn || !NS_IsMainThread()) {
+    return gfx::Factory::CreateDataSourceSurfaceWithStride(aSize, aFormat, aStride);
+  }
+  for (auto& kept : sKept) {
+    if (kept && kept->hasOneRef() && kept->GetSize() == aSize && kept->GetFormat() == aFormat && kept->Stride() == aStride) {
+      RefPtr<gfx::DataSourceSurface> again = kept;
+      return again.forget();
+    }
+  }
+  RefPtr<gfx::DataSourceSurface> made = gfx::Factory::CreateDataSourceSurfaceWithStride(aSize, aFormat, aStride);
+  if (made) {
+    // in an empty place; else in the place of one nobody else holds (it is of another size); else in turn: one still held lives on by its holder
+    uint32_t at = 4;
+    for (uint32_t i = 0; i < 4 && at == 4; i++) {
+      if (!sKept[i]) {
+        at = i;
+      }
+    }
+    for (uint32_t i = 0; i < 4 && at == 4; i++) {
+      if (sKept[i]->hasOneRef()) {
+        at = i;
+      }
+    }
+    if (at == 4) {
+      at = sNext++ % 4;
+    }
+    if (sKept[at]) {
+      sKept[at]->Release();
+    }
+    sKept[at] = made;
+    sKept[at]->AddRef();
+  }
+  return made.forget();
 }
 
 } // namespace dom
