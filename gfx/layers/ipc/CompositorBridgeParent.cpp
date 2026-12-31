@@ -2404,7 +2404,7 @@ JihadCpuDraw(JihadFrameRequest* aReq, const nsTArray<JihadCpuLeaf>& aLeaves, con
     const int lo = std::max(0, aBands[b][0]), hi = std::min(aH, aBands[b][1]);
     if (hi <= lo) continue;
     const gfx::IntRect band(0, lo, aW, hi - lo);
-    { const size_t need = (size_t)(hi - lo) * stride; if (need > sBandLen) { free(sBand); sBand = (uint8_t*)malloc(need); sBandLen = sBand ? need : 0; } dest = sBand ? sBand - (size_t)lo * stride : frame; } memset(dest + (size_t)lo * stride, 0xFF, (size_t)(hi - lo) * stride);   // T-886: dest is the band's own memory from here on, addressed by the frame's rows (the frame itself where there is no memory to be had)
+    { const size_t need = (size_t)(hi - lo) * stride; if (need > sBandLen) { free(sBand); sBand = (uint8_t*)malloc(need); sBandLen = sBand ? need : 0; } dest = sBand ? (uint8_t*)((uintptr_t)sBand - (uintptr_t)lo * stride) : frame; } memset(dest + (size_t)lo * stride, 0xFF, (size_t)(hi - lo) * stride);   // T-886: dest is the band's own memory from here on, addressed by the frame's rows (the frame itself where there is no memory to be had)
     for (size_t k = 0; k < aLeaves.Length(); k++) {
       const JihadCpuLeaf& lf = aLeaves[k];
       Layer* l = lf.layer;
@@ -2512,7 +2512,7 @@ JihadCpuDraw(JihadFrameRequest* aReq, const nsTArray<JihadCpuLeaf>& aLeaves, con
     for (int y = lo; y < hi; y++) {
       uint8_t* p = dest + (size_t)y * stride + 3;
       for (int x = 0; x < aW; x++, p += 4) *p = 0xFF;
-      if (dest != frame) memcpy(frame + (size_t)y * stride, dest + (size_t)y * stride, (size_t)aW * 4); }   // T-886: the row to the frame, once (JihadCpuDrawRgb's note at the file's end says what the four passes cost)
+      if (dest != frame && !aReq->cancelled) memcpy(frame + (size_t)y * stride, dest + (size_t)y * stride, (size_t)aW * 4); }   // T-886: the row to the frame, once (JihadCpuDrawRgb's note at the file's end says what the four passes cost)
   }
 }
 
@@ -5141,9 +5141,12 @@ JihadCpuDrawRgb(uint8_t* aDest, int aStride, const JihadCpuLeaf& aLf, const gfx:
 // there, copied its tiles there, drew its leaves there and then set every pixel's alpha byte there one byte at a
 // time: four passes over the band, and a frame whose own picture took 5 to 11 ms to scale was 25 ms in the composing
 // (r7's timeline, the job's "composed in"). The band is now composed in ordinary memory (JihadCpuDraw's sBand, as
-// large as the largest band so far, never given back, with no destructor to run at the process's end) by the same code at the same row addresses, and each row is
+// large as the largest band so far, given back only for a larger one, with no destructor to run at the process's end;
+// a band for which no memory is to be had is drawn straight into the frame as before) by the same code at the same row addresses, and each row is
 // copied to the frame once at the end. What reads the standing pixels for an "over" reads the band's own memory,
 // which holds what the frame's would have held.
+// A job the daemon has given up (cancelled: the software path may be painting that slot, T-509) copies no row there
+// (the review of 2026-12-30; the GPU lane's own copy from its scratch asks the same).
 //
 // A CANVAS'S OWN LAYER (2026-12-30, later the same day): a 2D canvas drawn in the page is a layer whose compositable is
 // an image host with one picture, a B8G8R8A8 or B8G8R8X8 buffer the page's side writes anew for each frame, drawn by
